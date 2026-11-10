@@ -49,6 +49,7 @@ import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2Pend
 import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -389,7 +390,7 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
   "ThreadManagementBackgroundWaitError",
   {
     threadId: ThreadId,
-    reason: Schema.Literals(["unsupported", "unavailable", "failed", "unmatched"]),
+    reason: Schema.Literals(["unsupported", "unavailable", "failed", "unmatched", "timed-out"]),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -403,6 +404,8 @@ export class ThreadManagementBackgroundWaitError extends Schema.TaggedError<Thre
         return "Failed to update the awaited background work.";
       case "unmatched":
         return "None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID that starting your background command or Monitor returned; an ID sent before that result is a guess. Subagent, Agent tool, and Workflow runs already keep the thread working until they finish, and delegate_task IDs don't go here either.";
+      case "timed-out":
+        return "Timed out after 15 seconds while updating the awaited background work. Retry the request with the same task IDs.";
     }
   }
 }
@@ -1815,7 +1818,7 @@ const make = Effect.gen(function* () {
           (cause) =>
             new ThreadManagementBackgroundWaitError({
               threadId: input.threadId,
-              reason: "failed",
+              reason: Cause.isTimeoutError(cause) ? "timed-out" : "failed",
               cause,
             }),
         ),
