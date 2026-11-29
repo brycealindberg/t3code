@@ -14,6 +14,7 @@ import {
   type OrchestratorMcpListScheduledTasksInput,
   type Project,
   OrchestratorMcpTarget,
+  OrchestratorMcpIdleThreadSendInput,
   type OrchestrationV2ThreadShell,
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
@@ -5533,6 +5534,7 @@ describe("OrchestratorMcpService thread lookup", () => {
     shells: ReadonlyArray<OrchestrationV2ThreadShell>,
     sent: Ref.Ref<number>,
     overrides: Partial<ThreadManagementService.ThreadManagementService["Service"]> = {},
+    providers: ReadonlyArray<ServerProvider> = [],
   ) =>
     layerOrchestratorService.pipe(
       Layer.provide(
@@ -5546,9 +5548,11 @@ describe("OrchestratorMcpService thread lookup", () => {
             ...overrides,
           }),
           ServerSettings.layerTest(),
-          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed(providers),
+          }),
           Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-            list: () => Effect.succeed([]),
+            list: () => Effect.succeed(providers.map((provider) => provider.instanceId)),
           }),
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(SecretRequests.SecretRequests)({}),
@@ -5655,6 +5659,149 @@ describe("OrchestratorMcpService thread lookup", () => {
         ),
       );
     }),
+  );
+
+  it.effect(
+    "pins a guarded wire send to the authenticated agent and rejects an unattributed caller",
+    () =>
+      Effect.gen(function* () {
+        const sender = liveThreadShell(ThreadId.make("thread:guarded-sender"), {
+          runtimeMode: "approval-required",
+        });
+        const target = liveThreadShell(ThreadId.make("thread:guarded-target"), {
+          activeRunId: null,
+          runtimeMode: "approval-required",
+        });
+        const scope: McpInvocationScope = {
+          ...client,
+          client: undefined,
+          thread: {
+            threadId: sender.id,
+            providerInstanceId: sender.providerInstanceId,
+            providerSessionId: "session:sender",
+          },
+        };
+        const input = yield* Schema.decodeEffect(OrchestratorMcpIdleThreadSendInput)({
+          threadId: target.id,
+          mode: "auto",
+          clientRequestId: "scheduled-pass-1",
+          message: {
+            text: "Continue the approved work",
+            modelSelection: {
+              instanceId: "codex",
+              model: "gpt-6.2-sol",
+              options: { reasoningEffort: "high" },
+            },
+            ifIdle: {
+              modelSelection: target.modelSelection,
+              latestRunId: null,
+              runtimeMode: target.runtimeMode,
+              interactionMode: target.interactionMode,
+              updatedAt: DateTime.formatIso(target.updatedAt),
+            },
+          },
+        });
+        const provider: ServerProvider = {
+          instanceId: target.providerInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          version: "test",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00.000Z",
+          slashCommands: [],
+          skills: [],
+          models: [
+            {
+              slug: "gpt-6.2-sol",
+              name: "Sol",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "reasoningEffort",
+                    label: "Effort",
+                    type: "select",
+                    options: [{ id: "high", label: "High" }],
+                  },
+                  {
+                    id: "_t3/session-mode",
+                    label: "Mode",
+                    type: "select",
+                    role: "mode",
+                    options: [{ id: "yolo", label: "YOLO" }],
+                  },
+                ],
+              },
+            },
+          ],
+        };
+        const sent = yield* Ref.make(0);
+        const requests: Array<ThreadManagementService.ThreadManagementSendInput> = [];
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const denied = yield* mcp.sendToThread(client, input).pipe(Effect.flip);
+          assert.equal(denied.code, "thread_credential_required");
+          const broaderOption = yield* mcp
+            .sendToThread(scope, {
+              ...input,
+              message: {
+                ...input.message,
+                modelSelection: {
+                  ...input.message.modelSelection,
+                  options: [{ id: "_t3/session-mode", value: "yolo" }],
+                },
+              },
+            })
+            .pipe(Effect.flip);
+          assert.equal(broaderOption.code, "runtime_mode_escalation_denied");
+          const unknown = yield* mcp
+            .sendToThread(scope, {
+              ...input,
+              message: {
+                ...input.message,
+                modelSelection: { ...input.message.modelSelection, model: "unlisted" },
+              },
+            })
+            .pipe(Effect.flip);
+          assert.equal(unknown.code, "model_unavailable");
+          const result = yield* mcp.sendToThread(scope, input);
+          assert.equal(result.clientRequestId, input.clientRequestId);
+          assert.equal(result.delivery, "started");
+        }).pipe(
+          Effect.provide(
+            service(
+              [sender, target],
+              sent,
+              {
+                hasReceipt: () => Effect.succeed(false),
+                assertProviderInstanceEnabled: () => Effect.void,
+                getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+                getThreadRecords: () => Effect.succeed(idleThreadProjection(sender)),
+                sendToThread: (request) => {
+                  requests.push(request);
+                  return Effect.succeed({
+                    run: { id: RunId.make("run:guarded"), status: "starting" },
+                    delivery: "started",
+                  } as never);
+                },
+              },
+              [provider],
+            ),
+          ),
+        );
+        assert.lengthOf(requests, 1);
+        assert.equal(requests[0]?.senderThreadId, sender.id);
+        assert.equal(requests[0]?.createdBy, "agent");
+        assert.equal(requests[0]?.text, "Continue the approved work");
+        assert.deepEqual(requests[0]?.modelSelection, {
+          instanceId: target.providerInstanceId,
+          model: "gpt-6.2-sol",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        });
+        assert.deepEqual(requests[0]?.ifIdle?.modelSelection, target.modelSelection);
+      }),
   );
 
   it.effect("records the linked environment's thread that sent a message", () =>

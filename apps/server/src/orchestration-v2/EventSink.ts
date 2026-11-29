@@ -68,7 +68,18 @@ export class EventSinkStreamError extends Schema.TaggedError<EventSinkStreamErro
   }
 }
 
-export const EventSinkV2Error = Schema.Union([EventSinkWriteError, EventSinkStreamError]);
+export class EventSinkSendPreconditionError extends Schema.TaggedError<EventSinkSendPreconditionError>()(
+  "EventSinkSendPreconditionError",
+  { commandId: CommandId, threadId: ThreadId },
+) {}
+
+const isSendPreconditionError = Schema.is(EventSinkSendPreconditionError);
+
+export const EventSinkV2Error = Schema.Union([
+  EventSinkWriteError,
+  EventSinkStreamError,
+  EventSinkSendPreconditionError,
+]);
 export type EventSinkV2Error = typeof EventSinkV2Error.Type;
 
 interface ProviderBatchPublication {
@@ -213,6 +224,7 @@ export interface EventSinkV2Shape {
     readonly threadId: ThreadId;
     readonly commandType: string;
     readonly acceptedAt: DateTime.Utc;
+    readonly idleSnapshot?: { readonly sequence: number; readonly expiresAt?: string | undefined };
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly cancelUnsettledEffects?: {
@@ -818,6 +830,19 @@ const layerBase: Layer.Layer<
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
 
+          const idle = input.idleSnapshot;
+          if (
+            idle !== undefined &&
+            ((yield* eventStore.latestSequence({ threadId: input.threadId })) !== idle.sequence ||
+              (idle.expiresAt !== undefined &&
+                !(Date.parse(idle.expiresAt) > DateTime.toEpochMillis(yield* DateTime.now))))
+          ) {
+            return yield* new EventSinkSendPreconditionError({
+              commandId: input.commandId,
+              threadId: input.threadId,
+            });
+          }
+
           // Planning does not lock the source. Once deletion commits, maintenance
           // can remove its checkpoints, so a new fork must not revive that history.
           if (input.commandType === "thread.fork") {
@@ -1261,13 +1286,14 @@ const layerBase: Layer.Layer<
         ),
       commitCommand: (input) =>
         commitCommandEffect(input).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({
-                commandId: input.commandId,
-                eventCount: input.events.length,
-                cause,
-              }),
+          Effect.mapError((cause) =>
+            isSendPreconditionError(cause)
+              ? cause
+              : new EventSinkWriteError({
+                  commandId: input.commandId,
+                  eventCount: input.events.length,
+                  cause,
+                }),
           ),
         ),
       commitRejectedCommand: (input) =>

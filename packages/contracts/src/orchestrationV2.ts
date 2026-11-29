@@ -879,6 +879,7 @@ export const OrchestrationV2Run = Schema.Struct({
   ordinal: PositiveInt,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
+  modelSelectionPinned: Schema.optional(Schema.Literals(["turn", "thread"])),
   providerThreadId: Schema.NullOr(ProviderThreadId),
   userMessageId: MessageId,
   rootNodeId: Schema.NullOr(NodeId),
@@ -3413,6 +3414,16 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+export const OrchestrationV2IdleSendCondition = Schema.Struct({
+  modelSelection: ModelSelection,
+  latestRunId: Schema.NullOr(RunId),
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+  updatedAt: IsoDateTime,
+  expiresAt: Schema.optional(IsoDateTime),
+});
+export type OrchestrationV2IdleSendCondition = typeof OrchestrationV2IdleSendCondition.Type;
+
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -3469,6 +3480,7 @@ export const OrchestrationV2Command = Schema.Union([
         scheduledTaskId: Schema.optional(ScheduledTaskId),
         senderThreadId: Schema.optional(ThreadId),
         outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+        requiredModelSelection: Schema.optional(ModelSelection),
         workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
       }),
     ),
@@ -3729,6 +3741,8 @@ export const OrchestrationV2Command = Schema.Union([
     senderThreadId: Schema.optional(ThreadId),
     linkedSender: Schema.optional(OrchestrationV2LinkedSender),
     idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
+    ifIdle: Schema.optional(OrchestrationV2IdleSendCondition),
+    requiredModelSelection: Schema.optional(ModelSelection),
     /** Start a new provider session without the thread's earlier context. Never steers. */
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */

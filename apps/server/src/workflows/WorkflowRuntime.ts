@@ -767,7 +767,14 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
           const gone = [...held]
             .filter(([name]) => !files.some((file) => file.name === name))
             .flatMap(([, problems]) => problems);
-          return { directory, single, files, problems: [...misnamed, ...between, ...gone], ...at };
+          return {
+            directory,
+            single,
+            files,
+            problems: [...misnamed, ...between, ...gone],
+            ...at,
+            pinnedAgentModel: true as const,
+          };
         }),
         save: Effect.fn("WorkflowDefinitions.save")(function* (name, source) {
           return yield* lock.withPermits(1)(save(name, source));
@@ -801,6 +808,7 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
   const off = { message: Workflows.OFF };
   const offDefinitions = WorkflowDefinitions.of({
     read: Effect.succeed({
+      pinnedAgentModel: true,
       directory: single ? path.dirname(target) : target,
       single,
       files: [],

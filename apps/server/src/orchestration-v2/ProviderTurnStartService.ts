@@ -1,5 +1,6 @@
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { matchesPinnedThread } from "./pinnedModelSelection.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
@@ -692,6 +693,12 @@ export const layer: Layer.Layer<
         return;
       }
       captureStartingRun(run);
+      if (!matchesPinnedThread(run, projection.thread)) {
+        return yield* new ProviderTurnStartError({
+          runId,
+          cause: "The thread changed provider or model before its pinned turn started.",
+        });
+      }
       const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
       const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
       const providerThread = projection.providerThreads.find(
@@ -1164,6 +1171,9 @@ export const layer: Layer.Layer<
         !(yield* providerSessions.isLive(providerSessionId));
       const sessionResult = yield* Effect.result(
         providerSessions.open({
+          ...(run.modelSelectionPinned === undefined
+            ? {}
+            : { requiredDriver: providerThread.driver }),
           threadId: projection.thread.id,
           providerSessionId,
           modelSelection: run.modelSelection,
