@@ -949,9 +949,9 @@ it.live.each(accountSwitchModes)(
     }),
 );
 
-it.live(
-  "an idle-only agent send pins one turn and replays without steering or changing the picker",
-  () =>
+it.live.each(["native", "queued implicit", "queued explicit"] as const)(
+  "an idle-only agent send keeps its pin through a %s restart without changing the picker",
+  (restartMode) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("guarded-agent-send");
       const state = yield* Ref.make<RestartAdapterState>({
@@ -1088,16 +1088,28 @@ it.live(
           .dispatch({ ...restart, modelSelection: selected })
           .pipe(Effect.flip);
         assert.equal(refused._tag, "OrchestratorSendPreconditionError");
+        assert.lengthOf((yield* orch.getThreadProjection(threadId)).runs, 1);
+        assert.lengthOf((yield* Ref.get(state)).started, 1);
         const next = yield* orch.streamDomainEvents.pipe(
-          Stream.filter(
-            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          Stream.filter((event) =>
+            restartMode === "native"
+              ? event.type === "provider-turn.updated" && event.payload.status === "running"
+              : event.type === "run.updated" && event.payload.id !== run.id && event.payload.status !== "queued",
           ),
           Stream.take(1),
           Stream.runDrain,
           Effect.forkScoped,
         );
-        yield* orch.dispatch(restart);
+        yield* orch.dispatch({
+          ...restart,
+          ...(restartMode === "queued explicit" ? { modelSelection: pin } : {}),
+        });
         yield* Fiber.join(next);
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        const restarted = (yield* orch.getThreadProjection(threadId)).runs.at(-1)!;
+        assert.equal(restarted.modelSelectionPinned, "turn");
+        assert.deepEqual(restarted.modelSelection, pin);
+        assert.deepEqual((yield* Ref.get(state)).activeTurn?.input.modelSelection, pin);
         assert.deepEqual(
           (yield* Ref.get(state)).started.map((turn) => turn.model),
           [pin.model, pin.model],
@@ -1110,7 +1122,15 @@ it.live(
         Effect.provide(
           ProviderReplayHarness.layerWithRegistry(
             { name: "guarded-agent-send" },
-            ProviderAdapterRegistry.layerSingle(makeRestartAdapter(state)),
+            ProviderAdapterRegistry.layerSingle(makeRestartAdapter(state, {
+              ...pooledCapabilities,
+              turns: {
+                ...pooledCapabilities.turns,
+                supportsInterrupt: true,
+                supportsQueuedMessages: true,
+                supportsSteeringByInterruptRestart: restartMode === "native",
+              },
+            })),
           ),
         ),
       );
@@ -1267,6 +1287,163 @@ it.live(
         ),
       );
     }),
+);
+
+const routingSelection = {
+  instanceId: ProviderInstanceId.make("codex"),
+  model: "gpt-6.2-sol",
+  options: [{ id: "reasoningEffort", value: "high" }],
+};
+
+const routingFixture = Effect.fnUntraced(function* (name: string) {
+  const cwd = yield* checkpointWorkspace(name);
+  const threadId = ThreadId.make(`thread:${name}`);
+  const state = yield* Ref.make<RestartAdapterState>({
+    activeTurn: null, opened: [], started: [], closedSessionCount: 0, failedReplacementOpen: true,
+  });
+  const adapter = makeRestartAdapter(state, pooledCapabilities, routingSelection.instanceId);
+  let correctLookupsRemaining = Infinity;
+  let changedLookupsRemaining = Infinity;
+  let wrongOpens = 0;
+  const changed = {
+    ...adapter,
+    driver: ProviderDriverKind.make("test-reconfigured"),
+    openSession: (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) => {
+      wrongOpens += 1;
+      return Effect.fail(new ProviderAdapter.ProviderAdapterOpenSessionError({
+        driver: changed.driver, providerSessionId: input.providerSessionId, cause: "Unexpected open",
+      }));
+    },
+  };
+  const layer = ProviderReplayHarness.layerWithRegistry({ name }, Layer.succeed(
+    ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+    {
+      get: () => Effect.sync(() =>
+        correctLookupsRemaining-- > 0 || changedLookupsRemaining-- <= 0 ? adapter : changed),
+      list: () => Effect.succeed([routingSelection.instanceId]),
+    },
+  ));
+  const create = (orch: Orchestrator.OrchestratorV2Shape) => orch.dispatch({
+    type: "thread.create", threadId, commandId: CommandId.make(`${name}:create`),
+    projectId: ProjectId.make(`project:${name}`), title: name, modelSelection: routingSelection,
+    runtimeMode: "full-access", interactionMode: "default", branch: null, worktreePath: cwd,
+    createdBy: "user", creationSource: "web",
+  });
+  const send = (id: string) => ({
+    type: "message.dispatch", threadId, commandId: CommandId.make(id), messageId: MessageId.make(id),
+    text: id, attachments: [], modelSelection: routingSelection, requiredModelSelection: routingSelection,
+    dispatchMode: { type: "start_immediately" }, createdBy: "system", creationSource: "server",
+  } as const);
+  return { threadId, state, layer, create, send, wrongOpens: () => wrongOpens,
+    changeDriverAfter: (lookups: number, duration = Infinity) => {
+      correctLookupsRemaining = lookups;
+      changedLookupsRemaining = duration;
+    },
+  };
+});
+
+it.live.each(["start_immediately", "defer_start", "queue_after_active"] as const)(
+  "a pinned %s dispatch refuses a driver replaced after admission",
+  (mode) => Effect.gen(function* () {
+    const fixture = yield* routingFixture(`pinned-driver-${mode}`);
+    const { threadId } = fixture;
+    yield* Effect.gen(function* () {
+      const orch = yield* Orchestrator.OrchestratorV2;
+      yield* fixture.create(orch);
+      if (mode === "queue_after_active") {
+        yield* orch.dispatch({ ...fixture.send("blocker"), dispatchMode: { type: "defer_start" } });
+      }
+      fixture.changeDriverAfter(1);
+      const result = yield* orch.dispatch({
+        ...fixture.send("strict"), dispatchMode: { type: mode }, freshContext: true,
+      }).pipe(Effect.result);
+      if (result._tag === "Success") {
+        const projection = yield* orch.getThreadProjection(threadId);
+        const run = projection.runs.find((r) => r.userMessageId === MessageId.make("strict"))!;
+        const thread = projection.providerThreads.find((t) => t.id === run.providerThreadId)!;
+        assert.equal(thread.driver, driver);
+        if (mode === "defer_start") {
+          yield* orch.dispatch({
+            type: "prepared-run.release", threadId, runId: run.id, commandId: CommandId.make("release"),
+          }).pipe(Effect.result);
+        }
+        if (mode === "queue_after_active") {
+          yield* orch.dispatch({
+            type: "prepared-run.release", threadId, runId: projection.runs[0]!.id,
+            commandId: CommandId.make("release-blocker"),
+          }).pipe(Effect.result);
+        }
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+      } else {
+        assert.equal(result.failure._tag, "OrchestratorSendPreconditionError");
+      }
+      assert.equal(fixture.wrongOpens(), 0);
+      assert.isEmpty((yield* Ref.get(fixture.state)).started);
+    }).pipe(Effect.provide(fixture.layer));
+  }),
+);
+
+it.live.each(["model", "driver"] as const)(
+  "queue recovery fails only stale unheld pins after a %s change and starts the eligible run",
+  (change) => Effect.gen(function* () {
+    const fixture = yield* routingFixture(`pinned-queue-${change}`);
+    const { threadId } = fixture;
+    yield* Effect.gen(function* () {
+      const orch = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* fixture.create(orch);
+      yield* orch.dispatch({ ...fixture.send("blocker"), dispatchMode: { type: "defer_start" } });
+      for (const id of ["stale-a", "stale-b", "held", "eligible"]) {
+        yield* orch.dispatch(fixture.send(id));
+      }
+      const before = yield* orch.getThreadProjection(threadId);
+      const [blocker, staleA, staleB, held, eligible] = before.runs;
+      const now = yield* DateTime.now;
+      const selected = { ...routingSelection, model: "gpt-6.2-astra" };
+      if (change === "driver") fixture.changeDriverAfter(0, 2);
+      yield* sink.write({ events: [
+        ...(change === "model" ? [{
+          id: EventId.make("picker"), type: "thread.model-selection-updated" as const, threadId,
+          occurredAt: now, payload: { ...before.thread, modelSelection: selected, updatedAt: now },
+        }] : []),
+        ...[blocker!, held!, eligible!].map((run) => ({
+          id: EventId.make(`restore:${run.id}`), type: "run.updated" as const, threadId,
+          runId: run.id, occurredAt: now,
+          payload: run === blocker ? { ...run, status: "cancelled" as const, completedAt: now }
+            : run === held ? { ...run, queueHeld: true }
+            : { ...run, modelSelection: change === "model" ? selected : routingSelection },
+        })),
+      ] });
+      const completed = yield* orch.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === eligible!.id &&
+            event.payload.status === "completed",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* orch.resumeQueuedRuns;
+      let projection = yield* orch.getThreadProjection(threadId);
+      for (const stale of [staleA!, staleB!]) {
+        assert.equal(projection.runs.find((r) => r.id === stale.id)?.status, "failed");
+        assert.equal(projection.nodes.find((n) => n.id === stale.rootNodeId)?.status, "failed");
+        assert.equal(projection.attempts.find((a) => a.id === stale.activeAttemptId)?.status, "failed");
+        assert.isTrue(projection.turnItems.some((item) => item.runId === stale.id &&
+          item.type === "error" && item.failure.class === "validation_error"));
+      }
+      yield* worker.drain();
+      yield* Fiber.join(completed);
+      projection = yield* orch.getThreadProjection(threadId);
+      assert.isTrue(projection.runs.find((r) => r.id === held!.id)?.queueHeld);
+      assert.equal(projection.runs.find((r) => r.id === held!.id)?.status, "queued");
+      assert.equal(projection.runs.find((r) => r.id === eligible!.id)?.status, "completed");
+      assert.equal(fixture.wrongOpens(), 0);
+    }).pipe(Effect.provide(fixture.layer));
+  }),
 );
 
 it.effect(

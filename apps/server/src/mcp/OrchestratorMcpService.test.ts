@@ -82,6 +82,7 @@ import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
+const decodeIdleThreadSend = Schema.decodeEffect(OrchestratorMcpIdleThreadSendInput);
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -4087,7 +4088,7 @@ describe("OrchestratorMcpService thread lookup", () => {
             providerSessionId: "session:sender",
           },
         };
-        const input = yield* Schema.decodeEffect(OrchestratorMcpIdleThreadSendInput)({
+        const input = yield* decodeIdleThreadSend({
           threadId: target.id,
           mode: "auto",
           clientRequestId: "scheduled-pass-1",
