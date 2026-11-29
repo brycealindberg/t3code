@@ -1130,6 +1130,26 @@ it.effect("hides act-as-caller tools from a client caller", () =>
         Effect.provideService(McpSchema.McpServerClient, client),
       );
     expect(error.message).toContain("Tool 'delegate_task' not found");
+    const guarded = (invocation: McpInvocationContext.McpInvocationScope) =>
+      server
+        .callTool({
+          name: "t3_thread_send_if_idle",
+          arguments: {
+            threadId,
+            clientRequestId: "guarded-foreign",
+            environmentId: "other",
+            message: {},
+          },
+        })
+        .pipe(
+          Effect.flip,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    expect((yield* guarded(clientScope("full-access"))).message).toContain(
+      "Tool 't3_thread_send_if_idle' not found",
+    );
+    expect((yield* guarded(scope)).message).toContain('Unknown argument "environmentId"');
   }).pipe(
     Effect.provide(
       layerOrchestratorToolkit.pipe(

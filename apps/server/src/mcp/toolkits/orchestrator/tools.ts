@@ -31,6 +31,7 @@ import {
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendInput,
+  OrchestratorMcpIdleThreadSendInput,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
@@ -294,6 +295,20 @@ const ThreadSendTool = Tool.make("t3_thread_send", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
+const IdleThreadSendTool = Tool.make("t3_thread_send_if_idle", {
+  description:
+    "Start one agent-attributed turn in this environment using an explicit model. Read the target first. If its model, modes, last run or update time changed, or work is pending, delivery is refused. Reuse the clientRequestId for the same send.",
+  parameters: OrchestratorMcpIdleThreadSendInput,
+  success: OrchestratorMcpThreadSendResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Send to an unchanged idle T3 thread")
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const ThreadWaitTool = Tool.make("t3_thread_wait", {
   description:
     "Wait for a thread's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
@@ -378,6 +393,7 @@ export const OrchestratorToolkit = Toolkit.make(
   ThreadReadTool,
   ThreadUpdateTool,
   ThreadSendTool,
+  IdleThreadSendTool,
   ThreadWaitTool,
   ThreadInterruptTool,
   EnvironmentLinksTool,

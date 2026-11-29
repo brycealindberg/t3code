@@ -144,6 +144,8 @@ export type WorkflowDefinitionFile = typeof WorkflowDefinitionFile.Type;
 
 /** The files that define this server's workflows. */
 export const WorkflowDefinitionFiles = Schema.Struct({
+  /** The workflow engine enforces the selection of local agent.pinned turns, including corrections. */
+  pinnedAgentModel: Schema.optional(Schema.Literal(true)),
   /** The folder the files are in. */
   directory: Schema.String,
   /** The server was pointed at one file: no file can be added beside it or taken away. */

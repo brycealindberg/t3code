@@ -1,3 +1,4 @@
+import { matchesPinnedThread } from "./pinnedModelSelection.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -92,6 +93,7 @@ export type ThreadLaunchWorkspaceStrategy =
     };
 
 export interface ThreadLaunchInitialMessage {
+  readonly requiredModelSelection?: ModelSelection;
   readonly messageId?: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
@@ -732,6 +734,7 @@ const make = Effect.gen(function* () {
       const branchName =
         reused === undefined &&
         initialMessage !== undefined &&
+        initialMessage.requiredModelSelection === undefined &&
         (input.workspaceStrategy.type === "worktree" || worktreePath !== null) &&
         branch !== null &&
         (generatedTemporaryBranch || isTemporaryWorktreeBranch(branch))
@@ -990,6 +993,7 @@ const make = Effect.gen(function* () {
         worktreePath !== null &&
         branch !== null &&
         initialMessage !== undefined &&
+        initialMessage.requiredModelSelection === undefined &&
         (generatedTemporaryBranch || isTemporaryWorktreeBranch(branch))
       ) {
         const oldBranch = branch;
@@ -1553,6 +1557,9 @@ const make = Effect.gen(function* () {
                     .message({ threadId: candidateThreadId, ordinal: 1 })
                     .pipe(Effect.mapError(mapError(input, "dispatch-message", candidateThreadId)))),
                 text: input.initialMessage.text,
+                ...(input.initialMessage.requiredModelSelection === undefined
+                  ? {}
+                  : { requiredModelSelection: input.initialMessage.requiredModelSelection }),
                 ...(input.initialMessage.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
@@ -1775,6 +1782,11 @@ const make = Effect.gen(function* () {
       const run = runs.find((candidate) => candidate.id === input.runId);
       const workspacePreparation = run?.workspacePreparation;
       if (run?.status !== "preparing" || workspacePreparation === undefined) return;
+      if (!matchesPinnedThread(run, thread)) {
+        return yield* Effect.fail(
+          "The thread changed provider or model before workspace preparation.",
+        );
+      }
       if (!(yield* reservePreparation(input.commandId))) return;
       yield* scheduleRunPreparation(input, thread, run, workspacePreparation).pipe(
         Effect.onError(() => releasePreparation(input.commandId)),
@@ -1841,6 +1853,9 @@ const make = Effect.gen(function* () {
               initialMessage: {
                 text: message.text,
                 attachments: message.attachments,
+                ...(run.modelSelectionPinned === "thread"
+                  ? { requiredModelSelection: run.modelSelection }
+                  : {}),
                 ...(message.context ? { context: message.context } : {}),
                 ...(run.outputSchema === undefined ? {} : { outputSchema: run.outputSchema }),
               },

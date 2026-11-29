@@ -47,6 +47,7 @@ import {
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
+  type OrchestratorMcpIdleThreadSendInput,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
@@ -134,6 +135,7 @@ import {
 import * as Metrics from "../observability/Metrics.ts";
 import {
   interactionModeRank,
+  providerOptionDescriptors,
   refuseAgentModePick,
   resolveInteractionMode,
   resolveRuntimeMode,
@@ -231,7 +233,7 @@ export interface OrchestratorMcpServiceShape {
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
   readonly sendToThread: (
     scope: McpInvocationScope,
-    input: OrchestratorMcpThreadSendInput,
+    input: OrchestratorMcpThreadSendInput | OrchestratorMcpIdleThreadSendInput,
   ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
   readonly waitForThread: (
     scope: McpInvocationScope,
@@ -1075,6 +1077,7 @@ function threadDetail(
     activeRunId: active?.id ?? null,
     providerInstanceId: projection.thread.modelSelection.instanceId,
     model: projection.thread.modelSelection.model,
+    modelOptions: projection.thread.modelSelection.options ?? [],
     runtimeMode: projection.thread.runtimeMode,
     interactionMode: projection.thread.interactionMode,
     linkedPullRequest: projection.thread.linkedPullRequest ?? null,
@@ -2953,6 +2956,11 @@ const make = Effect.gen(function* () {
           batchThreadCreation: true,
           threadManagement: true,
           incrementalThreadRead: true,
+          ...(parent !== undefined &&
+          parent.thread.linkOrigin === undefined &&
+          scope.client === undefined
+            ? { guardedThreadSend: true }
+            : {}),
           scheduledTasks: true,
           maxBatchThreads: 20,
         },
@@ -3809,24 +3817,87 @@ const make = Effect.gen(function* () {
     }),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
-      yield* assertLiveCallerForOtherThread(scope, parent, target);
+      const guarded = typeof input.message === "string" ? undefined : input.message;
+      if (guarded !== undefined) {
+        if (
+          parent === undefined ||
+          scope.client !== undefined ||
+          parent.thread.linkOrigin !== undefined
+        ) {
+          return yield* failure(
+            "thread_credential_required",
+            "A guarded send requires a local agent thread.",
+          );
+        }
+        if (target.thread.linkOrigin !== undefined) {
+          return yield* failure("invalid_request", "A guarded send requires a local target.");
+        }
+        yield* assertLiveCaller(scope, parent);
+      } else {
+        yield* assertLiveCallerForOtherThread(scope, parent, target);
+      }
       yield* assertTargetWithinLimits(limits, target.thread);
-
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
-      const messageId = stableOperationMessageId({
-        scope,
-        requestKey: key,
-        operation: "thread-send",
-      });
+      const operation = guarded === undefined ? "thread-send" : "thread-send-if-idle";
+      const messageId = stableOperationMessageId({ scope, requestKey: key, operation });
+      const commandId = stableCommandId({ scope, requestKey: key, operation });
+      if (guarded !== undefined && !(yield* threadManagement.hasReceipt(commandId))) {
+        const selected = guarded.modelSelection;
+        const providers = withWorkspaceModels(
+          yield* loadProviders,
+          yield* parentWorkspaceCwd(target),
+        );
+        const provider = providers.find((entry) => entry.instanceId === selected.instanceId);
+        const registered = yield* loadOrchestrationCapableInstanceIds();
+        const constraints = providerConstraints(provider, registered.has(selected.instanceId));
+        if (
+          provider === undefined ||
+          constraints.length > 0 ||
+          (selected.instanceId === "codex" && provider.driver !== "codex")
+        ) {
+          return yield* failure("provider_unavailable", "The selected provider is unavailable.");
+        }
+        yield* threadManagement
+          .assertProviderInstanceEnabled({
+            projectId: target.thread.projectId,
+            commandId,
+            instanceId: selected.instanceId,
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+        const model = provider.models.find((entry) => entry.slug === selected.model);
+        if (model === undefined)
+          return yield* failure(
+            "model_unavailable",
+            "The selected model is not advertised by this provider.",
+          );
+        const invalid = invalidOptionSelections(
+          selected.options ?? [],
+          model.capabilities?.optionDescriptors ?? [],
+        );
+        if (invalid.length > 0) return yield* failure("invalid_request", invalid.join(" "));
+        const runtimeMode = yield* resolveRuntimeMode(
+          limits.runtimeMode,
+          target.thread.runtimeMode,
+          {
+            modelSelection: selected,
+            supportedRuntimeModes: provider.supportedRuntimeModes,
+          },
+        );
+        yield* refuseAgentModePick({
+          callerRuntimeMode: runtimeMode,
+          picked: selected.options,
+          descriptors: providerOptionDescriptors(provider),
+          held:
+            parent?.thread.modelSelection.instanceId === selected.instanceId
+              ? parent.thread.modelSelection.options
+              : undefined,
+        });
+      }
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
@@ -3834,25 +3905,38 @@ const make = Effect.gen(function* () {
             ? { linkedSender: scope.client.senderThread }
             : {}),
           messageId,
-          text: input.message,
+          text: typeof input.message === "string" ? input.message : input.message.text,
+          ...(guarded === undefined
+            ? {}
+            : { modelSelection: guarded.modelSelection, ifIdle: guarded.ifIdle }),
           attachments: [],
           mode,
-          ...(input.freshContext ? { freshContext: true } : {}),
-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+          ...("freshContext" in input && input.freshContext ? { freshContext: true } : {}),
+          ...("outputSchema" in input && input.outputSchema !== undefined
+            ? { outputSchema: input.outputSchema }
+            : {}),
           createdBy: "agent",
           creationSource: "mcp",
         })
         .pipe(
           Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : failure(
-                  "orchestration_error",
-                  `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                ),
+            error._tag === "OrchestratorSendPreconditionError"
+              ? new OrchestratorMcpFailure({
+                  code: "send_precondition_failed",
+                  message: error.message,
+                  threadId: input.threadId,
+                  clientRequestId: input.clientRequestId,
+                })
+              : isThreadManagementError(error)
+                ? threadManagementFailure(error)
+                : failure(
+                    "orchestration_error",
+                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                  ),
           ),
         );
       return {
+        ...(guarded === undefined ? {} : { clientRequestId: input.clientRequestId }),
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
         messageId,

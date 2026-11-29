@@ -69,6 +69,7 @@ interface ActiveTurn {
 }
 
 interface RestartAdapterState {
+  readonly heldModel?: string;
   readonly activeTurn: ActiveTurn | null;
   readonly opened: ReadonlyArray<{
     readonly model: string | null;
@@ -231,7 +232,10 @@ function makeRestartAdapter(
                 input,
                 providerTurnId: ProviderTurnId.make(`provider-turn:${input.attemptId}`),
               } satisfies ActiveTurn;
-              if (input.modelSelection.model === initialSelection.model) {
+              if (
+                input.modelSelection.model ===
+                ((yield* Ref.get(state)).heldModel ?? initialSelection.model)
+              ) {
                 const occurredAt = yield* DateTime.now;
                 yield* Ref.update(state, (current) => ({ ...current, activeTurn: active }));
                 yield* Queue.offer(events, {
@@ -1111,5 +1115,403 @@ it.live.each(accountSwitchModes)(
         assert.isEmpty(third.contextHandoffs);
         assert.deepEqual(messages, ["first", "second", "third"]);
       }).pipe(Effect.provide(ProviderReplayHarness.layerWithRegistry({ name }, layerRegistry)));
+    }),
+);
+
+it.live(
+  "an idle-only agent send pins one turn and replays without steering or changing the picker",
+  () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("guarded-agent-send");
+      const state = yield* Ref.make<RestartAdapterState>({
+        heldModel: "gpt-6.2-sol",
+        activeTurn: null,
+        opened: [],
+        started: [],
+        closedSessionCount: 0,
+        failedReplacementOpen: true,
+      });
+      const threadId = ThreadId.make("thread:guarded-agent-send");
+      const senderThreadId = ThreadId.make("thread:guarded-agent-sender");
+      const selected = {
+        instanceId: providerInstanceId,
+        model: "gpt-6.2-astra",
+        options: [{ id: "reasoningEffort", value: "ultra" }],
+      };
+      const pin = {
+        instanceId: providerInstanceId,
+        model: "gpt-6.2-sol",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      };
+      yield* Effect.gen(function* () {
+        const orch = yield* Orchestrator.OrchestratorV2;
+        for (const id of [senderThreadId, threadId]) {
+          yield* orch.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create:" + id),
+            threadId: id,
+            projectId: ProjectId.make("project:guarded-agent"),
+            title: "Test",
+            modelSelection: selected,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        const observed = (yield* orch.getThreadProjection(threadId)).thread;
+        const command = {
+          type: "message.dispatch",
+          threadId,
+          senderThreadId,
+          commandId: CommandId.make("send:guarded"),
+          messageId: MessageId.make("message:guarded"),
+          text: "continue",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          modelSelection: pin,
+          createdBy: "agent",
+          creationSource: "mcp",
+          ifIdle: {
+            modelSelection: selected,
+            latestRunId: null,
+            runtimeMode: observed.runtimeMode,
+            interactionMode: observed.interactionMode,
+            updatedAt: DateTime.formatIso(observed.updatedAt),
+          },
+        } as const;
+        for (const [id, stale] of [
+          [
+            "instance",
+            { modelSelection: { ...selected, instanceId: ProviderInstanceId.make("other") } },
+          ],
+          [
+            "effort",
+            { modelSelection: { ...selected, options: [{ id: "reasoningEffort", value: "low" }] } },
+          ],
+          ["mode", { interactionMode: "plan" as const }],
+          ["invalid expiry", { expiresAt: "no-date" }],
+          ["expired", { expiresAt: "1970-01-01T00:00:00.000Z" }],
+        ] as const) {
+          const refusal = yield* orch
+            .dispatch({
+              ...command,
+              commandId: CommandId.make(id),
+              ifIdle: { ...command.ifIdle, ...stale },
+            })
+            .pipe(Effect.flip);
+          assert.equal(refusal._tag, "OrchestratorSendPreconditionError");
+        }
+        assert.lengthOf((yield* orch.getThreadProjection(threadId)).runs, 0);
+        const started = yield* orch.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* orch.dispatch(command);
+        yield* Fiber.join(started);
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        assert.deepEqual((yield* Ref.get(state)).activeTurn?.input.modelSelection, pin);
+        const replay = yield* orch.dispatch(command);
+        assert.isTrue(replay.replayed);
+        const run = (yield* orch.getThreadProjection(threadId)).runs[0]!;
+        const activeThread = (yield* orch.getThreadProjection(threadId)).thread;
+        const busy = yield* orch
+          .dispatch({
+            ...command,
+            commandId: CommandId.make("send:busy"),
+            messageId: MessageId.make("message:busy"),
+            ifIdle: {
+              ...command.ifIdle,
+              latestRunId: run.id,
+              updatedAt: DateTime.formatIso(activeThread.updatedAt),
+            },
+          })
+          .pipe(Effect.flip);
+        assert.equal(busy._tag, "OrchestratorSendPreconditionError");
+        const result = yield* orch.getThreadProjection(threadId);
+        assert.lengthOf(result.runs, 1);
+        assert.equal(run.modelSelectionPinned, "turn");
+        assert.deepEqual(run.modelSelection, pin);
+        assert.deepEqual(result.thread.modelSelection, selected);
+        const message = result.messages.find((m) => m.id === command.messageId);
+        assert.equal(message?.senderThreadId, senderThreadId);
+        assert.equal(message?.createdBy, "agent");
+        const restart = {
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make("idle:restart"),
+          messageId: MessageId.make("idle:restart-message"),
+          text: "Continue the same work",
+          attachments: [],
+          dispatchMode: { type: "restart_active", targetRunId: run.id },
+          createdBy: "user",
+          creationSource: "web",
+        } as const;
+        const refused = yield* orch
+          .dispatch({ ...restart, modelSelection: selected })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "OrchestratorSendPreconditionError");
+        const next = yield* orch.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* orch.dispatch(restart);
+        yield* Fiber.join(next);
+        assert.deepEqual(
+          (yield* Ref.get(state)).started.map((turn) => turn.model),
+          [pin.model, pin.model],
+        );
+        assert.deepEqual(
+          (yield* orch.getThreadProjection(threadId)).thread.modelSelection,
+          selected,
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "guarded-agent-send" },
+            ProviderAdapterRegistry.layerSingle(makeRestartAdapter(state)),
+          ),
+        ),
+      );
+    }),
+);
+
+it.live(
+  "a strict workflow send refuses a changed binding before admission and queues only for its exact model",
+  () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("workflow-required-selection");
+      const threadId = ThreadId.make("thread:workflow-required-selection");
+      const selected = { ...initialSelection, options: [{ id: "reasoningEffort", value: "high" }] };
+      const state = yield* Ref.make<RestartAdapterState>({
+        activeTurn: null,
+        opened: [],
+        started: [],
+        closedSessionCount: 0,
+        failedReplacementOpen: true,
+      });
+      yield* Effect.gen(function* () {
+        const orch = yield* Orchestrator.OrchestratorV2;
+        yield* orch.dispatch({
+          type: "thread.create",
+          threadId,
+          commandId: CommandId.make("workflow-required:create"),
+          projectId: ProjectId.make("project:workflow"),
+          title: "Build",
+          modelSelection: selected,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const send = {
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make("workflow-required:send"),
+          messageId: MessageId.make("workflow-required:msg"),
+          text: "implement",
+          attachments: [],
+          modelSelection: selected,
+          requiredModelSelection: selected,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "system",
+          creationSource: "server",
+        } as const;
+        for (const changed of [
+          { ...selected, model: "different" },
+          { ...selected, options: [{ id: "reasoningEffort", value: "ultra" }] },
+          { ...selected, options: [...selected.options, ...selected.options] },
+        ]) {
+          const denied = yield* orch
+            .dispatch({ ...send, modelSelection: changed, requiredModelSelection: changed })
+            .pipe(Effect.flip);
+          assert.equal(denied._tag, "OrchestratorSendPreconditionError");
+        }
+        const outside = yield* orch
+          .dispatch({ ...send, createdBy: "agent", creationSource: "mcp" })
+          .pipe(Effect.flip);
+        assert.equal(outside._tag, "OrchestratorSendPreconditionError");
+        assert.isEmpty((yield* orch.getThreadProjection(threadId)).messages);
+        const started = yield* orch.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* orch.dispatch(send);
+        yield* Fiber.join(started);
+        assert.deepEqual((yield* Ref.get(state)).activeTurn?.input.modelSelection, selected);
+        yield* orch.dispatch({
+          ...send,
+          commandId: CommandId.make("workflow-required:queued"),
+          messageId: MessageId.make("workflow-required:queued-msg"),
+          dispatchMode: { type: "queue_after_active" },
+        });
+        const projection = yield* orch.getThreadProjection(threadId);
+        assert.deepEqual(
+          projection.runs.map((run) => [run.status, run.modelSelectionPinned]),
+          [
+            ["running", "thread"],
+            ["queued", "thread"],
+          ],
+        );
+        assert.deepEqual(projection.thread.modelSelection, selected);
+        const ended = yield* orch.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === projection.runs[0]!.id &&
+              (event.payload.status === "interrupted" || event.payload.status === "cancelled"),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* orch.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("workflow:hold"),
+          threadId,
+        });
+        yield* Fiber.join(ended);
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        const held = (yield* orch.getThreadProjection(threadId)).runs[1]!;
+        assert.isTrue(held.queueHeld);
+        yield* orch.dispatch({
+          ...send,
+          commandId: CommandId.make("workflow:next"),
+          messageId: MessageId.make("workflow:next-message"),
+        });
+        const waiting = (yield* orch.getThreadProjection(threadId)).runs.slice(1);
+        assert.deepEqual(
+          waiting.map((run) => [run.status, run.queueHeld]),
+          [
+            ["queued", true],
+            ["queued", true],
+          ],
+        );
+        yield* orch.dispatch({
+          type: "thread.model-selection.set",
+          threadId,
+          commandId: CommandId.make("workflow:rebind"),
+          modelSelection: replacementSelection,
+        });
+        const release = yield* orch
+          .dispatch({
+            type: "queued-run.start",
+            threadId,
+            commandId: CommandId.make("workflow:release"),
+            runId: held.id,
+          })
+          .pipe(Effect.flip);
+        assert.equal(release._tag, "OrchestratorSendPreconditionError");
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        assert.deepEqual(
+          (yield* Ref.get(state)).started.map((turn) => turn.model),
+          [selected.model],
+        );
+        assert.deepEqual(
+          (yield* orch.getThreadProjection(threadId)).thread.modelSelection,
+          replacementSelection,
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "workflow-required-selection" },
+            ProviderAdapterRegistry.layerSingle(makeRestartAdapter(state)),
+          ),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "a guarded commit refuses an intervening event or expired deadline without a receipt",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make<RestartAdapterState>({
+        activeTurn: null,
+        opened: [],
+        started: [],
+        closedSessionCount: 0,
+        failedReplacementOpen: true,
+      });
+      yield* Effect.gen(function* () {
+        const orch = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make("thread:idle-commit");
+        const created = yield* orch.dispatch({
+          type: "thread.create",
+          threadId,
+          commandId: CommandId.make("idle:created"),
+          projectId: ProjectId.make("project:idle-commit"),
+          title: "First",
+          modelSelection: initialSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          worktreePath: null,
+          branch: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const thread = (yield* orch.getThreadProjection(threadId)).thread;
+        const e = {
+          type: "thread.metadata-updated",
+          id: EventId.make("idle:accepted"),
+          threadId,
+          occurredAt: yield* DateTime.now,
+          payload: { ...thread, title: "Accepted" },
+        } as const;
+        const after = yield* sink.write({
+          events: [
+            { ...e, id: EventId.make("idle:intervened"), payload: { ...thread, title: "Changed" } },
+          ],
+        });
+        const command = {
+          commandId: CommandId.make("idle:compare-and-set"),
+          threadId,
+          commandType: "message.dispatch",
+          acceptedAt: e.occurredAt,
+          events: [e],
+          effects: [],
+        };
+        const outdated = { sequence: created.sequence };
+        const current = { sequence: after[0]!.sequence };
+        for (const guard of [
+          outdated,
+          { ...current, expiresAt: DateTime.formatIso(e.occurredAt) },
+        ]) {
+          const error = yield* sink
+            .commitCommand({ ...command, idleSnapshot: guard })
+            .pipe(Effect.flip);
+          assert.equal(error._tag, "EventSinkSendPreconditionError");
+          assert.equal((yield* orch.getThreadProjection(threadId)).thread.title, "Changed");
+        }
+        assert.isTrue((yield* sink.commitCommand({ ...command, idleSnapshot: current })).committed);
+        assert.isFalse(
+          (yield* sink.commitCommand({ ...command, idleSnapshot: outdated })).committed,
+        );
+        assert.equal((yield* orch.getThreadProjection(threadId)).thread.title, "Accepted");
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "guarded-commit" },
+            ProviderAdapterRegistry.layerSingle(makeRestartAdapter(state)),
+          ),
+        ),
+      );
     }),
 );
