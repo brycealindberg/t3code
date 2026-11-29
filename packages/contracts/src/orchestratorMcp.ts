@@ -40,6 +40,7 @@ import {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
+  OrchestrationV2IdleSendCondition,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
 } from "./orchestrationV2.ts";
@@ -473,6 +474,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   activeRunId: Schema.NullOr(RunId),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
+  modelOptions: Schema.optional(Schema.Array(ProviderOptionSelection)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
@@ -575,7 +577,20 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 
+export const OrchestratorMcpIdleThreadSendInput = Schema.Struct({
+  threadId: ThreadId,
+  clientRequestId: OrchestratorMcpClientRequestId,
+  mode: Schema.optional(Schema.Literal("auto")),
+  message: Schema.Struct({
+    text: OrchestratorMcpPrompt,
+    modelSelection: ModelSelection,
+    ifIdle: OrchestrationV2IdleSendCondition,
+  }),
+});
+export type OrchestratorMcpIdleThreadSendInput = typeof OrchestratorMcpIdleThreadSendInput.Type;
+
 export const OrchestratorMcpThreadSendResult = Schema.Struct({
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   threadId: ThreadId,
   link: Schema.optional(Schema.String),
   messageId: MessageId,
@@ -816,6 +831,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     batchThreadCreation: Schema.Boolean,
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
+    guardedThreadSend: Schema.optional(Schema.Boolean),
     scheduledTasks: Schema.Boolean,
     maxBatchThreads: Schema.Number,
   }),
@@ -1100,6 +1116,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "thread_not_found",
       "run_not_found",
       "thread_not_sendable",
+      "send_precondition_failed",
       "thread_not_interruptible",
       "invalid_request",
       "orchestration_error",
@@ -1107,5 +1124,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "target_required",
     ]),
     message: Schema.String,
+    threadId: Schema.optional(ThreadId),
+    clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   },
 ) {}

@@ -538,6 +538,67 @@ it.effect("cancellation stops linked launches and corrections acknowledged late"
 );
 
 it.effect(
+  "a pinned correction uses the journaled thread and the reloaded step's model without repeating the job",
+  () =>
+    Effect.gen(function* () {
+      const original = yield* Deferred.make<AgentResult>();
+      const starts: Array<Parameters<WorkflowAgents["Service"]["start"]>[0]> = [];
+      const model = {
+        instanceId: "codex",
+        model: "gpt-6.2-astra",
+        options: [{ id: "reasoningEffort", value: "xhigh" }],
+      };
+      const { fileSystem, at, runtime } = yield* setup(undefined, undefined, {
+        start: (input) =>
+          Effect.sync(() => {
+            starts.push(input);
+            return { threadId: "journaled-thread", turnId: input.key };
+          }),
+        result: (turn) =>
+          turn.turnId.endsWith("/correct/0")
+            ? Effect.succeed({ ending: "completed", detail: "", reply: "", output: "corrected" })
+            : Deferred.await(original),
+        interrupt: () => Effect.die("the journaled job must not be stopped"),
+      });
+      const source = (
+        pinned: boolean,
+      ) => `T3.workflow("helper", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () =>
+        Effect.map(T3.agent${pinned ? ".pinned" : ""}("work", { brief: "Review it.", project: "p", returns: Schema.String, model: ${JSON.stringify(pinned ? model : { instanceId: "old", model: "original" })} }), (done) => done.value))`;
+      yield* fileSystem.writeFileString(at("helper.ts"), source(false));
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const run = yield* workflows.start("helper", {}, { idempotencyKey: "open" });
+        yield* workflows.waitFor(run.runId, (row) => row.status === "waiting");
+        const saved = yield* definitions.save("helper.ts", source(true));
+        assert.isTrue(saved.changed);
+        yield* Deferred.succeed(original, {
+          ending: "completed",
+          detail: "",
+          reply: "",
+          output: 42,
+        });
+        const done = yield* workflows.waitFor(
+          run.runId,
+          (row) => row.status === "paused" || row.endedAt !== null,
+        );
+        assert.equal(done.result, "corrected", done.detail ?? done.status);
+        assert.deepStrictEqual(
+          starts.map((call) => call.thread),
+          [undefined, "journaled-thread"],
+        );
+        assert.deepStrictEqual(starts[1]?.model, model);
+        assert.isTrue(starts[1]?.pinModel);
+        assert.isTrue((yield* definitions.read).pinnedAgentModel);
+      }).pipe(
+        Effect.provide(runtime),
+        Effect.scoped,
+        Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
   "workflows are off until turned on, and a run left waiting when they are turned off goes on once they are on again",
   () =>
     Effect.gen(function* () {

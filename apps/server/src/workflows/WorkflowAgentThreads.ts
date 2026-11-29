@@ -58,6 +58,27 @@ const refusalOf = (cause: unknown): string | undefined =>
       ? refusalOf(cause.cause)
       : undefined;
 
+const codexEfforts = ["high", "xhigh", "max", "ultra"];
+
+function correctionSelection(requested: ModelSelection, current: ModelSelection): ModelSelection {
+  if (current.instanceId !== requested.instanceId || current.model !== requested.model)
+    return requested;
+  const compatible = (requested.options ?? []).every(({ id, value }) => {
+    const actual = current.options?.find((option) => option.id === id)?.value;
+    if (actual === value) return true;
+    if (
+      requested.instanceId !== "codex" ||
+      id !== "reasoningEffort" ||
+      typeof actual !== "string" ||
+      typeof value !== "string"
+    )
+      return false;
+    const floor = codexEfforts.indexOf(value);
+    return floor >= 0 && codexEfforts.indexOf(actual) >= floor;
+  });
+  return compatible ? current : requested;
+}
+
 const failed = (reason: string) => (cause: unknown) =>
   new WorkflowAgentError({
     reason: `${reason}: ${refusalOf(cause) ?? (cause instanceof Error ? cause.message : String(cause))}`,
@@ -166,6 +187,30 @@ const make = Effect.gen(function* () {
       const messageId = MessageId.make(id);
       const outputSchema =
         input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema };
+      const selected: ModelSelection | undefined =
+        input.model === undefined
+          ? undefined
+          : {
+              instanceId: ProviderInstanceId.make(input.model.instanceId),
+              model: input.model.model,
+              ...(input.model.options === undefined ? {} : { options: input.model.options }),
+            };
+      if (input.pinModel && !selected) {
+        return yield* new WorkflowAgentError({
+          reason: "A pinned workflow agent needs an explicit model.",
+        });
+      }
+      const required = input.pinModel ? selected : undefined;
+      if (
+        required?.instanceId === "codex" &&
+        !(yield* providers.getProviders).some(
+          (provider) => provider.instanceId === required.instanceId && provider.driver === "codex",
+        )
+      ) {
+        return yield* new WorkflowAgentError({
+          reason: "The selected Codex instance does not have the Codex driver.",
+        });
+      }
 
       if (input.thread !== undefined) {
         if (input.launch !== undefined) return yield* launchOnContinue;
@@ -178,6 +223,7 @@ const make = Effect.gen(function* () {
             reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
           });
         }
+        const pin = required && correctionSelection(required, shell.modelSelection);
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,
@@ -187,6 +233,7 @@ const make = Effect.gen(function* () {
             text: input.prompt,
             attachments: [],
             mode: "queue",
+            ...(pin === undefined ? {} : { modelSelection: pin, requiredModelSelection: pin }),
             ...outputSchema,
             createdBy: "system",
             creationSource: "server",
@@ -203,22 +250,17 @@ const make = Effect.gen(function* () {
       }
       const projectId = yield* projectIdOf(input.project);
       const defaults = yield* projectDefaults(projectId);
-      const modelSelection: ModelSelection | undefined =
-        input.model === undefined
-          ? (resolveNewThreadModelSelection({
-              defaultSelection: defaults.defaultModelSelection,
-              fallbackSelection: defaults.fallbackModelSelection,
-              providers: yield* providers.getProviders,
-              settings: defaults,
-              projectId,
-              now: DateTime.toEpochMillis(yield* DateTime.now),
-            }).selection ?? undefined)
-          : {
-              instanceId: ProviderInstanceId.make(input.model.instanceId),
-              model: input.model.model,
-              ...(input.model.options === undefined ? {} : { options: input.model.options }),
-            };
-      if (modelSelection === undefined) {
+      const modelSelection =
+        selected ??
+        resolveNewThreadModelSelection({
+          defaultSelection: defaults.defaultModelSelection,
+          fallbackSelection: defaults.fallbackModelSelection,
+          providers: yield* providers.getProviders,
+          settings: defaults,
+          projectId,
+          now: DateTime.toEpochMillis(yield* DateTime.now),
+        }).selection;
+      if (modelSelection == null) {
         return yield* new WorkflowAgentError({
           reason: `Project ${input.project} has no default model. Give the agent step a \`model\`.`,
         });
@@ -234,7 +276,13 @@ const make = Effect.gen(function* () {
           runtimeMode: input.launch?.runtimeMode ?? defaults.defaultRuntimeMode,
           interactionMode: input.launch?.interactionMode ?? "default",
           workspaceStrategy: input.launch?.workspace ?? { type: "root" },
-          initialMessage: { messageId, text: input.prompt, attachments: [], ...outputSchema },
+          initialMessage: {
+            messageId,
+            text: input.prompt,
+            attachments: [],
+            ...outputSchema,
+            ...(required === undefined ? {} : { requiredModelSelection: required }),
+          },
           createdBy: "system",
           creationSource: "server",
           workflowRun: { environmentId: here, ...input.origin },

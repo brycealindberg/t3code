@@ -1137,6 +1137,29 @@ it.effect.each([
   }),
 );
 
+it.effect("prepares a strict workflow worktree without invoking any fallback branch writer", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const input = launchInput({
+      command: "strict-worktree",
+      thread: "strict-worktree-thread",
+      message: "Build",
+      workspace: { type: "worktree", baseRef: "main" },
+    });
+    const launch = yield* launches.launch({
+      ...input,
+      createdBy: "system",
+      creationSource: "server",
+      initialMessage: { ...input.initialMessage!, requiredModelSelection: modelSelection },
+    });
+    const prepared = yield* preparationSettled(launch.threadId);
+    assert.equal(prepared.runs[0]?.status, "starting");
+    assert.equal(prepared.runs[0]?.modelSelectionPinned, "thread");
+    assert.equal(harness.generateBranchName.mock.calls.length, 0);
+    assert.equal(prepared.thread.branch, harness.createWorktree.mock.calls[0]?.[0]?.newRefName);
+  }).pipe(Effect.provide(harness.layer));
+});
 it.effect("renames a temporary branch with a configured prefix when generation succeeds", () => {
   const harness = makeHarness({
     serverSettings: { branchNamingMode: "static", branchNamePrefix: "my-prefix" },

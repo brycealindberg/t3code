@@ -84,6 +84,8 @@ export class WorkflowAgents extends Context.Service<
       readonly prompt: string;
       readonly outputSchema: Readonly<Record<string, Schema.Json>> | undefined;
       readonly model: AgentModel | undefined;
+      /** Require this model on the original job, its corrections and later recovery. */
+      readonly pinModel?: true;
       /** The project a new thread is made in: its id, or its folder. Not needed to continue `thread`. */
       readonly project: string | undefined;
       /** The linked environment to run in. Absent for this one. */

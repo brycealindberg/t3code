@@ -165,6 +165,11 @@ export interface ThreadManagementSendInput {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
+  readonly requiredModelSelection?: ModelSelection;
+  readonly ifIdle?: Extract<
+    OrchestrationV2Command,
+    { readonly type: "message.dispatch" }
+  >["ifIdle"];
   readonly mode: ThreadManagementSendMode;
   /** Start a new provider session; the orchestrator queues it instead of steering. */
   readonly freshContext?: boolean;
@@ -931,7 +936,13 @@ const make = Effect.gen(function* () {
       OrchestrationV2Command,
       { readonly type: "message.dispatch" }
     >["dispatchMode"];
-    if (!startsNewTurn && (explicitSteer || mode === "auto") && steerableRun !== undefined) {
+    const separateTurn = input.ifIdle !== undefined || input.requiredModelSelection !== undefined;
+    if (
+      !startsNewTurn &&
+      !separateTurn &&
+      (explicitSteer || mode === "auto") &&
+      steerableRun !== undefined
+    ) {
       dispatchMode = {
         type: mode === "restart" ? "restart_active" : "steer_active",
         targetRunId: steerableRun.id,
@@ -947,7 +958,7 @@ const make = Effect.gen(function* () {
 
     // Turn start would fail on its own after the send reported success; a replay keeps its answer.
     // A live steer and a receipt replay without a target turn need no workspace.
-    if (!missingSteeringTarget && dispatchMode.type !== "steer_active") {
+    if (!separateTurn && !missingSteeringTarget && dispatchMode.type !== "steer_active") {
       yield* worktreeRestore
         .restore(target.thread)
         .pipe(
@@ -979,7 +990,11 @@ const make = Effect.gen(function* () {
       ...(input.freshContext ? { freshContext: true } : {}),
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
       dispatchMode,
-      ...(mode === "auto" ? { deliveryIntent: "auto" } : {}),
+      ...(input.ifIdle === undefined ? {} : { ifIdle: input.ifIdle }),
+      ...(input.requiredModelSelection === undefined
+        ? {}
+        : { requiredModelSelection: input.requiredModelSelection }),
+      ...(mode === "auto" && !separateTurn ? { deliveryIntent: "auto" } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,

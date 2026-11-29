@@ -176,6 +176,31 @@ it.effect("does not start anything while linked environments is off", () =>
   }),
 );
 
+it.effect("a pinned agent never launches or queues its correction through an unguarded peer", () =>
+  Effect.gen(function* () {
+    const there = peer({
+      t3_thread_launch: [{ threadId: "remote", runId: "initial" }],
+      t3_thread_send: [{ threadId: "remote", runId: "correction" }],
+    });
+    const pinned = {
+      ...input,
+      project: "p",
+      pinModel: true as const,
+      model: { instanceId: "codex", model: "gpt-6.2-sol" },
+    };
+    for (const thread of [undefined, "remote"]) {
+      const result = yield* Effect.provide(
+        Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+          links.start({ ...pinned, thread }, "env-b", "workflow:k", EnvironmentId.make("env-a")),
+        ),
+        there.layer,
+      ).pipe(Effect.result);
+      assert.equal(result._tag, "Failure");
+    }
+    assert.deepStrictEqual(there.calls, []);
+  }),
+);
+
 it.effect("waits in pieces, rides out a dropped route, and returns the output and reply", () =>
   Effect.gen(function* () {
     const there = peer({

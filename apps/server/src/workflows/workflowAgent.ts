@@ -64,6 +64,8 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   readonly quiet?: Duration.Input;
 }
 
+type PinnedAgentOptions<A, I> = AgentOptions<A, I> & { readonly model: AgentModel };
+
 type Attempt<A> =
   | { readonly outcome: "done"; readonly value: A; readonly thread: AgentThread }
   | { readonly outcome: "failed"; readonly reason: string; readonly thread?: AgentThread };
@@ -197,8 +199,12 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   options: AgentOptions<A, I>,
   /** What a failure does: pause the run at this step, or come back as the step's answer. */
   onFailure: "pause" | "return",
+  pinModel?: true,
 ): Effect.fn.Return<Attempt<A>, StepFailed, InRun> {
   checkOptions(`agent("${name}")`, options, AGENT_OPTIONS);
+  if (pinModel && !options.model) {
+    return yield* Effect.die(new Error(`agent.pinned("${name}") requires an explicit model.`));
+  }
   if (options.thread !== undefined) {
     const shaping = NEW_THREAD_OPTIONS.filter((key) => options[key] !== undefined);
     if (shaping.length > 0) {
@@ -252,6 +258,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         prompt,
         outputSchema,
         model: options.model,
+        ...(pinModel ? { pinModel } : {}),
         project: options.project,
         environment: thread === undefined ? options.environment : thread.environment,
         thread: thread?.threadId,
@@ -486,8 +493,9 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
 const orPause = <A = string, I = string>(
   name: string,
   options: AgentOptions<A, I>,
+  pinModel?: true,
 ): Effect.Effect<{ readonly value: A; readonly thread: AgentThread }, never, InRun> =>
-  Effect.flatMap(Effect.orDie(attempt(name, options, "pause")), (result) =>
+  Effect.flatMap(Effect.orDie(attempt(name, options, "pause", pinModel)), (result) =>
     result.outcome === "done"
       ? Effect.succeed({ value: result.value, thread: result.thread })
       : // `pause` never returns a failure: the step fails first, which pauses the run.
@@ -500,17 +508,29 @@ const orPause = <A = string, I = string>(
  * when one is named, or continues `thread` where that is. Past `timeout` it is stopped. A turn
  * that dies is tried once more, then the run pauses at this step.
  */
-export const agent = Object.assign(orPause, {
-  /**
-   * For a workflow that decides for itself what a failed agent means: another model, another
-   * machine, or stop. An agent that could not be started, died twice, ran out of time or never
-   * gave its result comes back as `failed` with the reason, and the run goes on.
-   */
-  try: <A = string, I = string>(
-    name: string,
-    options: AgentOptions<A, I>,
-  ): Effect.Effect<Attempt<A>, never, InRun> => Effect.orDie(attempt(name, options, "return")),
-});
+export const agent = Object.assign(
+  <A = string, I = string>(name: string, options: AgentOptions<A, I>) => orPause(name, options),
+  {
+    /**
+     * For a workflow that decides for itself what a failed agent means: another model, another
+     * machine, or stop. An agent that could not be started, died twice, ran out of time or never
+     * gave its result comes back as `failed` with the reason, and the run goes on.
+     */
+    try: <A = string, I = string>(
+      name: string,
+      options: AgentOptions<A, I>,
+    ): Effect.Effect<Attempt<A>, never, InRun> => Effect.orDie(attempt(name, options, "return")),
+    /** A local job whose chosen model also governs output corrections and recovery. */
+    pinned: Object.assign(
+      <A = string, I = string>(name: string, options: PinnedAgentOptions<A, I>) =>
+        orPause(name, options, true),
+      {
+        try: <A = string, I = string>(name: string, options: PinnedAgentOptions<A, I>) =>
+          Effect.orDie(attempt(name, options, "return", true)),
+      },
+    ),
+  },
+);
 
 /** A choice that says what picking it does, or that takes an answer only with a reason. */
 // Types, not interfaces, so a question's request and its answer are still JSON.

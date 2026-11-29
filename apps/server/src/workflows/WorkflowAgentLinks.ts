@@ -193,6 +193,12 @@ export const make = Effect.gen(function* () {
     requestId: string,
     here: EnvironmentId,
   ) {
+    if (input.pinModel) {
+      return yield* new WorkflowAgentError({
+        reason:
+          "This linked environment cannot enforce a pinned workflow model. Use a local project.",
+      });
+    }
     if (!(yield* links.enabled)) {
       return yield* new WorkflowAgentError({
         reason:
