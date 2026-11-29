@@ -1073,6 +1073,19 @@ function nextQueuedRun(
   return queuedRunsInDeliveryOrder(projection).find((run) => run.queueHeld !== true);
 }
 
+function pinnedDriverMismatch(
+  pinned: OrchestrationV2Run["modelSelectionPinned"],
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  expectedDriver?: ProviderDriverKind,
+): boolean {
+  return (
+    pinned !== undefined &&
+    ((expectedDriver !== undefined && driver !== expectedDriver) ||
+      (instanceId === "codex" && driver !== "codex"))
+  );
+}
+
 // Delegated completions, monitor notifications and queued messages that name no model never choose a
 // model, so a queued one runs on the thread's current pick rather than the one frozen at queue time.
 function followsCurrentConversation(
@@ -2415,6 +2428,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       cause !== null &&
       "_tag" in cause &&
       cause._tag === "CommandPolicyCapabilityUnsupportedError";
+    const preconditionFailed =
+      typeof cause === "object" &&
+      cause !== null &&
+      "_tag" in cause &&
+      cause._tag === "OrchestratorSendPreconditionError";
     const failureCause =
       typeof cause === "object" &&
       cause !== null &&
@@ -2425,8 +2443,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : cause;
     const failure = makeProviderFailure({
       cause: failureCause,
-      code: handoffUnsupported ? "context_handoff_unsupported" : "queued_start_failed",
-      class: handoffUnsupported ? "validation_error" : "unknown",
+      code: handoffUnsupported
+        ? "context_handoff_unsupported"
+        : preconditionFailed
+          ? "pinned_selection_mismatch"
+          : "queued_start_failed",
+      class: handoffUnsupported || preconditionFailed ? "validation_error" : "unknown",
     });
     yield* writeSystemEvents([
       ...retainedUserItems.map((item) => ({
@@ -2654,7 +2676,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (storedQueuedRun === undefined) {
         return;
       }
-      if (!matchesPinnedThread(storedQueuedRun, projection.thread)) return;
+      if (!matchesPinnedThread(storedQueuedRun, projection.thread)) {
+        yield* failQueuedRunStart(
+          threadId,
+          new OrchestratorSendPreconditionError({
+            commandId: CommandId.make(`command:system:start-queued:${storedQueuedRun.id}`),
+            threadId,
+          }),
+          storedQueuedRun.id,
+        );
+        return options?.queuedRunId === undefined;
+      }
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
@@ -2816,10 +2848,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
       if (
-        queuedRun.modelSelectionPinned !== undefined &&
-        targetAdapter.driver !== storedProviderThread.driver
-      )
-        return;
+        pinnedDriverMismatch(
+          queuedRun.modelSelectionPinned,
+          queuedRun.providerInstanceId,
+          targetAdapter.driver,
+          storedProviderThread.driver,
+        )
+      ) {
+        yield* failQueuedRunStart(
+          threadId,
+          new OrchestratorSendPreconditionError({ commandId, threadId }),
+          queuedRun.id,
+        );
+        return options?.queuedRunId === undefined;
+      }
       const followsCurrent = followsCurrentConversation(queuedMessage);
       const freshContext = queuedRun.freshContext === true;
       // A scheduled fresh run is a side conversation, so it must not drop the fork's context.
@@ -3515,13 +3557,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
-  // A provider failure hold leaves buffered wakes unheld, so a second pass starts the first one.
-  const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
-    startNextQueuedRunOnce(...args).pipe(
-      Effect.flatMap((wakeLeftUnheld) =>
-        wakeLeftUnheld === true ? startNextQueuedRunOnce(args[0]) : Effect.void,
-      ),
-    );
+  const startNextQueuedRun = Effect.fnUntraced(function* (
+    ...args: Parameters<typeof startNextQueuedRunOnce>
+  ) {
+    let keepGoing = yield* startNextQueuedRunOnce(...args);
+    while (keepGoing === true) {
+      keepGoing = yield* startNextQueuedRunOnce(args[0]);
+    }
+  });
 
   // Under load a resumed provider can time out before taking the prompt; the restart still owes the turn.
   const retryContinuationStart = Effect.fn("Orchestrator.retryContinuationStart")(function* (
@@ -7482,7 +7525,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       continuedRunId === undefined
         ? undefined
         : projection.runs.find((run) => run.id === continuedRunId);
-    const pinnedTurn =
+    let pinnedTurn =
       command.requiredModelSelection !== undefined
         ? "thread"
         : command.ifIdle !== undefined
@@ -7928,6 +7971,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode.type === "restart_active" &&
       (yield* stopReachedRun(command, command.threadId, dispatchMode.targetRunId))
     ) {
+      const targetRunId = dispatchMode.targetRunId;
+      const target = projection.runs.find((run) => run.id === targetRunId);
+      if (target?.modelSelectionPinned !== undefined) {
+        pinnedTurn = target.modelSelectionPinned;
+      }
       dispatchMode = { type: "start_immediately" };
     }
     const freshContext = command.freshContext === true;
@@ -8087,6 +8135,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
+        if (target.modelSelectionPinned !== undefined) {
+          pinnedTurn = target.modelSelectionPinned;
+        }
         // The restart replaces the stopped turn, so an older held queue does not hold it.
         queuedRunStop = {
           runId: target.id,
@@ -8417,6 +8468,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedAdapter = yield* providerAdapters
         .get(modelSelection.instanceId)
         .pipe(mapDispatchError(command));
+      if (
+        pinnedDriverMismatch(
+          pinnedTurn,
+          modelSelection.instanceId,
+          queuedAdapter.driver,
+          targetProviderThread?.driver,
+        )
+      ) {
+        return yield* new OrchestratorSendPreconditionError({
+          commandId: command.commandId,
+          threadId: command.threadId,
+        });
+      }
       const selectedProviderSession =
         targetProviderThread?.providerSessionId === null ||
         targetProviderThread?.providerSessionId === undefined
@@ -8880,6 +8944,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+      if (
+        pinnedDriverMismatch(
+          pinnedTurn,
+          modelSelection.instanceId,
+          adapter.driver,
+          reusableProviderThread?.driver,
+        )
+      ) {
+        return yield* new OrchestratorSendPreconditionError({
+          commandId: command.commandId,
+          threadId: command.threadId,
+        });
+      }
       const providerSessionId =
         reusableProviderThread?.providerSessionId ??
         (yield* mapDispatchError(command)(
@@ -9329,6 +9406,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       isProviderSwitch && !canResumeAcrossInstances
         ? rootProviderThreadsForProvider(projection, modelSelection.instanceId)[0]
         : activeProviderThread;
+    if (
+      pinnedDriverMismatch(
+        pinnedTurn,
+        modelSelection.instanceId,
+        adapter.driver,
+        targetProviderThread?.driver,
+      )
+    ) {
+      return yield* new OrchestratorSendPreconditionError({
+        commandId: command.commandId,
+        threadId: command.threadId,
+      });
+    }
     const providerSessionId =
       (canResumeAcrossInstances ? undefined : targetProviderThread?.providerSessionId) ??
       (yield* mapDispatchError(command)(
@@ -13148,6 +13238,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
         });
       }
+      if (state.run.modelSelectionPinned !== undefined) {
+        const adapter = yield* providerAdapters
+          .get(state.run.providerInstanceId)
+          .pipe(mapDispatchError(command));
+        if (
+          pinnedDriverMismatch(
+            state.run.modelSelectionPinned,
+            state.run.providerInstanceId,
+            adapter.driver,
+            state.providerThread.driver,
+          )
+        ) {
+          return yield* new OrchestratorSendPreconditionError({
+            commandId: command.commandId,
+            threadId: command.threadId,
+          });
+        }
+      }
       const now = yield* DateTime.now;
       const resolvedRuntimePolicy = yield* runtimePolicy
         .resolve({ thread: projection.thread, modelSelection: state.run.modelSelection })
@@ -13350,6 +13458,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         threadId: command.threadId,
       });
+    }
+    if (state.run.modelSelectionPinned !== undefined) {
+      const adapter = yield* providerAdapters
+        .get(state.run.providerInstanceId)
+        .pipe(mapDispatchError(command));
+      if (
+        pinnedDriverMismatch(
+          state.run.modelSelectionPinned,
+          state.run.providerInstanceId,
+          adapter.driver,
+          state.providerThread.driver,
+        )
+      ) {
+        return yield* new OrchestratorSendPreconditionError({
+          commandId: command.commandId,
+          threadId: command.threadId,
+        });
+      }
     }
     if (projection.runs.some((run) => run.id !== state.run.id && isActiveRun(run))) {
       return yield* new OrchestratorDispatchError({

@@ -186,6 +186,7 @@ const make = Effect.gen(function* () {
       const required = input.pinModel ? selected : undefined;
       if (
         required?.instanceId === "codex" &&
+        !(yield* threads.hasReceipt(commandId)) &&
         !(yield* providers.getProviders).some(
           (provider) => provider.instanceId === required.instanceId && provider.driver === "codex",
         )
