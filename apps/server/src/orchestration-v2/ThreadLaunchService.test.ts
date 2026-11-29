@@ -88,6 +88,13 @@ import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { PeerLinks } from "../peer/PeerLinks.ts";
+import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
+import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
+import * as WorkflowAgentThreads from "../workflows/WorkflowAgentThreads.ts";
+import { unavailable, WorkflowForge } from "../workflows/WorkflowForge.ts";
+import { ThreadIssueService } from "./ThreadIssueService.ts";
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -2434,6 +2441,81 @@ it.effect("replays a server-allocated launch", () =>
     }).pipe(Effect.provide(harness.layer));
   }),
 );
+
+it.effect("a pinned workflow recovers its committed launch and correction after the adapter changes", () => {
+  const adapters = [adapter];
+  const advertised: ServerProvider = {
+    instanceId: adapter.instanceId,
+    driver: adapter.driver,
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-11-29T00:00:00Z",
+    models: [],
+    skills: [],
+    slashCommands: [],
+  };
+  const providers = [advertised];
+  const harness = makeHarness({ adapters, providers });
+  const workflow = WorkflowAgentThreads.layer.pipe(
+    Layer.provide(Layer.mergeAll(
+      NodeCrypto.layer,
+      Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(EnvironmentId.make("here")) }),
+      Layer.mock(PeerMcpClient)({}),
+      Layer.mock(PeerLinks)({}),
+      Layer.succeed(WorkflowForge, unavailable),
+      Layer.mock(ThreadIssueService)({}),
+    )),
+  );
+  const start = (input: Parameters<WorkflowAgents["Service"]["start"]>[0]) =>
+    Effect.flatMap(WorkflowAgents, (agents) => agents.start(input)).pipe(Effect.provide(workflow));
+  return Effect.gen(function* () {
+    const review = {
+      key: "run/review/0",
+      origin: { runId: "run", workflow: "fix", step: "review" },
+      title: "Review",
+      prompt: "Review the fix",
+      outputSchema: { type: "object" },
+      project: projectId,
+      thread: undefined,
+      environment: undefined,
+      model: { instanceId: adapter.instanceId, model: "gpt-6.2-astra", options: [{ id: "reasoningEffort", value: "xhigh" }] },
+      pinModel: true as const,
+    };
+    const first = yield* start(review);
+    const threadId = ThreadId.make(first.threadId);
+    yield* preparationSettled(threadId);
+    const correction = { ...review, key: "run/review/0/correct/0", prompt: "Submit the result", thread: threadId };
+    const second = yield* start(correction);
+    assert.notEqual(second.turnId, first.turnId);
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    for (const replacement of [undefined, ProviderDriverKind.make("rebound")]) {
+      adapters.splice(0, adapters.length, ...(replacement ? [{ ...adapter, driver: replacement }] : []));
+      providers.splice(0, providers.length, ...(replacement ? [{ ...advertised, driver: replacement }] : []));
+      assert.deepStrictEqual(yield* start(review), first);
+      assert.deepStrictEqual(yield* start(correction), second);
+      for (const fresh of [review, correction]) {
+        assert.isTrue(Result.isFailure(yield* start({ ...fresh, key: fresh.key + "/fresh/" + replacement }).pipe(Effect.result)));
+      }
+      const records = yield* threads.getThreadRecords(threadId, ["runs", "messages"]);
+      assert.deepStrictEqual(
+        records.runs.map((run) => ({
+          id: String(run.id),
+          modelSelection: run.modelSelection,
+          modelSelectionPinned: run.modelSelectionPinned,
+        })),
+        [
+          { id: first.turnId, modelSelection: review.model, modelSelectionPinned: "thread" },
+          { id: second.turnId, modelSelection: review.model, modelSelectionPinned: "thread" },
+        ],
+      );
+      assert.deepStrictEqual(records.messages.map((message) => message.text), [review.prompt, correction.prompt]);
+      assert.deepStrictEqual((yield* threads.listProjectThreads({ projectId, includeSubagents: true })).map((thread) => thread.id), [threadId]);
+    }
+  }).pipe(Effect.provide(harness.layer));
+});
 
 it.effect("replays an accepted launch after the project disables the instance", () => {
   const harness = makeHarness();

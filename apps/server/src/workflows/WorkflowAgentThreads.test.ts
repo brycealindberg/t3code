@@ -72,7 +72,10 @@ const local = (
             } satisfies ServerProvider,
           ]),
         }),
-        Layer.mock(ThreadManagementService)(threads),
+        Layer.mock(ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          ...threads,
+        }),
       ),
     ),
   );
