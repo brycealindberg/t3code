@@ -12276,6 +12276,9 @@
   "09c38219cc596953": "対応済みのスレッドを展開します。",
   "e7de49df44a55333": "破棄",
   "4eee0e126aaba815": "再開の通知を閉じる",
+  "e383e5fef833243b": "Rename group",
+  "557dfd25337af684": "Ungroup all threads",
+  "271a68d16e86b149": "Delete group",
   "9d9449dceadb1b2c": [
     [
       "count",
@@ -12300,6 +12303,9 @@
     ]
   ],
   "44cce1ae2a0c6181": "スレッドを並べ替え…",
+  "78b96e6088c4cb45": "Remove from group",
+  "f5abe37d221769d7": "New group…",
+  "4ae6e16478dccb00": "Group",
   "76381aba1fa60acd": "このスレッドをもう一度コピーしてください。",
   "3f2c947ba5cd21d9": "スレッドを開きます。左にスワイプするとアーカイブします。",
   "efa198520bc8e843": "スレッドを開きます。左にスワイプするとアーカイブとスヌーズの操作を表示します。",
@@ -12368,6 +12374,12 @@
   "c28d4acb59f3bc45": "送信待ちのメッセージ",
   "c222cb94d9e147e5": "タイトルを再生成中",
   "2dc9aa6d357cd5bd": "キュー内のメッセージを削除",
+  "c2cb29128044e0d2": "New group",
+  "aa13a779f6c7e11a": "Create",
+  "5a4f4c8a782f63e0": "Could not create group",
+  "11eed10b293ecc1d": "Group name cannot be empty.",
+  "d58b8c8420804946": "Rename",
+  "f7c294d33e9e2b4a": "Could not rename group",
   "8354df41546ca2a0": [
     [
       "term",

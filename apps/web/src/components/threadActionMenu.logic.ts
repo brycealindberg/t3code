@@ -1,4 +1,4 @@
-import type { ContextMenuItem } from "@t3tools/contracts";
+import type { ContextMenuItem, SidebarThreadGroup } from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { msg } from "gt-react";
 
@@ -12,6 +12,10 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "pin"
   | "unpin"
+  | "group"
+  | "group:new"
+  | "group:remove"
+  | `group:set:${string}`
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -132,10 +136,15 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  readonly customGroups?: {
+    readonly groups: ReadonlyArray<SidebarThreadGroup>;
+    readonly currentGroupId: string | null;
+  };
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
+  if (action === "group" || action.startsWith("group:")) return false;
   return ![
     "find",
     "new-thread-on-branch",
@@ -170,6 +179,52 @@ export function isThreadTriageAction(action: string): boolean {
   );
 }
 
+export type ThreadGroupContextMenuId =
+  | "group"
+  | "group:new"
+  | "group:remove"
+  | `group:set:${string}`;
+
+export function buildThreadGroupContextMenuItem(
+  input: {
+    readonly groups: ReadonlyArray<SidebarThreadGroup>;
+    readonly assignedGroupIds: ReadonlyArray<string | null>;
+  },
+  resolve: MessageResolver = m,
+): ContextMenuItem<ThreadGroupContextMenuId> {
+  const uniqueAssigned = new Set(input.assignedGroupIds);
+  const allInGroupId = uniqueAssigned.size === 1 ? ([...uniqueAssigned][0] ?? null) : null;
+  const hasAnyGroup = input.assignedGroupIds.some((id) => id !== null);
+  return {
+    id: "group",
+    label: resolve(msg({ context: "submenu to assign thread to a custom group" })`Group`),
+    icon: "folder",
+    children: [
+      ...input.groups.map((group) => ({
+        id: `group:set:${group.id}` as const,
+        label: group.name,
+        checked: allInGroupId === group.id,
+      })),
+      ...(hasAnyGroup
+        ? [
+            {
+              id: "group:remove" as const,
+              label: resolve(msg("Remove from group")),
+              icon: "folder-minus",
+              separatorBefore: input.groups.length > 0,
+            },
+          ]
+        : []),
+      {
+        id: "group:new" as const,
+        label: resolve(msg("New group…")),
+        icon: "folder-plus",
+        separatorBefore: input.groups.length > 0 || hasAnyGroup,
+      },
+    ],
+  };
+}
+
 export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
   resolve: MessageResolver = m,
@@ -192,6 +247,17 @@ export function buildThreadActionMenuItems(
           state.isPinned
             ? { id: "unpin" as const, label: resolve(msg("Unpin thread")), icon: "pin-off" }
             : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
+        ]
+      : []),
+    ...(state.customGroups
+      ? [
+          buildThreadGroupContextMenuItem(
+            {
+              groups: state.customGroups.groups,
+              assignedGroupIds: [state.customGroups.currentGroupId],
+            },
+            resolve,
+          ),
         ]
       : []),
     ...(state.supports.settlement

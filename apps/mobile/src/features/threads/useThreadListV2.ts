@@ -70,6 +70,9 @@ export function useThreadListV2(input: {
   readonly environmentId: EnvironmentId | null;
   readonly projectRefs: LayoutInput["projectRefs"];
   readonly statusBuckets?: LayoutInput["statusBuckets"];
+  readonly customGroups?: LayoutInput["customGroups"];
+  readonly threadGroupByThreadKey?: LayoutInput["threadGroupByThreadKey"];
+  readonly customGroupExpandedById?: LayoutInput["customGroupExpandedById"];
   readonly searchQuery: string;
   /** Threads that match the search by content, keyed like `threadSearchMatchKey`. */
   readonly searchMatches: ReadonlyMap<string, unknown>;
@@ -123,6 +126,8 @@ export function useThreadListV2(input: {
           settlementEnvironmentIds: input.settlementEnvironmentIds,
           snoozeEnvironmentIds: input.snoozeEnvironmentIds,
           queuedThreadKeys: input.queuedThreadKeys,
+          customGroups: input.customGroups,
+          threadGroupByThreadKey: input.threadGroupByThreadKey,
         }),
       });
     return new Map([
@@ -138,6 +143,8 @@ export function useThreadListV2(input: {
     input.settlementEnvironmentIds,
     input.snoozeEnvironmentIds,
     input.queuedThreadKeys,
+    input.customGroups,
+    input.threadGroupByThreadKey,
     workingShelfEnabled,
   ]);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
@@ -170,6 +177,9 @@ export function useThreadListV2(input: {
         environmentId: input.environmentId,
         projectRefs: input.projectRefs,
         statusBuckets: input.statusBuckets,
+        customGroups: input.customGroups,
+        threadGroupByThreadKey: input.threadGroupByThreadKey,
+        customGroupExpandedById: input.customGroupExpandedById,
         searchQuery: input.searchQuery,
         matchedThreadKeys: new Set(input.searchMatches.keys()),
         ...(input.projectTitleByKey === undefined
@@ -211,6 +221,9 @@ export function useThreadListV2(input: {
       input.environmentId,
       input.projectRefs,
       input.statusBuckets,
+      input.customGroups,
+      input.threadGroupByThreadKey,
+      input.customGroupExpandedById,
       hasStatusFilter,
       input.searchQuery,
       input.searchMatches,
@@ -270,6 +283,7 @@ export function useThreadListV2(input: {
       buildThreadListV2ListItems({
         items: layout.items,
         pendingTasks,
+        customGroupHeaders: layout.customGroupHeaders,
         workingCount: layout.workingCount,
         workingShelfExpanded: effectiveWorkingShelfExpanded,
         workingShelfHeaderIndex: layout.workingShelfHeaderIndex,

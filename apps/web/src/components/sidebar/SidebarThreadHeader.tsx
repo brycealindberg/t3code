@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { HistoryIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { FolderPlusIcon, HistoryIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -21,6 +21,7 @@ export interface SidebarThreadHeaderProps {
   statusFilter?: ReactNode;
   hasProjects: boolean;
   projectScope: ReactNode;
+  onNewGroup?: () => void;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
@@ -42,6 +43,7 @@ export function SidebarThreadHeader({
   statusFilter,
   hasProjects,
   projectScope,
+  onNewGroup,
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
@@ -141,6 +143,15 @@ export function SidebarThreadHeader({
         {hasEnvironments ? environmentScope : null}
         {statusFilter ?? null}
         {hasProjects ? projectScope : null}
+        {onNewGroup ? (
+          <SidebarHeaderIconButton
+            data-testid="sidebar-new-group-button"
+            label={gt`New group`}
+            onClick={onNewGroup}
+          >
+            <FolderPlusIcon />
+          </SidebarHeaderIconButton>
+        ) : null}
         <SidebarHeaderIconButton
           label={gt`New thread`}
           tooltip={

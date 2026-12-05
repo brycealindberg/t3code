@@ -41,6 +41,8 @@ import { makeThreadFixture } from "../test-fixtures";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
+import { __resetSidebarCustomGroupSyncForTests } from "../hooks/useSidebarCustomGroups";
+import { readLocalApi } from "../localApi";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { I18nProvider } from "../i18n/I18nProvider";
 import {
@@ -67,6 +69,7 @@ import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
+import { CustomGroupNameDialogHost } from "./sidebar/CustomGroupNameDialog";
 import { SidebarProvider } from "./ui/sidebar";
 
 vi.mock(import("../state/olderSettledShelf"), async (original) => {
@@ -1394,5 +1397,259 @@ describe("sidebar environment and status filters", () => {
     await expect.element(screen.getByText("Remote idle")).not.toBeInTheDocument();
     expect(useUiStateStore.getState().sidebarEnvironmentScopeIds).toEqual([]);
     expect(useUiStateStore.getState().sidebarStatusFilterBuckets).toEqual(["failed"]);
+  });
+});
+
+describe("sidebar custom thread groups", () => {
+  it("creates groups, keeps Working and Needs attention threads sorted inside a group, shows collapsed status dots, auto-expands under filters, and ungroups safely on delete", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    const initialUi = useUiStateStore.getState();
+    stack.defer(() => {
+      __setClientSettingsForTests(previousSettings);
+      useUiStateStore.setState(initialUi);
+      __resetSidebarCustomGroupSyncForTests();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(usePrimaryEnvironmentId).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readLocalApi).mockReset();
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarWorkingShelfEnabled: true,
+    });
+    __resetSidebarCustomGroupSyncForTests();
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const projA = { ...project("alpha"), environmentId: envA };
+    const projB = { ...project("beta"), environmentId: envB };
+    const workingA = makeThreadFixture({
+      environmentId: envA,
+      projectId: projA.id,
+      id: ThreadId.make("working-a"),
+      title: "Working in env A",
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-01T02:00:00.000Z",
+      },
+    });
+    const attentionB = makeThreadFixture({
+      environmentId: envB,
+      projectId: projB.id,
+      id: ThreadId.make("attention-b"),
+      title: "Approval in env B",
+      hasPendingApprovals: true,
+      runtime: null,
+    });
+    const ungroupedActive = makeThreadFixture({
+      environmentId: envA,
+      projectId: projA.id,
+      id: ThreadId.make("plain-active"),
+      title: "Ungrouped active",
+      runtime: null,
+    });
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(null);
+    vi.mocked(useProjects).mockReturnValue([projA, projB]);
+    const serverConfig = {
+      environment: { capabilities: {} },
+    } as unknown as EnvironmentServerConfig;
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [envA, serverConfig],
+        [envB, serverConfig],
+      ]),
+    );
+    vi.mocked(useQuietThreadShells).mockReturnValue([workingA, attentionB, ungroupedActive]);
+    useUiStateStore.setState({
+      ...initialUi,
+      sidebarProjectScopeKeys: [],
+      sidebarEnvironmentScopeIds: [],
+      sidebarStatusFilterBuckets: [],
+      sidebarCustomGroupExpandedById: { "grp-launch": true, "grp-empty": true },
+      sidebarLocalThreadGroups: [
+        { id: "grp-launch", name: "Launch" },
+        { id: "grp-empty", name: "Empty Bucket" },
+      ],
+      sidebarLocalThreadGroupAssignments: {
+        [`${envA}:${workingA.id}`]: "grp-launch",
+        [`${envB}:${attentionB.id}`]: "grp-launch",
+      },
+    });
+
+    const contextMenuShow = vi.fn().mockResolvedValue(null);
+    vi.mocked(readLocalApi).mockReturnValue({
+      contextMenu: { show: contextMenuShow },
+    } as never);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          <CustomGroupNameDialogHost />
+        </SidebarProvider>
+      </RegistryContext.Provider>,
+    );
+
+    await expect
+      .element(screen.getByTestId("sidebar-custom-group-header-grp-launch"))
+      .toBeVisible();
+    await expect.element(screen.getByTestId("sidebar-custom-group-header-grp-empty")).toBeVisible();
+    await expect.element(screen.getByTestId("sidebar-working-header")).not.toBeInTheDocument();
+
+    const rows = [...document.querySelectorAll<HTMLElement>("li[data-thread-item]")].map(
+      (node) => node.dataset.threadItem,
+    );
+    expect(rows).toEqual([
+      `${envB}:${attentionB.id}`,
+      `${envA}:${workingA.id}`,
+      `${envA}:${ungroupedActive.id}`,
+    ]);
+
+    await userEvent.click(screen.getByTestId("sidebar-custom-group-toggle-grp-launch"));
+    await expect.element(screen.getByTestId("sidebar-custom-group-dot-grp-launch")).toBeVisible();
+    expect(
+      document
+        .querySelector('[data-testid="sidebar-custom-group-dot-grp-launch"]')
+        ?.getAttribute("data-status-dot"),
+    ).toBe("attention");
+    await expect.element(screen.getByText("Working in env A")).not.toBeInTheDocument();
+
+    act(() => {
+      useUiStateStore.getState().setSidebarStatusFilterBuckets(["working"]);
+    });
+    await expect
+      .element(screen.getByTestId("sidebar-custom-group-header-grp-empty"))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByText("Working in env A").first()).toBeVisible();
+    expect(useUiStateStore.getState().sidebarCustomGroupExpandedById["grp-launch"]).toBe(false);
+
+    act(() => {
+      useUiStateStore.getState().setSidebarStatusFilterBuckets([]);
+    });
+    await expect.element(screen.getByTestId("sidebar-custom-group-header-grp-empty")).toBeVisible();
+    await expect.element(screen.getByText("Working in env A")).not.toBeInTheDocument();
+
+    contextMenuShow.mockResolvedValueOnce("delete");
+    const headerButton = document.querySelector<HTMLElement>(
+      '[data-testid="sidebar-custom-group-toggle-grp-launch"]',
+    )!;
+    headerButton.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }),
+    );
+
+    await expect
+      .element(screen.getByTestId("sidebar-custom-group-header-grp-launch"))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByText("Approval in env B").first()).toBeVisible();
+    await expect.element(screen.getByTestId("sidebar-working-header")).toBeVisible();
+  });
+
+  it("creates a group via the header button, supports inline rename, and renders custom groups above project folders in Boring mode without duplicates", async () => {
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const previousSettings = getClientSettings();
+    const initialUi = useUiStateStore.getState();
+    stack.defer(() => {
+      __setClientSettingsForTests(previousSettings);
+      useUiStateStore.setState(initialUi);
+      __resetSidebarCustomGroupSyncForTests();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(usePrimaryEnvironmentId).mockReset();
+      vi.mocked(readLocalApi).mockReset();
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: true,
+    });
+    __resetSidebarCustomGroupSyncForTests();
+    const envA = EnvironmentId.make("local");
+    const projA = { ...project("alpha"), environmentId: envA };
+    const groupedThread = makeThreadFixture({
+      environmentId: envA,
+      projectId: projA.id,
+      id: ThreadId.make("grouped-thread"),
+      title: "Grouped thread",
+      runtime: null,
+    });
+    const folderThread = makeThreadFixture({
+      environmentId: envA,
+      projectId: projA.id,
+      id: ThreadId.make("folder-thread"),
+      title: "Folder thread",
+      runtime: null,
+    });
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(null);
+    vi.mocked(useProjects).mockReturnValue([projA]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([groupedThread, folderThread]);
+    useUiStateStore.setState({
+      ...initialUi,
+      sidebarProjectScopeKeys: [],
+      sidebarEnvironmentScopeIds: [],
+      sidebarStatusFilterBuckets: [],
+      sidebarCustomGroupExpandedById: { "grp-clients": true },
+      sidebarLocalThreadGroups: [{ id: "grp-clients", name: "Clients" }],
+      sidebarLocalThreadGroupAssignments: {
+        [`${envA}:${groupedThread.id}`]: "grp-clients",
+      },
+    });
+    const contextMenuShow = vi.fn().mockResolvedValue("rename");
+    vi.mocked(readLocalApi).mockReturnValue({
+      contextMenu: { show: contextMenuShow },
+    } as never);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          <CustomGroupNameDialogHost />
+        </SidebarProvider>
+      </RegistryContext.Provider>,
+    );
+
+    const groupHeader = document.querySelector<HTMLElement>(
+      '[data-testid="sidebar-custom-group-header-grp-clients"]',
+    )!;
+    const projectFolder = document.querySelector<HTMLElement>(
+      '[data-testid="sidebar-project-folder"]',
+    )!;
+    expect(
+      Boolean(
+        groupHeader.compareDocumentPosition(projectFolder) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      document.querySelectorAll(`li[data-thread-item="${envA}:${groupedThread.id}"]`),
+    ).toHaveLength(1);
+    expect(
+      document.querySelectorAll(`li[data-thread-item="${envA}:${folderThread.id}"]`),
+    ).toHaveLength(1);
+
+    const toggleButton = document.querySelector<HTMLElement>(
+      '[data-testid="sidebar-custom-group-toggle-grp-clients"]',
+    )!;
+    toggleButton.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }),
+    );
+    const renameInput = screen.getByRole("textbox", { name: "Rename group" });
+    await expect.element(renameInput).toBeVisible();
+    await userEvent.fill(renameInput, "Priority");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(screen.getByText("Priority").first()).toBeVisible();
+
+    await userEvent.click(screen.getByTestId("sidebar-new-group-button"));
+    const dialogInput = page.getByLabelText("Group name");
+    await expect.element(dialogInput).toBeVisible();
+    await userEvent.fill(dialogInput, "Follow-ups");
+    await userEvent.click(page.getByRole("button", { name: "Create group" }));
+    await expect.element(screen.getByText("Follow-ups").first()).toBeVisible();
   });
 });

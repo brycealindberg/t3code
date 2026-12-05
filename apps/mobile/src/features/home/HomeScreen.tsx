@@ -76,6 +76,7 @@ import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout } from "../threads/thread-row-layout";
 import {
+  ThreadListV2CustomGroupHeader,
   ThreadListV2PendingRow,
   ThreadListV2Row,
   ThreadListV2SettledShelfHeader,
@@ -83,6 +84,7 @@ import {
   ThreadListV2SnoozedShelfHeader,
   ThreadListV2WorkingShelfHeader,
 } from "../threads/thread-list-v2-items";
+import { useMobileCustomThreadGroups } from "../threads/use-custom-thread-groups";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
@@ -456,6 +458,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
+  const customGroups = useMobileCustomThreadGroups(props.savedConnectionsById);
   const pendingOrder = usePendingThreadOrder();
   const {
     layout: threadListV2Layout,
@@ -468,6 +471,9 @@ export function HomeScreen(props: HomeScreenProps) {
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
     statusBuckets: props.selectedStatusBuckets,
+    customGroups: customGroups.groups,
+    threadGroupByThreadKey: customGroups.assignments,
+    customGroupExpandedById: customGroups.expandedById,
     searchQuery: props.searchQuery,
     searchMatches: threadSearchMatchByKey,
     projectTitleByKey: searchProjectTitleByKey,
@@ -508,7 +514,8 @@ export function HomeScreen(props: HomeScreenProps) {
   const hasAnyThreads =
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
-    threadListV2Layout.settledCount > 0;
+    threadListV2Layout.settledCount > 0 ||
+    threadListV2Layout.customGroupHeaders.length > 0;
   const hasActiveStatusFilter = props.selectedStatusBuckets.length > 0;
   const showThreadListSurface =
     hasAnyThreads || (hasActiveStatusFilter && props.catalogState.hasReadyEnvironment);
@@ -582,6 +589,24 @@ export function HomeScreen(props: HomeScreenProps) {
           onSwipeableWillOpen={handleSwipeableWillOpen}
           simultaneousSwipeGesture={homeScrollGesture}
           activationKey={item.key}
+        />
+      );
+    }
+    if (item.type === "v2-custom-group") {
+      return (
+        <ThreadListV2CustomGroupHeader
+          group={item.group}
+          count={item.count}
+          expanded={item.expanded}
+          statusDot={item.statusDot}
+          canMoveUp={item.canMoveUp}
+          canMoveDown={item.canMoveDown}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+          onToggle={customGroups.toggleGroupExpanded}
+          onRename={customGroups.promptRenameGroup}
+          onMove={customGroups.moveGroup}
+          onUngroupAll={customGroups.ungroupAll}
+          onDelete={customGroups.deleteGroup}
         />
       );
     }
@@ -686,10 +711,27 @@ export function HomeScreen(props: HomeScreenProps) {
         reorderSupported={
           item.item.pinned
             ? pinReorderEnvironmentIds.has(thread.environmentId)
-            : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
+            : item.item.customGroupId == null &&
+              !workingShelfEnabled &&
+              activeReorderEnvironmentIds.has(thread.environmentId)
         }
         canMoveUp={item.canMoveUp}
         canMoveDown={item.canMoveDown}
+        customGroups={customGroups.groups}
+        currentCustomGroupId={
+          customGroups.assignments[scopedThreadKey(thread.environmentId, thread.id)] ?? null
+        }
+        onAssignThreadToGroup={(targetThread, groupId) =>
+          customGroups.assignThread(
+            scopedThreadKey(targetThread.environmentId, targetThread.id),
+            groupId,
+          )
+        }
+        onCreateGroupForThread={(targetThread) =>
+          customGroups.promptCreateGroup([
+            scopedThreadKey(targetThread.environmentId, targetThread.id),
+          ])
+        }
         onSnoozeThread={handleSnoozeThread}
         onUnsnoozeThread={handleUnsnoozeThread}
         onUnsettleThread={handleUnsettleThread}
@@ -721,6 +763,8 @@ export function HomeScreen(props: HomeScreenProps) {
     threadSearchMatchByKey,
     workingShelfEnabled,
     rowLayout,
+    customGroups: customGroups.groups,
+    customGroupAssignments: customGroups.assignments,
   };
 
   // A hidden list gets no layout, so it never reports its rows as laid out.

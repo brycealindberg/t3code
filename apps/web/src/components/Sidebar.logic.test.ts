@@ -31,6 +31,7 @@ import {
   type SidebarListMarker,
   type SidebarSection,
   resolveSidebarDropVerb,
+  sidebarMarkerId,
   groupSidebarThreadsByProject,
   withoutRemovedCheckout,
 } from "./Sidebar.logic";
@@ -1050,5 +1051,108 @@ describe("sidebar environment and status filter helpers", () => {
       waiting: 0,
       idle: 0,
     });
+  });
+});
+
+describe("custom group drag targeting and planning", () => {
+  it("drops a Working or Active thread onto a collapsed custom group header regardless of drag direction and supports ungrouping back to Active", () => {
+    const items = [
+      { kind: "marker", marker: "pinned-header" },
+      { kind: "thread", key: "env-a:p1", section: "pinned" },
+      { kind: "marker", marker: "custom-group-header:grp-1" },
+      { kind: "marker", marker: "custom-group-header:grp-2" },
+      { kind: "thread", key: "env-b:g2-row", section: "custom-group:grp-2" },
+      { kind: "marker", marker: "pinned-divider" },
+      { kind: "marker", marker: "active-placeholder" },
+      { kind: "thread", key: "env-b:a1", section: "active" },
+      { kind: "marker", marker: "working-header" },
+      { kind: "thread", key: "env-a:w1", section: "working" },
+      { kind: "marker", marker: "settled-header" },
+      { kind: "marker", marker: "settled-placeholder" },
+    ] as const;
+
+    const workingTarget = resolveSidebarDropTarget(
+      items,
+      "env-a:w1",
+      sidebarMarkerId("custom-group-header:grp-1"),
+    );
+    expect(workingTarget?.section).toBe("custom-group:grp-1");
+    expect(
+      planSidebarThreadDrop({
+        activeKey: "env-a:w1",
+        activeSection: "working",
+        target: workingTarget!,
+        pinnedOrder: ["env-a:p1"],
+        pinnedKeysById: new Map(),
+        activeOrder: ["env-b:a1"],
+        activeKeysById: new Map(),
+        activeTimeOrdered: true,
+      }),
+    ).toEqual({
+      kind: "assign-group",
+      groupId: "grp-1",
+      unpin: false,
+      unsettle: false,
+      unsnooze: false,
+    });
+
+    const activeToCollapsedTarget = resolveSidebarDropTarget(
+      items,
+      "env-b:a1",
+      sidebarMarkerId("custom-group-header:grp-1"),
+    );
+    expect(activeToCollapsedTarget?.section).toBe("custom-group:grp-1");
+
+    const pinnedToCollapsedTarget = resolveSidebarDropTarget(
+      items,
+      "env-a:p1",
+      sidebarMarkerId("custom-group-header:grp-1"),
+    );
+    expect(pinnedToCollapsedTarget?.section).toBe("custom-group:grp-1");
+    expect(
+      planSidebarThreadDrop({
+        activeKey: "env-a:p1",
+        activeSection: "pinned",
+        activePinned: true,
+        target: pinnedToCollapsedTarget!,
+        pinnedOrder: ["env-a:p1"],
+        pinnedKeysById: new Map(),
+        activeOrder: ["env-b:a1"],
+        activeKeysById: new Map(),
+        activeTimeOrdered: true,
+      }),
+    ).toEqual({
+      kind: "assign-group",
+      groupId: "grp-1",
+      unpin: true,
+      unsettle: false,
+      unsnooze: false,
+    });
+
+    const ungroupTarget = resolveSidebarDropTarget(items, "env-b:g2-row", "env-b:a1");
+    expect(ungroupTarget?.section).toBe("active");
+    expect(
+      planSidebarThreadDrop({
+        activeKey: "env-b:g2-row",
+        activeSection: "custom-group:grp-2",
+        target: ungroupTarget!,
+        pinnedOrder: ["env-a:p1"],
+        pinnedKeysById: new Map(),
+        activeOrder: ["env-b:a1"],
+        activeKeysById: new Map(),
+        activeTimeOrdered: true,
+      }),
+    ).toEqual({
+      kind: "move-active",
+      order: null,
+      assignments: [],
+      unpin: false,
+      unsettle: false,
+      unsnooze: false,
+      ungroup: true,
+    });
+
+    expect(resolveSidebarDropVerb("working", "custom-group:grp-1")).toBe("group");
+    expect(resolveSidebarDropVerb("custom-group:grp-2", "active")).toBe("ungroup");
   });
 });

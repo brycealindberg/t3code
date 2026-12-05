@@ -89,6 +89,24 @@ export const SidebarThreadSortOrder = Schema.Literals(["updated_at", "created_at
 export type SidebarThreadSortOrder = typeof SidebarThreadSortOrder.Type;
 const DEFAULT_SIDEBAR_THREAD_SORT_ORDER: SidebarThreadSortOrder = "updated_at";
 
+export const MAX_SIDEBAR_THREAD_GROUPS = 50;
+export const MAX_SIDEBAR_THREAD_GROUP_NAME_LENGTH = 80;
+export const SidebarThreadGroupId = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+export type SidebarThreadGroupId = typeof SidebarThreadGroupId.Type;
+export const SidebarThreadGroup = Schema.Struct({
+  id: SidebarThreadGroupId,
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_SIDEBAR_THREAD_GROUP_NAME_LENGTH)),
+});
+export type SidebarThreadGroup = typeof SidebarThreadGroup.Type;
+export const SidebarThreadGroups = Schema.Array(SidebarThreadGroup).check(
+  Schema.isMaxLength(MAX_SIDEBAR_THREAD_GROUPS),
+);
+export const SidebarThreadGroupAssignments = Schema.Record(
+  TrimmedNonEmptyString,
+  SidebarThreadGroupId,
+);
+export type SidebarThreadGroupAssignments = typeof SidebarThreadGroupAssignments.Type;
+
 export const SidebarProjectGroupingMode = Schema.Literals([
   "repository",
   "repository_path",
@@ -1543,6 +1561,10 @@ export const ServerSettings = Schema.Struct({
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
   ),
+  sidebarThreadGroups: SidebarThreadGroups.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  sidebarThreadGroupAssignments: SidebarThreadGroupAssignments.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   /** Clients hide threads with these tags while `hideTaggedThreads` is on. Bad entries drop alone, so a hand edit cannot reset settings. */
   hiddenThreadTags: Schema.Array(Schema.Unknown).pipe(
     Schema.decodeTo(
@@ -2010,6 +2032,8 @@ export const ServerSettingsPatch = Schema.Struct({
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
+  sidebarThreadGroups: Schema.optionalKey(SidebarThreadGroups),
+  sidebarThreadGroupAssignments: Schema.optionalKey(SidebarThreadGroupAssignments),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),

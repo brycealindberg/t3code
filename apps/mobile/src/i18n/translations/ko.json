@@ -12180,6 +12180,9 @@
   "09c38219cc596953": "정리된 스레드를 펼칩니다.",
   "e7de49df44a55333": "삭제",
   "4eee0e126aaba815": "깨어남 알림 닫기",
+  "e383e5fef833243b": "Rename group",
+  "557dfd25337af684": "Ungroup all threads",
+  "271a68d16e86b149": "Delete group",
   "9d9449dceadb1b2c": [
     [
       "count",
@@ -12204,6 +12207,9 @@
     ]
   ],
   "44cce1ae2a0c6181": "스레드 정렬…",
+  "78b96e6088c4cb45": "Remove from group",
+  "f5abe37d221769d7": "New group…",
+  "4ae6e16478dccb00": "Group",
   "76381aba1fa60acd": "이 스레드를 다시 복사해 보세요.",
   "3f2c947ba5cd21d9": "스레드를 엽니다. 보관하려면 왼쪽으로 스와이프하세요.",
   "efa198520bc8e843": "스레드를 엽니다. 보관 및 다시 알림 작업을 보려면 왼쪽으로 스와이프하세요.",
@@ -12272,6 +12278,12 @@
   "c28d4acb59f3bc45": "전송 대기 중인 메시지",
   "c222cb94d9e147e5": "제목 다시 생성 중",
   "2dc9aa6d357cd5bd": "대기열 메시지 제거",
+  "c2cb29128044e0d2": "New group",
+  "aa13a779f6c7e11a": "Create",
+  "5a4f4c8a782f63e0": "Could not create group",
+  "11eed10b293ecc1d": "Group name cannot be empty.",
+  "d58b8c8420804946": "Rename",
+  "f7c294d33e9e2b4a": "Could not rename group",
   "8354df41546ca2a0": [
     [
       "term",

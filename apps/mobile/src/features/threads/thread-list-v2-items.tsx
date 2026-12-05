@@ -25,7 +25,12 @@ import {
   formatWorkingDurationLabel,
   resolveThreadWorkingStartedAt,
 } from "@t3tools/client-runtime/state/models";
-import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+  type SidebarThreadGroup,
+} from "@t3tools/contracts";
+import type { CustomGroupStatusDot } from "@t3tools/client-runtime/state/thread-groups";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
@@ -403,7 +408,7 @@ type ThreadListV2ShelfHeaderProps = {
   readonly pane?: "screen" | "sidebar";
 };
 
-const TRIAGE_MENU_ACTION_IDS = new Set(["settle", "snooze", "unsettle", "unsnooze"]);
+const TRIAGE_MENU_ACTION_IDS = new Set(["settle", "snooze", "unsettle", "unsnooze", "group"]);
 
 const SHELF_COPY = {
   working: {
@@ -504,6 +509,122 @@ export const ThreadListV2SettledShelfHeader = memo(function ThreadListV2SettledS
   props: ThreadListV2ShelfHeaderProps,
 ) {
   return <ThreadListV2ShelfHeader {...props} kind="settled" />;
+});
+
+const CUSTOM_GROUP_DOT_CLASS_NAME: Record<Exclude<CustomGroupStatusDot, null>, string> = {
+  attention: "bg-warning",
+  failed: "bg-destructive",
+  unread: "bg-success",
+  working: "bg-adaptive-sky-600-400",
+};
+
+export const ThreadListV2CustomGroupHeader = memo(function ThreadListV2CustomGroupHeader(props: {
+  readonly group: SidebarThreadGroup;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly statusDot: CustomGroupStatusDot;
+  readonly canMoveUp: boolean;
+  readonly canMoveDown: boolean;
+  readonly pane?: "screen" | "sidebar";
+  readonly onToggle: (groupId: string) => void;
+  readonly onRename: (group: SidebarThreadGroup) => void;
+  readonly onMove: (groupId: string, direction: "up" | "down") => void;
+  readonly onUngroupAll: (groupId: string) => void;
+  readonly onDelete: (groupId: string) => void;
+}) {
+  const gt = useGT();
+  const sidebarPane = props.pane === "sidebar";
+  const textToneClassName = sidebarPane ? "text-drawer-foreground" : "text-foreground";
+  const mutedToneClassName = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
+  const actions = useMemo<MenuAction[]>(
+    () => [
+      { id: "rename", title: gt`Rename group`, image: "pencil" },
+      {
+        id: "move-up",
+        title: gt`Move up`,
+        image: "arrow.up",
+        attributes: { disabled: !props.canMoveUp },
+      },
+      {
+        id: "move-down",
+        title: gt`Move down`,
+        image: "arrow.down",
+        attributes: { disabled: !props.canMoveDown },
+      },
+      {
+        id: "ungroup-all",
+        title: gt`Ungroup all threads`,
+        image: "folder.badge.minus",
+        attributes: { disabled: props.count === 0 },
+      },
+      {
+        id: "delete",
+        title: gt`Delete group`,
+        image: "trash",
+        attributes: { destructive: true },
+      },
+    ],
+    [gt, props.canMoveDown, props.canMoveUp, props.count],
+  );
+  const handleAction = useCallback(
+    ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
+      if (nativeEvent.event === "rename") props.onRename(props.group);
+      if (nativeEvent.event === "move-up") props.onMove(props.group.id, "up");
+      if (nativeEvent.event === "move-down") props.onMove(props.group.id, "down");
+      if (nativeEvent.event === "ungroup-all") props.onUngroupAll(props.group.id);
+      if (nativeEvent.event === "delete") props.onDelete(props.group.id);
+    },
+    [props],
+  );
+  return (
+    <Menu
+      accessibilityLabel={props.group.name}
+      actions={actions}
+      onPressAction={handleAction}
+      shouldOpenOnLongPress
+    >
+      <Pressable
+        accessibilityLabel={`${props.group.name}, ${props.count}`}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: props.expanded }}
+        className={cn("min-h-8 flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}
+        onPress={() => props.onToggle(props.group.id)}
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
+        <SymbolView
+          name="folder"
+          size={13}
+          tintColorClassName={
+            sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+          }
+          type="monochrome"
+        />
+        <Text
+          className={cn("min-w-0 flex-1 text-xs font-t3-medium", textToneClassName)}
+          numberOfLines={1}
+        >
+          {props.group.name}
+        </Text>
+        {!props.expanded && props.statusDot !== null ? (
+          <View
+            className={cn("size-1.5 rounded-full", CUSTOM_GROUP_DOT_CLASS_NAME[props.statusDot])}
+          />
+        ) : null}
+        <Text className={cn("shrink-0 text-xs tabular-nums", mutedToneClassName)}>
+          {props.count}
+        </Text>
+        <SymbolView
+          name="chevron.down"
+          size={12}
+          tintColorClassName={
+            sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+          }
+          type="monochrome"
+          style={{ transform: [{ rotate: props.expanded ? "0deg" : "-90deg" }] }}
+        />
+      </Pressable>
+    </Menu>
+  );
 });
 
 export const ThreadListV2ShowMoreRow = memo(function ThreadListV2ShowMoreRow(props: {
@@ -927,6 +1048,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   ) => void;
   readonly canMoveUp?: boolean;
   readonly canMoveDown?: boolean;
+  readonly customGroups?: ReadonlyArray<SidebarThreadGroup>;
+  readonly currentCustomGroupId?: string | null;
+  readonly onAssignThreadToGroup?: (thread: EnvironmentThreadShell, groupId: string | null) => void;
+  readonly onCreateGroupForThread?: (thread: EnvironmentThreadShell) => void;
   readonly onSwipeableWillOpen: (methods: SwipeableMethods) => void;
   readonly onSwipeableClose: (methods: SwipeableMethods) => void;
   readonly activationKey?: string;
@@ -959,6 +1084,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onUnpinThread,
     onSetThreadAutoSettle,
     onMoveThread,
+    customGroups,
+    currentCustomGroupId,
+    onAssignThreadToGroup,
+    onCreateGroupForThread,
   } = props;
   const snoozedRow = props.snoozed === true;
   const pinnedRow = props.pinned === true;
@@ -1325,13 +1454,44 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ]
         : []),
     ];
+    const groupMenuItems: MenuAction[] =
+      !onAssignThreadToGroup && !onCreateGroupForThread
+        ? []
+        : [
+            {
+              id: "group",
+              title: gt({ context: "submenu to assign thread to a custom group" })`Group`,
+              image: "folder",
+              subactions: [
+                ...(customGroups ?? []).map((group): MenuAction => ({
+                  id: `group:set:${group.id}`,
+                  title: group.name,
+                  state: currentCustomGroupId === group.id ? "on" : "off",
+                })),
+                ...(currentCustomGroupId != null
+                  ? [
+                      {
+                        id: "group:remove",
+                        title: gt`Remove from group`,
+                        image: "folder.badge.minus",
+                      } satisfies MenuAction,
+                    ]
+                  : []),
+                {
+                  id: "group:new",
+                  title: gt`New group…`,
+                  image: "folder.badge.plus",
+                },
+              ],
+            },
+          ];
     if (snoozedRow) {
       return layoutThreadListV2RowMenuActions(
         {
           nested,
           direct: [...direct, localized(SNOOZED_MENU_ACTIONS[0]!)],
           reorder: [],
-          pin: [],
+          pin: [...groupMenuItems],
           secondary: [
             ...titleMenuItems,
             ...autoSettleMenuItems,
@@ -1348,7 +1508,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           nested,
           direct: [...direct, localized(LEGACY_MENU_ACTIONS[0]!)],
           reorder: reorderMenuItems,
-          pin: pinMenuItems,
+          pin: [...pinMenuItems, ...groupMenuItems],
           secondary: [...titleMenuItems, localized(LEGACY_MENU_ACTIONS[1]!)],
         },
         m,
@@ -1362,7 +1522,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           reorder: reorderMenuItems.filter(
             (action) => action.id !== "move-up" && action.id !== "move-down",
           ),
-          pin: pinMenuItems,
+          pin: [...pinMenuItems, ...groupMenuItems],
           secondary: [
             ...titleMenuItems,
             ...autoSettleMenuItems,
@@ -1391,7 +1551,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             : []),
         ],
         reorder: reorderMenuItems,
-        pin: pinMenuItems,
+        pin: [...pinMenuItems, ...groupMenuItems],
         secondary: [
           ...titleMenuItems,
           ...autoSettleMenuItems,
@@ -1406,6 +1566,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
+    currentCustomGroupId,
+    customGroups,
+    onAssignThreadToGroup,
+    onCreateGroupForThread,
     thread.runtime,
     canUnsettle,
     pinMenuItems,
@@ -1427,6 +1591,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "unsnooze") handleUnsnooze();
       if (nativeEvent.event === "pin") handlePin();
       if (nativeEvent.event === "unpin") handleUnpin();
+      if (nativeEvent.event === "group:remove") onAssignThreadToGroup?.(thread, null);
+      if (nativeEvent.event === "group:new") onCreateGroupForThread?.(thread);
+      if (nativeEvent.event.startsWith("group:set:")) {
+        onAssignThreadToGroup?.(thread, nativeEvent.event.slice("group:set:".length));
+      }
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
@@ -1514,6 +1683,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       handleUnpin,
       handleUnsettle,
       handleUnsnooze,
+      onAssignThreadToGroup,
+      onCreateGroupForThread,
       markThreadUnread,
       setCustomSnoozeOpen,
       snoozePresets,

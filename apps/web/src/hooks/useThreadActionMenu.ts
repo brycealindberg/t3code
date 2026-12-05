@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
+import { requestCustomGroupName } from "../components/sidebar/CustomGroupNameDialog";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
 import {
   type AtomCommandResult,
@@ -56,6 +57,7 @@ import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
+import { useSidebarCustomGroups } from "./useSidebarCustomGroups";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
 function failureToast(title: string, error: unknown) {
@@ -103,6 +105,7 @@ export function useThreadActionMenu(input: {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
+  const customGroups = useSidebarCustomGroups();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
@@ -162,6 +165,10 @@ export function useThreadActionMenu(input: {
       canContinueElsewhere:
         threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      customGroups: {
+        groups: customGroups.groups,
+        currentGroupId: customGroups.assignments[scopedThreadKey(threadRef)] ?? null,
+      },
     });
     const run = async (action: ThreadActionMenuId) => {
       const api = readLocalApi();
@@ -177,6 +184,24 @@ export function useThreadActionMenu(input: {
           new Error(m(msg("This connection cannot change threads."))),
         );
         return;
+      }
+      if (action.startsWith("group:")) {
+        const threadKey = scopedThreadKey(threadRef);
+        if (action === "group:remove") {
+          customGroups.assignThreads([threadKey], null);
+          return;
+        }
+        if (action === "group:new") {
+          const name = await requestCustomGroupName({ mode: "create" });
+          if (name) {
+            customGroups.createGroup(name, [threadKey]);
+          }
+          return;
+        }
+        if (action.startsWith("group:set:")) {
+          customGroups.assignThreads([threadKey], action.slice("group:set:".length));
+          return;
+        }
       }
       if (action.startsWith("snooze:")) {
         const preset =

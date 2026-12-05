@@ -16,6 +16,10 @@ import {
   type HostPressureDismissals,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
 import {
+  sanitizeSidebarThreadGroupState,
+  type SidebarThreadGroupState,
+} from "@t3tools/client-runtime/state/thread-groups";
+import {
   THREAD_STATUS_FILTER_BUCKETS,
   isThreadStatusFilterBucket,
 } from "@t3tools/client-runtime/state/thread-status";
@@ -27,6 +31,7 @@ import {
   type ProviderInstanceId,
   PullRequestMergeMethod,
   type SidebarProjectGroupingMode,
+  type SidebarThreadGroup,
 } from "@t3tools/contracts";
 import { ToolCallVisibility } from "@t3tools/contracts/settings";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
@@ -189,6 +194,9 @@ export interface Preferences {
   readonly threadListSettledShelfExpanded?: boolean;
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
+  readonly threadListCustomGroupExpandedById?: Readonly<Record<string, boolean>>;
+  readonly threadListLocalCustomGroups?: ReadonlyArray<SidebarThreadGroup>;
+  readonly threadListLocalCustomGroupAssignments?: Readonly<Record<string, string>>;
   readonly threadListFilters?: ThreadListFilters;
   readonly threadSearchHistory?: ReadonlyArray<string>;
   readonly pullRequestListFilters?: PullRequestListPreferences;
@@ -285,6 +293,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListSettledShelfExpanded?: boolean;
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
+    threadListCustomGroupExpandedById?: Readonly<Record<string, boolean>>;
+    threadListLocalCustomGroups?: ReadonlyArray<SidebarThreadGroup>;
+    threadListLocalCustomGroupAssignments?: Readonly<Record<string, string>>;
     threadListFilters?: ThreadListFilters;
     threadSearchHistory?: ReadonlyArray<string>;
     pullRequestListFilters?: PullRequestListPreferences;
@@ -475,6 +486,27 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.threadListWorkingShelfExpanded === "boolean") {
     preferences.threadListWorkingShelfExpanded = parsed.threadListWorkingShelfExpanded;
+  }
+  if (
+    typeof parsed.threadListCustomGroupExpandedById === "object" &&
+    parsed.threadListCustomGroupExpandedById !== null
+  ) {
+    preferences.threadListCustomGroupExpandedById = Object.fromEntries(
+      Object.entries(parsed.threadListCustomGroupExpandedById).filter(
+        (entry): entry is [string, boolean] => entry[0].length > 0 && typeof entry[1] === "boolean",
+      ),
+    );
+  }
+  if (
+    parsed.threadListLocalCustomGroups !== undefined ||
+    parsed.threadListLocalCustomGroupAssignments !== undefined
+  ) {
+    const sanitizedGroups: SidebarThreadGroupState = sanitizeSidebarThreadGroupState({
+      groups: parsed.threadListLocalCustomGroups,
+      assignments: parsed.threadListLocalCustomGroupAssignments,
+    });
+    preferences.threadListLocalCustomGroups = sanitizedGroups.groups;
+    preferences.threadListLocalCustomGroupAssignments = sanitizedGroups.assignments;
   }
   if (typeof parsed.threadListFilters === "object" && parsed.threadListFilters !== null) {
     const rawFilters = parsed.threadListFilters as Record<string, unknown>;

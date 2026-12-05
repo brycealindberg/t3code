@@ -286,3 +286,166 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
     count: 1,
   });
 });
+
+it("renders custom groups above active, keeps working threads in-group, and applies filter hiding/auto-expand", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const shelfAtom = Atom.make<ReadonlyMap<EnvironmentId, OlderSettledShelfEnvironment>>(new Map());
+  vi.mocked(olderSettledThreads.shelfAtom).mockReturnValue(shelfAtom);
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const env = EnvironmentId.make("env-1");
+  const baseWorking = presentThreadShell(
+    env,
+    makeRawThreadShell({
+      id: ThreadId.make("thread-0"),
+      title: "Working grouped",
+      settledOverride: "active",
+      settledAt: null,
+    }),
+  );
+  const workingThread = {
+    ...baseWorking,
+    runtime: {
+      status: "running" as const,
+      activeRunId: null,
+      providerInstanceId: baseWorking.modelSelection.instanceId,
+      providerName: "Codex",
+      lastError: null,
+      updatedAt: "2026-01-02T00:00:00.000Z",
+    },
+  };
+  const attentionThread = {
+    ...presentThreadShell(
+      env,
+      makeRawThreadShell({
+        id: ThreadId.make("thread-1"),
+        title: "Attention grouped",
+        settledOverride: "active",
+        settledAt: null,
+      }),
+    ),
+    hasPendingApprovals: true,
+  };
+  const activeThread = presentThreadShell(
+    env,
+    makeRawThreadShell({
+      id: ThreadId.make("thread-2"),
+      title: "Plain active",
+      settledOverride: "active",
+      settledAt: null,
+    }),
+  );
+  const customGroups = [
+    { id: "g1", name: "Launch" },
+    { id: "g2", name: "Empty" },
+  ];
+  const threadGroupByThreadKey = {
+    [`${env}:thread-0`]: "g1",
+    [`${env}:thread-1`]: "g1",
+  };
+  const baseInput: Parameters<typeof useThreadListV2>[0] = {
+    threads: [workingThread, attentionThread, activeThread],
+    pendingTasks: [],
+    environmentId: null,
+    projectRefs: null,
+    searchQuery: "",
+    searchMatches: new Map(),
+    settlementEnvironmentIds: new Set([env]),
+    snoozeEnvironmentIds: new Set([env]),
+    pinReorderEnvironmentIds: new Set([env]),
+    activeReorderEnvironmentIds: new Set([env]),
+    queuedThreadKeys: new Set(),
+    settledLimit: 10,
+    now: "2026-01-02T00:00:00.000Z",
+    pendingOrder: null,
+    shelfPreferencesLoaded: true,
+    workingShelfEnabled: true,
+    workingShelfExpanded: false,
+    snoozedShelfExpanded: false,
+    settledShelfExpanded: true,
+    selectedThreadKey: null,
+    customGroups,
+    threadGroupByThreadKey,
+    customGroupExpandedById: { g1: true, g2: true },
+  };
+  const seen: Array<ReturnType<typeof useThreadListV2>> = [];
+  function Probe(props: { input: Parameters<typeof useThreadListV2>[0] }) {
+    const result = useThreadListV2(props.input);
+    useLayoutEffect(() => {
+      seen.push(result);
+    });
+    return null;
+  }
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = {
+    [Symbol.dispose]: () => {
+      act(() => root.unmount());
+    },
+  };
+  await act(async () => {
+    root.render(
+      <RegistryContext.Provider value={registry}>
+        <Probe input={baseInput} />
+      </RegistryContext.Provider>,
+    );
+  });
+  const expanded = seen.at(-1)!;
+  expect(expanded.layout.workingCount).toBe(0);
+  expect(expanded.items.map((item) => item.key)).toEqual([
+    "v2-custom-group:g1",
+    `v2-thread:${env}:thread-1`,
+    `v2-thread:${env}:thread-0`,
+    "v2-custom-group:g2",
+    `v2-thread:${env}:thread-2`,
+  ]);
+
+  await act(async () => {
+    root.render(
+      <RegistryContext.Provider value={registry}>
+        <Probe
+          input={{
+            ...baseInput,
+            customGroupExpandedById: { g1: false, g2: true },
+          }}
+        />
+      </RegistryContext.Provider>,
+    );
+  });
+  const collapsed = seen.at(-1)!;
+  expect(collapsed.items.find((item) => item.key === "v2-custom-group:g1")).toMatchObject({
+    expanded: false,
+    count: 2,
+    statusDot: "attention",
+  });
+  expect(collapsed.items.map((item) => item.key)).toEqual([
+    "v2-custom-group:g1",
+    "v2-custom-group:g2",
+    `v2-thread:${env}:thread-2`,
+  ]);
+
+  await act(async () => {
+    root.render(
+      <RegistryContext.Provider value={registry}>
+        <Probe
+          input={{
+            ...baseInput,
+            customGroupExpandedById: { g1: false, g2: true },
+            statusBuckets: ["working"],
+          }}
+        />
+      </RegistryContext.Provider>,
+    );
+  });
+  const filtered = seen.at(-1)!;
+  expect(filtered.items.map((item) => item.key)).toEqual([
+    "v2-custom-group:g1",
+    `v2-thread:${env}:thread-0`,
+  ]);
+  expect(filtered.items.find((item) => item.key === "v2-custom-group:g1")).toMatchObject({
+    expanded: true,
+    count: 1,
+  });
+});

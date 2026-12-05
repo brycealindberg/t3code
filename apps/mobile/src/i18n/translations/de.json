@@ -13001,6 +13001,9 @@
   "09c38219cc596953": "Klappt die erledigten Threads aus.",
   "e7de49df44a55333": "Verwerfen",
   "4eee0e126aaba815": "Aufgeweckt-Hinweis schließen",
+  "e383e5fef833243b": "Rename group",
+  "557dfd25337af684": "Ungroup all threads",
+  "271a68d16e86b149": "Delete group",
   "9d9449dceadb1b2c": [
     [
       "count",
@@ -13027,6 +13030,9 @@
     ]
   ],
   "44cce1ae2a0c6181": "Threads anordnen…",
+  "78b96e6088c4cb45": "Remove from group",
+  "f5abe37d221769d7": "New group…",
+  "4ae6e16478dccb00": "Group",
   "76381aba1fa60acd": "Versuch erneut, diesen Thread zu kopieren.",
   "3f2c947ba5cd21d9": "Öffnet den Thread. Nach links wischen zum Archivieren.",
   "efa198520bc8e843": "Öffnet den Thread. Nach links wischen für Archivieren und Zurückstellen.",
@@ -13098,6 +13104,12 @@
   "c28d4acb59f3bc45": "Nachrichten zum Senden eingereiht",
   "c222cb94d9e147e5": "Titel wird neu generiert",
   "2dc9aa6d357cd5bd": "Eingereihte Nachricht entfernen",
+  "c2cb29128044e0d2": "New group",
+  "aa13a779f6c7e11a": "Create",
+  "5a4f4c8a782f63e0": "Could not create group",
+  "11eed10b293ecc1d": "Group name cannot be empty.",
+  "d58b8c8420804946": "Rename",
+  "f7c294d33e9e2b4a": "Could not rename group",
   "8354df41546ca2a0": [
     [
       "term",

@@ -409,6 +409,8 @@ export function applyServerSettingsPatch(
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
+    sidebarThreadGroups: sidebarThreadGroupsPatch,
+    sidebarThreadGroupAssignments: sidebarThreadGroupAssignmentsPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
@@ -650,6 +652,21 @@ export function applyServerSettingsPatch(
       ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
       : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
+    ...(sidebarThreadGroupsPatch !== undefined || sidebarThreadGroupAssignmentsPatch !== undefined
+      ? (() => {
+          const nextGroups = sidebarThreadGroupsPatch ?? current.sidebarThreadGroups;
+          const validGroupIds = new Set(nextGroups.map((group) => group.id));
+          const sourceAssignments =
+            sidebarThreadGroupAssignmentsPatch ?? current.sidebarThreadGroupAssignments;
+          const prunedAssignments = Object.fromEntries(
+            Object.entries(sourceAssignments).filter(([, groupId]) => validGroupIds.has(groupId)),
+          );
+          return {
+            sidebarThreadGroups: nextGroups,
+            sidebarThreadGroupAssignments: prunedAssignments,
+          };
+        })()
+      : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined
       ? { sourceControlWriterModelSelection: patch.sourceControlWriterModelSelection }
       : {}),

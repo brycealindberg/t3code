@@ -20,6 +20,9 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     sidebarProjectScopeKeys: [],
     sidebarEnvironmentScopeIds: [],
     sidebarStatusFilterBuckets: [],
+    sidebarCustomGroupExpandedById: {},
+    sidebarLocalThreadGroups: [],
+    sidebarLocalThreadGroupAssignments: {},
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
@@ -85,6 +88,14 @@ describe("parsePersistedState", () => {
         "failed",
         "working",
       ],
+      sidebarCustomGroupExpandedById: {
+        "grp-1": false,
+      },
+      sidebarLocalThreadGroups: [{ id: "grp-1", name: "Launch" }],
+      sidebarLocalThreadGroupAssignments: {
+        "env-a:thread-1": "grp-1",
+        "env-a:dangling": "missing",
+      },
     });
 
     expect(parsed).toEqual({
@@ -99,6 +110,9 @@ describe("parsePersistedState", () => {
       sidebarProjectScopeKeys: [],
       sidebarEnvironmentScopeIds: ["env-a", "env-b"],
       sidebarStatusFilterBuckets: ["working", "failed"],
+      sidebarCustomGroupExpandedById: { "grp-1": false },
+      sidebarLocalThreadGroups: [{ id: "grp-1", name: "Launch" }],
+      sidebarLocalThreadGroupAssignments: { "env-a:thread-1": "grp-1" },
       pullRequestMergeMethod: "merge",
     });
   });
@@ -169,6 +183,9 @@ describe("uiStateStore persistence", () => {
       sidebarProjectScopeKey: null,
       sidebarEnvironmentScopeIds: ["env-a"],
       sidebarStatusFilterBuckets: ["attention", "failed"],
+      sidebarCustomGroupExpandedById: {},
+      sidebarLocalThreadGroups: [],
+      sidebarLocalThreadGroupAssignments: {},
       pullRequestMergeMethod: "merge",
     });
     expect(parsePersistedState(persisted)).toEqual({

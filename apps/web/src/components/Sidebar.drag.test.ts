@@ -37,7 +37,11 @@ function layout(
   const rects = items.map((item) => {
     const height =
       item.kind === "thread"
-        ? (item.section === "pinned" || item.section === "active" ? cardHeight : 36) * scale
+        ? (item.section === "pinned" ||
+          item.section === "active" ||
+          item.section.startsWith("custom-group:")
+            ? cardHeight
+            : 36) * scale
         : item.marker === "pinned-header" || item.marker === "pinned-divider"
           ? 0
           : (item.marker.endsWith("placeholder") ? 0 : 32) * scale;
@@ -347,5 +351,44 @@ describe("lifted card clearance", () => {
   // regression: #10453 the label clamp must not swallow drags that are already below it
   it("preserves pointer movement below the label", () => {
     expect(apply(511, 36, -200).y).toBe(-200);
+  });
+});
+
+describe("custom group drag projection", () => {
+  it("projects expanded custom groups without inflating collapsed group headers", () => {
+    const items = [
+      pinnedHeader,
+      marker("custom-group-header:collapsed"),
+      marker("custom-group-header:expanded"),
+      thread("g1", "custom-group:expanded"),
+      divider,
+      thread("a1", "active"),
+      settledHeader,
+      marker("settled-placeholder"),
+    ];
+    const overCollapsed = preview(
+      {
+        items,
+        settledOrder: [],
+        settledExpanded: false,
+        expandedCustomGroupIds: new Set(["expanded"]),
+      },
+      "a1",
+      sidebarMarkerId("custom-group-header:collapsed"),
+    );
+    expect(overCollapsed.get(sidebarMarkerId("custom-group-header:collapsed"))).toEqual(stationary);
+    expect(overCollapsed.get(sidebarMarkerId("custom-group-header:expanded"))).toEqual(stationary);
+
+    const overExpanded = preview(
+      {
+        items,
+        settledOrder: [],
+        settledExpanded: false,
+        expandedCustomGroupIds: new Set(["expanded"]),
+      },
+      "a1",
+      sidebarMarkerId("custom-group-header:expanded"),
+    );
+    expect(overExpanded.get(sidebarMarkerId("pinned-divider"))?.y).toBe(83);
   });
 });

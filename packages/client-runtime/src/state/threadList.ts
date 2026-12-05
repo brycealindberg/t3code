@@ -1,10 +1,20 @@
-import { ProjectId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import {
+  ProjectId,
+  type EnvironmentId,
+  type SidebarThreadGroup,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { threadKey as threadEntityKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
+import {
+  customGroupIdFromSection,
+  sortCustomGroupThreads,
+  type SidebarCustomGroupSection,
+} from "./threadGroups.ts";
 import {
   isThreadWorking,
   sortInboxThreadsByReturn,
@@ -285,17 +295,28 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly isWorking?: ((thread: T) => boolean) | undefined;
   readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
   readonly sortSettled?: ((threads: readonly T[]) => readonly T[]) | undefined;
+  readonly customGroups?: ReadonlyArray<SidebarThreadGroup> | undefined;
+  readonly threadGroupByThreadKey?: Readonly<Record<string, string>> | undefined;
   readonly overrideThread?:
     | ((
         thread: T,
         threadKey: string,
-      ) => { readonly section: ThreadListSection; readonly thread: T } | null)
+      ) => {
+        readonly section: ThreadListSection | SidebarCustomGroupSection;
+        readonly thread: T;
+      } | null)
     | undefined;
+}
+
+export interface ThreadListCustomGroupSection<T> {
+  readonly group: SidebarThreadGroup;
+  readonly threads: readonly T[];
 }
 
 export interface ThreadListPartition<T> {
   readonly visibleThreads: readonly T[];
   readonly pinnedThreads: readonly T[];
+  readonly customGroupSections: ReadonlyArray<ThreadListCustomGroupSection<T>>;
   readonly activeThreads: readonly T[];
   readonly workingThreads: readonly T[];
   readonly snoozedThreads: readonly T[];
@@ -326,6 +347,11 @@ export function partitionThreadList<T extends PartitionableThread>(
   const workingShelfEnabled = input.workingShelfEnabled === true;
   const checkWorking = input.isWorking ?? isThreadWorking;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
+  const customGroups = input.customGroups ?? [];
+  const threadGroupByThreadKey = input.threadGroupByThreadKey;
+  const customGroupBuckets = new Map<string, T[]>(
+    customGroups.map((group) => [group.id, [] as T[]]),
+  );
   const pinned: T[] = [];
   const active: T[] = [];
   const working: T[] = [];
@@ -336,8 +362,18 @@ export function partitionThreadList<T extends PartitionableThread>(
     const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
     const overridden = input.overrideThread?.(thread, key) ?? null;
     if (overridden !== null) {
+      const overriddenGroupId = customGroupIdFromSection(overridden.section);
+      if (overriddenGroupId !== null) {
+        const bucket = customGroupBuckets.get(overriddenGroupId);
+        if (bucket !== undefined) {
+          bucket.push(overridden.thread);
+        } else {
+          active.push(overridden.thread);
+        }
+        continue;
+      }
       pushToSection(
-        overridden.section,
+        overridden.section as ThreadListSection,
         overridden.thread,
         pinned,
         active,
@@ -355,6 +391,15 @@ export function partitionThreadList<T extends PartitionableThread>(
       thread.settledOverride === "settled" &&
       queuedThreadKeys?.has(key) !== true;
     const isPinned = thread.pinnedAt != null;
+    if (!isSnoozed && !isSettled && !isPinned && threadGroupByThreadKey !== undefined) {
+      const assignedGroupId = threadGroupByThreadKey[key];
+      const bucket =
+        assignedGroupId === undefined ? undefined : customGroupBuckets.get(assignedGroupId);
+      if (bucket !== undefined) {
+        bucket.push(thread);
+        continue;
+      }
+    }
     const section = resolveThreadListSection({
       snoozed: isSnoozed,
       settled: isSettled,
@@ -365,6 +410,16 @@ export function partitionThreadList<T extends PartitionableThread>(
   }
 
   const pinnedThreads = sortPinnedThreadsByOrderKey(pinned);
+  const customGroupSections: ThreadListCustomGroupSection<T>[] = customGroups.map((group) => ({
+    group,
+    threads: sortCustomGroupThreads(customGroupBuckets.get(group.id) ?? [], {
+      now: input.now,
+      lastVisitedAtByThreadKey: input.lastVisitedAtByThreadKey,
+      includeSeenFailures: input.includeSeenFailures,
+      isWorking: checkWorking,
+      inboxReturnAt: input.inboxReturnAt,
+    }),
+  }));
   const activeThreads = input.sortActiveBySend
     ? sortWorkingThreadsBySend(active)
     : workingShelfEnabled
@@ -379,12 +434,14 @@ export function partitionThreadList<T extends PartitionableThread>(
   return {
     visibleThreads,
     pinnedThreads,
+    customGroupSections,
     activeThreads,
     workingThreads,
     snoozedThreads,
     settledThreads,
     searchableThreads: [
       ...pinnedThreads,
+      ...customGroupSections.flatMap((section) => section.threads),
       ...activeThreads,
       ...workingThreads,
       ...snoozedThreads,

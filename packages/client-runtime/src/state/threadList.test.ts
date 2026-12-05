@@ -205,4 +205,34 @@ describe("partitionThreadList with environment and status filters", () => {
     expect(partition.pinnedThreads.map((t) => t.id)).toEqual(["a-failed"]);
     expect(partition.activeThreads.map((t) => t.id)).toEqual(["a-retained"]);
   });
+
+  it("gives pinned, snoozed, and settled precedence over custom groups while preserving group assignments", () => {
+    const pinned = makeThread("pinned", { pinnedAt: "2026-04-10T10:00:00.000Z" });
+    const snoozed = makeThread("snoozed", { snoozedUntil: "2026-04-10T14:00:00.000Z" });
+    const settled = makeThread("settled", {
+      settledOverride: "settled",
+      settledAt: "2026-04-10T11:00:00.000Z",
+    });
+    const grouped = makeThread("grouped");
+    const groups = [{ id: "g1", name: "Focus" }];
+    const assignments = {
+      [`${ENV_A}:pinned`]: "g1",
+      [`${ENV_A}:snoozed`]: "g1",
+      [`${ENV_A}:settled`]: "g1",
+      [`${ENV_A}:grouped`]: "g1",
+    };
+
+    const partition = partitionThreadList({
+      threads: [pinned, snoozed, settled, grouped],
+      now: NOW,
+      customGroups: groups,
+      threadGroupByThreadKey: assignments,
+    });
+
+    expect(partition.pinnedThreads.map((t) => t.id)).toEqual(["pinned"]);
+    expect(partition.snoozedThreads.map((t) => t.id)).toEqual(["snoozed"]);
+    expect(partition.settledThreads.map((t) => t.id)).toEqual(["settled"]);
+    expect(partition.customGroupSections[0]!.threads.map((t) => t.id)).toEqual(["grouped"]);
+    expect(partition.activeThreads).toEqual([]);
+  });
 });

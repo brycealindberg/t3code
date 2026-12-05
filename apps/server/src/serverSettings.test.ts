@@ -2529,3 +2529,42 @@ it.effect("publishes edits made before the restored settings watch is registered
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "persists sidebar thread groups and replaces assignments while pruning deleted groups",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const saved = yield* service.updateSettings({
+        sidebarThreadGroups: [
+          { id: "g1", name: "Launch" },
+          { id: "g2", name: "Follow-up" },
+        ],
+        sidebarThreadGroupAssignments: {
+          "env-a:thread-1": "g1",
+          "env-b:thread-2": "g2",
+        },
+      });
+      assert.deepEqual(saved.sidebarThreadGroups, [
+        { id: "g1", name: "Launch" },
+        { id: "g2", name: "Follow-up" },
+      ]);
+      assert.deepEqual(saved.sidebarThreadGroupAssignments, {
+        "env-a:thread-1": "g1",
+        "env-b:thread-2": "g2",
+      });
+
+      const afterDeleteGroup = yield* service.updateSettings({
+        sidebarThreadGroups: [{ id: "g2", name: "Follow-up" }],
+      });
+      assert.deepEqual(afterDeleteGroup.sidebarThreadGroups, [{ id: "g2", name: "Follow-up" }]);
+      assert.deepEqual(afterDeleteGroup.sidebarThreadGroupAssignments, {
+        "env-b:thread-2": "g2",
+      });
+
+      const afterClearAssignments = yield* service.updateSettings({
+        sidebarThreadGroupAssignments: {},
+      });
+      assert.deepEqual(afterClearAssignments.sidebarThreadGroupAssignments, {});
+    }).pipe(Effect.provide(ServerSettingsModule.layerTest())),
+);

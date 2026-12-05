@@ -11885,6 +11885,9 @@
   "09c38219cc596953": "展开已搞定的会话。",
   "e7de49df44a55333": "放弃",
   "4eee0e126aaba815": "忽略已唤醒通知",
+  "e383e5fef833243b": "Rename group",
+  "557dfd25337af684": "Ungroup all threads",
+  "271a68d16e86b149": "Delete group",
   "9d9449dceadb1b2c": [
     [
       "count",
@@ -11909,6 +11912,9 @@
     ]
   ],
   "44cce1ae2a0c6181": "整理会话…",
+  "78b96e6088c4cb45": "Remove from group",
+  "f5abe37d221769d7": "New group…",
+  "4ae6e16478dccb00": "Group",
   "76381aba1fa60acd": "请尝试重新复制此会话。",
   "3f2c947ba5cd21d9": "打开会话。向左滑动可归档。",
   "efa198520bc8e843": "打开会话。向左滑动可执行归档和稍后处理操作。",
@@ -11977,6 +11983,12 @@
   "c28d4acb59f3bc45": "有待发送的排队消息",
   "c222cb94d9e147e5": "正在重新生成标题",
   "2dc9aa6d357cd5bd": "移除排队消息",
+  "c2cb29128044e0d2": "New group",
+  "aa13a779f6c7e11a": "Create",
+  "5a4f4c8a782f63e0": "Could not create group",
+  "11eed10b293ecc1d": "Group name cannot be empty.",
+  "d58b8c8420804946": "Rename",
+  "f7c294d33e9e2b4a": "Could not rename group",
   "8354df41546ca2a0": [
     [
       "term",

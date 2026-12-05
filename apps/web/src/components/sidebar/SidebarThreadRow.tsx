@@ -50,6 +50,8 @@ import {
   CircleDotDashedIcon,
   ClockIcon,
   FolderGit2Icon,
+  FolderInputIcon,
+  FolderOutputIcon,
   GitBranchIcon,
   MessageCircleQuestionIcon,
   PinIcon,
@@ -642,6 +644,18 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
     <>
       <AlarmClockOffIcon aria-hidden className="size-3" />
       <T>Wake</T>
+    </>
+  ),
+  group: (
+    <>
+      <FolderInputIcon aria-hidden className="size-3" />
+      <T>Group</T>
+    </>
+  ),
+  ungroup: (
+    <>
+      <FolderOutputIcon aria-hidden className="size-3" />
+      <T>Ungroup</T>
     </>
   ),
 };

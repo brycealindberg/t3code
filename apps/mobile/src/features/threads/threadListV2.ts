@@ -19,6 +19,10 @@ import {
 import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
 import { createInboxReturnTracker } from "@t3tools/client-runtime/state/thread-inbox";
 import {
+  resolveCustomGroupStatusDot,
+  type CustomGroupStatusDot,
+} from "@t3tools/client-runtime/state/thread-groups";
+import {
   createMemoizedSettledThreadSorter,
   deriveThreadListShelves,
   filterVisibleThreadListThreads,
@@ -41,7 +45,7 @@ import {
   resolveThreadActivityTimestamp,
   sortPinnedThreadsByOrderKey,
 } from "@t3tools/client-runtime/state/thread-sort";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, SidebarThreadGroup } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import type { MenuAction } from "@react-native-menu/menu";
 
@@ -339,23 +343,40 @@ export function getThreadListV2OrderedSection(input: {
   readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly queuedThreadKeys?: ReadonlySet<string>;
+  readonly customGroups?: ReadonlyArray<SidebarThreadGroup>;
+  readonly threadGroupByThreadKey?: Readonly<Record<string, string>>;
 }): EnvironmentThreadShell[] {
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
+  const validCustomGroupIds =
+    input.customGroups && input.customGroups.length > 0
+      ? new Set(input.customGroups.map((group) => group.id))
+      : null;
   const visible = filterVisibleThreadListThreads(input.threads, {
     delegatedUnderParent: input.delegatedUnderParent,
   });
   const threads = visible.filter((thread) => {
+    const threadKey = `${thread.environmentId}:${thread.id}`;
     const snoozed =
       (input.snoozeEnvironmentIds?.has(thread.environmentId) ?? true) &&
       effectiveSnoozed(thread, { now: input.now });
     const settled =
       (input.settlementEnvironmentIds?.has(thread.environmentId) ?? true) &&
       thread.settledOverride === "settled" &&
-      queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
-    return (
-      resolveThreadListSection({ snoozed, settled, pinned: thread.pinnedAt != null }) ===
-      input.section
-    );
+      queuedThreadKeys?.has(threadKey) !== true;
+    const pinned = thread.pinnedAt != null;
+    if (
+      input.section === "active" &&
+      !snoozed &&
+      !settled &&
+      !pinned &&
+      validCustomGroupIds !== null
+    ) {
+      const assignedGroupId = input.threadGroupByThreadKey?.[threadKey];
+      if (assignedGroupId !== undefined && validCustomGroupIds.has(assignedGroupId)) {
+        return false;
+      }
+    }
+    return resolveThreadListSection({ snoozed, settled, pinned }) === input.section;
   });
   const ordered =
     input.section === "pinned"
@@ -373,12 +394,24 @@ export interface ThreadListV2Item {
   readonly variant: "card" | "slim";
   readonly snoozed: boolean;
   readonly pinned: boolean;
+  readonly customGroupId?: string | null;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
 }
 
+export interface ThreadListV2CustomGroupHeaderMeta {
+  readonly group: SidebarThreadGroup;
+  readonly headerIndex: number;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly statusDot: CustomGroupStatusDot;
+  readonly canMoveUp: boolean;
+  readonly canMoveDown: boolean;
+}
+
 export interface ThreadListV2Layout {
   readonly items: ThreadListV2Item[];
+  readonly customGroupHeaders: ReadonlyArray<ThreadListV2CustomGroupHeaderMeta>;
   readonly hiddenSettledCount: number;
   /** The settled rows the shelf may list, before its visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
@@ -416,6 +449,17 @@ export interface ThreadListV2PendingListItem {
   readonly showTrailingDivider: boolean;
 }
 
+export interface ThreadListV2CustomGroupListItem {
+  readonly type: "v2-custom-group";
+  readonly key: string;
+  readonly group: SidebarThreadGroup;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly statusDot: CustomGroupStatusDot;
+  readonly canMoveUp: boolean;
+  readonly canMoveDown: boolean;
+}
+
 export interface ThreadListV2WorkingShelfListItem {
   readonly type: "v2-working-shelf";
   readonly key: "v2-working-shelf";
@@ -444,6 +488,7 @@ export interface ThreadListV2SettledShelfListItem {
 export type ThreadListV2ListItem =
   | ThreadListV2ThreadListItem
   | ThreadListV2PendingListItem
+  | ThreadListV2CustomGroupListItem
   | ThreadListV2WorkingShelfListItem
   | ThreadListV2SnoozedShelfListItem
   | ThreadListV2SettledShelfListItem;
@@ -454,6 +499,7 @@ export function isThreadListV2ListItem(value: {
   return (
     value.type === "v2-thread" ||
     value.type === "v2-pending" ||
+    value.type === "v2-custom-group" ||
     value.type === "v2-working-shelf" ||
     value.type === "v2-snoozed-shelf" ||
     value.type === "v2-settled-shelf"
@@ -474,6 +520,7 @@ export function threadListV2ListItemsAreEqual(
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
+        previous.item.customGroupId === item.item.customGroupId &&
         previous.item.wokeAt === item.item.wokeAt &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
         previous.timeLabel === item.timeLabel &&
@@ -490,6 +537,18 @@ export function threadListV2ListItemsAreEqual(
         previous.pendingTask === item.pendingTask &&
         previous.showPendingDivider === item.showPendingDivider &&
         previous.showTrailingDivider === item.showTrailingDivider
+      );
+    case "v2-custom-group":
+      return (
+        previous.type === "v2-custom-group" &&
+        previous.key === item.key &&
+        previous.group.id === item.group.id &&
+        previous.group.name === item.group.name &&
+        previous.count === item.count &&
+        previous.expanded === item.expanded &&
+        previous.statusDot === item.statusDot &&
+        previous.canMoveUp === item.canMoveUp &&
+        previous.canMoveDown === item.canMoveDown
       );
     case "v2-working-shelf":
       return (
@@ -541,6 +600,7 @@ function resolveThreadListV2ItemTimeLabel(
 export function buildThreadListV2ListItems(input: {
   readonly items: ReadonlyArray<ThreadListV2Item>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
+  readonly customGroupHeaders?: ReadonlyArray<ThreadListV2CustomGroupHeaderMeta>;
   readonly workingCount?: number;
   readonly workingShelfExpanded?: boolean;
   readonly workingShelfHeaderIndex?: number | null;
@@ -606,7 +666,29 @@ export function buildThreadListV2ListItems(input: {
   const snoozedEnd = settledShelfHeaderIndex ?? threadItems.length;
   const workingEnd = snoozedShelfHeaderIndex ?? snoozedEnd;
   const activeEnd = workingShelfHeaderIndex ?? workingEnd;
-  const result: ThreadListV2ListItem[] = [...pendingItems, ...threadItems.slice(0, activeEnd)];
+  const result: ThreadListV2ListItem[] = [...pendingItems];
+  const customGroupHeaders = input.customGroupHeaders ?? [];
+  let cursor = 0;
+  for (const header of customGroupHeaders) {
+    const insertAt = Math.min(Math.max(header.headerIndex, cursor), activeEnd);
+    if (insertAt > cursor) {
+      result.push(...threadItems.slice(cursor, insertAt));
+      cursor = insertAt;
+    }
+    result.push({
+      type: "v2-custom-group",
+      key: `v2-custom-group:${header.group.id}`,
+      group: header.group,
+      count: header.count,
+      expanded: header.expanded,
+      statusDot: header.statusDot,
+      canMoveUp: header.canMoveUp,
+      canMoveDown: header.canMoveDown,
+    });
+  }
+  if (cursor < activeEnd) {
+    result.push(...threadItems.slice(cursor, activeEnd));
+  }
   const shelfDisabled = input.shelfPreferencesLoading === true;
   if (workingShelfHeaderIndex !== null && workingCount > 0) {
     result.push({
@@ -660,6 +742,9 @@ export function buildThreadListV2Items(input: {
     readonly projectId: ProjectId;
   }> | null;
   readonly statusBuckets?: ReadonlyArray<ThreadStatusFilterBucket> | null;
+  readonly customGroups?: ReadonlyArray<SidebarThreadGroup>;
+  readonly threadGroupByThreadKey?: Readonly<Record<string, string>>;
+  readonly customGroupExpandedById?: Readonly<Record<string, boolean>>;
   readonly delegatedUnderParent?: ReadonlySet<string>;
   readonly searchQuery: string;
   readonly matchedThreadKeys?: ReadonlySet<string>;
@@ -708,6 +793,8 @@ export function buildThreadListV2Items(input: {
     scopedStatusBuckets,
     retainedThreadKey: input.selectedThreadKey ?? null,
     includeSeenFailures: true,
+    customGroups: input.customGroups,
+    threadGroupByThreadKey: input.threadGroupByThreadKey,
     delegatedUnderParent: input.delegatedUnderParent,
     settlementEnvironmentIds: input.settlementEnvironmentIds,
     snoozeEnvironmentIds: input.snoozeEnvironmentIds,
@@ -757,9 +844,12 @@ export function buildThreadListV2Items(input: {
         variant: slim.has(thread) ? "slim" : "card",
         snoozed: snoozedThreads.has(thread),
         pinned: pinnedThreads.has(thread),
+        customGroupId:
+          input.threadGroupByThreadKey?.[`${thread.environmentId}:${thread.id}`] ?? null,
         wokeAt: slim.has(thread) ? null : resolveThreadListV2WokeAt(thread, { now }),
         isLast: index === results.length - 1,
       })),
+      customGroupHeaders: [],
       hiddenSettledCount: 0,
       listedSettledThreads: [],
       workingCount: 0,
@@ -799,9 +889,59 @@ export function buildThreadListV2Items(input: {
       variant: "card",
       snoozed: false,
       pinned: true,
+      customGroupId: input.threadGroupByThreadKey?.[`${thread.environmentId}:${thread.id}`] ?? null,
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });
+  }
+  const hasAnyFilter =
+    input.environmentId !== null || scopedProjectKeys !== null || scopedStatusBuckets !== null;
+  const visibleCustomGroupSections = hasAnyFilter
+    ? partition.customGroupSections.filter((section) => section.threads.length > 0)
+    : partition.customGroupSections;
+  const totalGroups = input.customGroups?.length ?? partition.customGroupSections.length;
+  const groupIndexById = new Map(
+    (input.customGroups ?? partition.customGroupSections.map((section) => section.group)).map(
+      (group, index) => [group.id, index] as const,
+    ),
+  );
+  const customGroupHeaders: ThreadListV2CustomGroupHeaderMeta[] = [];
+  for (const section of visibleCustomGroupSections) {
+    const expanded = hasAnyFilter
+      ? true
+      : input.customGroupExpandedById?.[section.group.id] !== false;
+    const statusDot =
+      !expanded && section.threads.length > 0
+        ? resolveCustomGroupStatusDot(section.threads, { now })
+        : null;
+    const groupIndex = groupIndexById.get(section.group.id) ?? -1;
+    customGroupHeaders.push({
+      group: section.group,
+      headerIndex: items.length,
+      count: section.threads.length,
+      expanded,
+      statusDot,
+      canMoveUp: groupIndex > 0,
+      canMoveDown: groupIndex >= 0 && groupIndex < totalGroups - 1,
+    });
+    const visibleGroupThreads = expanded
+      ? section.threads
+      : selectedThreadKey === null
+        ? []
+        : section.threads.filter(
+            (thread) => `${thread.environmentId}:${thread.id}` === selectedThreadKey,
+          );
+    for (const thread of visibleGroupThreads) {
+      items.push({
+        thread,
+        variant: "card",
+        snoozed: false,
+        pinned: false,
+        customGroupId: section.group.id,
+        wokeAt: resolveThreadListV2WokeAt(thread, { now }),
+        isLast: false,
+      });
+    }
   }
   for (const thread of orderedActive) {
     items.push({
@@ -809,6 +949,7 @@ export function buildThreadListV2Items(input: {
       variant: "card",
       snoozed: false,
       pinned: false,
+      customGroupId: null,
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });
@@ -820,6 +961,7 @@ export function buildThreadListV2Items(input: {
       variant: "card",
       snoozed: false,
       pinned: false,
+      customGroupId: null,
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });
@@ -831,6 +973,7 @@ export function buildThreadListV2Items(input: {
       variant: "slim",
       snoozed: true,
       pinned: false,
+      customGroupId: input.threadGroupByThreadKey?.[`${thread.environmentId}:${thread.id}`] ?? null,
       wokeAt: null,
       isLast: false,
     });
@@ -842,6 +985,7 @@ export function buildThreadListV2Items(input: {
       variant: "slim",
       snoozed: false,
       pinned: false,
+      customGroupId: input.threadGroupByThreadKey?.[`${thread.environmentId}:${thread.id}`] ?? null,
       wokeAt: null,
       isLast: false,
     });
@@ -852,6 +996,7 @@ export function buildThreadListV2Items(input: {
   }
   return {
     items,
+    customGroupHeaders,
     hiddenSettledCount: shelves.hiddenSettledCount,
     listedSettledThreads: shelves.listedSettledThreads,
     workingCount: shelves.workingCount,

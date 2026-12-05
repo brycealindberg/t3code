@@ -70,6 +70,7 @@ import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColumn";
 import { useThreadRowLayout } from "./thread-row-layout";
 import {
+  ThreadListV2CustomGroupHeader,
   ThreadListV2PendingRow,
   ThreadListV2Row,
   ThreadListV2SettledShelfHeader,
@@ -77,6 +78,7 @@ import {
   ThreadListV2SnoozedShelfHeader,
   ThreadListV2WorkingShelfHeader,
 } from "./thread-list-v2-items";
+import { useMobileCustomThreadGroups } from "./use-custom-thread-groups";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
@@ -316,6 +318,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
+  const customGroups = useMobileCustomThreadGroups(savedConnectionsById);
   const pendingOrder = usePendingThreadOrder();
   const {
     layout: threadListV2Layout,
@@ -328,6 +331,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     environmentId: options.selectedEnvironmentId,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
     statusBuckets: options.selectedStatusBuckets,
+    customGroups: customGroups.groups,
+    threadGroupByThreadKey: customGroups.assignments,
+    customGroupExpandedById: customGroups.expandedById,
     searchQuery: props.searchQuery,
     searchMatches: threadSearchMatchByKey,
     projectTitleByKey: searchProjectTitleByKey,
@@ -440,6 +446,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     threadSearchMatchByKey,
     workingShelfEnabled,
     rowLayout,
+    customGroups: customGroups.groups,
+    customGroupAssignments: customGroups.assignments,
   };
   useThreadJumpShortcuts(threadListV2Items, handleSelectThread, props.onOpenPendingTask);
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
@@ -566,10 +574,27 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             reorderSupported={
               item.item.pinned
                 ? pinReorderEnvironmentIds.has(thread.environmentId)
-                : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
+                : item.item.customGroupId == null &&
+                  !workingShelfEnabled &&
+                  activeReorderEnvironmentIds.has(thread.environmentId)
             }
             canMoveUp={item.canMoveUp}
             canMoveDown={item.canMoveDown}
+            customGroups={customGroups.groups}
+            currentCustomGroupId={
+              customGroups.assignments[scopedThreadKey(thread.environmentId, thread.id)] ?? null
+            }
+            onAssignThreadToGroup={(targetThread, groupId) =>
+              customGroups.assignThread(
+                scopedThreadKey(targetThread.environmentId, targetThread.id),
+                groupId,
+              )
+            }
+            onCreateGroupForThread={(targetThread) =>
+              customGroups.promptCreateGroup([
+                scopedThreadKey(targetThread.environmentId, targetThread.id),
+              ])
+            }
             onSnoozeThread={snoozeThread}
             onUnsnoozeThread={unsnoozeThread}
             onUnsettleThread={unsettleThread}
@@ -583,6 +608,23 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           />
         );
       }
+      case "v2-custom-group":
+        return (
+          <ThreadListV2CustomGroupHeader
+            group={item.group}
+            count={item.count}
+            expanded={item.expanded}
+            statusDot={item.statusDot}
+            canMoveUp={item.canMoveUp}
+            canMoveDown={item.canMoveDown}
+            pane="sidebar"
+            onToggle={customGroups.toggleGroupExpanded}
+            onRename={customGroups.promptRenameGroup}
+            onMove={customGroups.moveGroup}
+            onUngroupAll={customGroups.ungroupAll}
+            onDelete={customGroups.deleteGroup}
+          />
+        );
       case "v2-working-shelf":
         return (
           <ThreadListV2WorkingShelfHeader

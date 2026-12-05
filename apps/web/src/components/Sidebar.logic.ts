@@ -16,6 +16,11 @@ import {
   type ThreadListSection,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
+  customGroupIdFromSection,
+  sidebarCustomGroupSection,
+  type SidebarCustomGroupSection,
+} from "@t3tools/client-runtime/state/thread-groups";
+import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
@@ -213,9 +218,13 @@ export const animateSidebarLayoutChanges: AnimateLayoutChanges = (args) =>
 
 // Snoozed rows cannot accept drops without a wake time. Working rows only drag out as chat context.
 
-export type SidebarSection = ThreadListSection;
+export type SidebarSection = ThreadListSection | SidebarCustomGroupSection;
 
 const SIDEBAR_MARKER_PREFIX = "sidebar-marker-";
+const SIDEBAR_CUSTOM_GROUP_HEADER_PREFIX = "custom-group-header:" as const;
+
+export type SidebarCustomGroupHeaderMarker =
+  `${typeof SIDEBAR_CUSTOM_GROUP_HEADER_PREFIX}${string}`;
 
 export type SidebarListMarker =
   | "pinned-header"
@@ -224,7 +233,18 @@ export type SidebarListMarker =
   | "pinned-divider"
   | "working-header"
   | "snoozed-header"
-  | "settled-header";
+  | "settled-header"
+  | SidebarCustomGroupHeaderMarker;
+
+export function sidebarCustomGroupHeaderMarker(groupId: string): SidebarCustomGroupHeaderMarker {
+  return `${SIDEBAR_CUSTOM_GROUP_HEADER_PREFIX}${groupId}`;
+}
+
+export function customGroupIdFromMarker(marker: SidebarListMarker): string | null {
+  if (!marker.startsWith(SIDEBAR_CUSTOM_GROUP_HEADER_PREFIX)) return null;
+  const groupId = marker.slice(SIDEBAR_CUSTOM_GROUP_HEADER_PREFIX.length);
+  return groupId.length > 0 ? groupId : null;
+}
 
 export function sidebarMarkerId(marker: SidebarListMarker): string {
   return `${SIDEBAR_MARKER_PREFIX}${marker}`;
@@ -243,7 +263,9 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
   for (let i = 0; i < index && i < items.length; i += 1) {
     const item = items[i]!;
     if (item.kind !== "marker") continue;
-    if (item.marker === "pinned-divider") section = "active";
+    const customGroupId = customGroupIdFromMarker(item.marker);
+    if (customGroupId !== null) section = sidebarCustomGroupSection(customGroupId);
+    else if (item.marker === "pinned-divider") section = "active";
     else if (item.marker === "working-header") section = "working";
     else if (item.marker === "snoozed-header") section = "snoozed";
     else if (item.marker === "settled-header") section = "settled";
@@ -252,7 +274,7 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
 }
 
 type SidebarDropTarget = {
-  readonly section: "pinned" | "active" | "settled";
+  readonly section: "pinned" | "active" | "settled" | SidebarCustomGroupSection;
   readonly pinnedOrder: readonly string[];
   readonly activeOrder: readonly string[];
 };
@@ -265,24 +287,49 @@ export function resolveSidebarDropTarget(
   const activeIndex = items.findIndex((item) => sidebarListItemId(item) === activeKey);
   const overIndex = items.findIndex((item) => sidebarListItemId(item) === overId);
   if (activeIndex === -1 || overIndex === -1 || items[activeIndex]?.kind !== "thread") return null;
+  const overItem = items[overIndex]!;
+  const hasCustomGroups = items.some(
+    (item) => item.kind === "marker" && customGroupIdFromMarker(item.marker) !== null,
+  );
   const moved = items.filter((_, index) => index !== activeIndex);
   moved.splice(overIndex, 0, items[activeIndex]!);
-  const section = sectionAtSidebarSlot(moved, overIndex);
+  let section: SidebarSection;
+  if (overItem.kind === "marker" && customGroupIdFromMarker(overItem.marker) !== null) {
+    section = sidebarCustomGroupSection(customGroupIdFromMarker(overItem.marker)!);
+  } else if (overItem.kind === "thread" && customGroupIdFromSection(overItem.section) !== null) {
+    section = overItem.section;
+  } else if (
+    overItem.kind === "marker" &&
+    overItem.marker === "pinned-divider" &&
+    hasCustomGroups
+  ) {
+    section = "active";
+  } else {
+    section = sectionAtSidebarSlot(moved, overIndex);
+  }
   if (section === "working" || section === "snoozed") return null;
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
   let currentSection: SidebarSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
-      if (item.marker === "pinned-divider") currentSection = "active";
+      const customGroupId = customGroupIdFromMarker(item.marker);
+      if (customGroupId !== null) currentSection = sidebarCustomGroupSection(customGroupId);
+      else if (item.marker === "pinned-divider") currentSection = "active";
       else if (
         item.marker === "working-header" ||
         item.marker === "snoozed-header" ||
         item.marker === "settled-header"
       )
         break;
-    } else if (currentSection === "pinned") pinnedOrder.push(item.key);
-    else activeOrder.push(item.key);
+    } else if (currentSection === "pinned") {
+      if (item.key !== activeKey || section === "pinned") pinnedOrder.push(item.key);
+    } else if (currentSection === "active") {
+      if (item.key !== activeKey || section === "active") activeOrder.push(item.key);
+    }
+  }
+  if (section === "active" && !activeOrder.includes(activeKey)) {
+    activeOrder.unshift(activeKey);
   }
   return { section, pinnedOrder, activeOrder };
 }
@@ -307,18 +354,35 @@ type SidebarThreadDropPlan =
       readonly unpin: boolean;
       readonly unsettle: boolean;
       readonly unsnooze: boolean;
+      readonly ungroup?: boolean;
+    }
+  | {
+      readonly kind: "assign-group";
+      readonly groupId: string;
+      readonly unpin: boolean;
+      readonly unsettle: boolean;
+      readonly unsnooze: boolean;
     }
   | { readonly kind: "settle" };
 
-export type SidebarDropVerb = "pin" | "unpin" | "settle" | "unsettle" | "wake";
+export type SidebarDropVerb =
+  | "pin"
+  | "unpin"
+  | "settle"
+  | "unsettle"
+  | "wake"
+  | "group"
+  | "ungroup";
 
 export function resolveSidebarDropVerb(
   from: SidebarSection,
   to: SidebarSection | null,
 ): SidebarDropVerb | null {
   if (to === null || to === from || to === "working" || to === "snoozed") return null;
+  if (customGroupIdFromSection(to) !== null) return "group";
   if (to === "pinned") return "pin";
   if (to === "settled") return "settle";
+  if (customGroupIdFromSection(from) !== null) return "ungroup";
   if (from === "pinned") return "unpin";
   if (from === "settled") return "unsettle";
   return "wake";
@@ -401,9 +465,20 @@ export function planSidebarThreadDrop(input: {
     activeKeysById,
     activeReorderableKeys,
   } = input;
-  if (activeSection === "working") return { kind: "none" };
+  const targetCustomGroupId = customGroupIdFromSection(target.section);
+  if (activeSection === "working" && targetCustomGroupId === null) return { kind: "none" };
   if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
     return { kind: "none" };
+  }
+  if (targetCustomGroupId !== null) {
+    if (activeSection === target.section) return { kind: "none" };
+    return {
+      kind: "assign-group",
+      groupId: targetCustomGroupId,
+      unpin: activePinned,
+      unsettle: activeSettled,
+      unsnooze: activeSection === "snoozed",
+    };
   }
   const arrange = (
     order: readonly string[],
@@ -442,6 +517,7 @@ export function planSidebarThreadDrop(input: {
   };
   switch (target.section) {
     case "active": {
+      const ungroup = customGroupIdFromSection(activeSection) !== null;
       if (input.activeTimeOrdered) {
         return activeSection === "active"
           ? { kind: "none" }
@@ -452,6 +528,7 @@ export function planSidebarThreadDrop(input: {
               unpin: activePinned,
               unsettle: activeSettled,
               unsnooze: activeSection === "snoozed",
+              ...(ungroup ? { ungroup: true } : {}),
             };
       }
       const order = target.activeOrder;
@@ -463,7 +540,19 @@ export function planSidebarThreadDrop(input: {
         return { kind: "none" };
       }
       const assignments = arrange(order, activeKeysById, activeReorderableKeys);
-      if (assignments === null) return { kind: "none" };
+      if (assignments === null) {
+        return ungroup
+          ? {
+              kind: "move-active",
+              order: null,
+              assignments: [],
+              unpin: activePinned,
+              unsettle: activeSettled,
+              unsnooze: activeSection === "snoozed",
+              ungroup: true,
+            }
+          : { kind: "none" };
+      }
       return {
         kind: "move-active",
         order,
@@ -471,6 +560,7 @@ export function planSidebarThreadDrop(input: {
         unpin: activePinned,
         unsettle: activeSettled,
         unsnooze: activeSection === "snoozed",
+        ...(ungroup ? { ungroup: true } : {}),
       };
     }
     case "settled":
@@ -500,6 +590,8 @@ export function planSidebarThreadDrop(input: {
           : assignments.filter((assignment) => assignment.id !== activeKey),
       };
     }
+    default:
+      return { kind: "none" };
   }
 }
 

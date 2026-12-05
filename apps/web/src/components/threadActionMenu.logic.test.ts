@@ -77,4 +77,36 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
+
+  it("includes custom group submenu actions even on read-only hosts", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      customGroups: {
+        groups: [
+          { id: "g1", name: "Launch" },
+          { id: "g2", name: "Urgent" },
+        ],
+        currentGroupId: "g1",
+      },
+    });
+    const groupMenu = items.find((item) => item.id === "group");
+    expect(groupMenu?.disabled).toBeUndefined();
+    expect(groupMenu?.children).toEqual([
+      { id: "group:set:g1", label: "Launch", checked: true },
+      { id: "group:set:g2", label: "Urgent", checked: false },
+      {
+        id: "group:remove",
+        label: "Remove from group",
+        icon: "folder-minus",
+        separatorBefore: true,
+      },
+      {
+        id: "group:new",
+        label: "New group…",
+        icon: "folder-plus",
+        separatorBefore: true,
+      },
+    ]);
+  });
 });

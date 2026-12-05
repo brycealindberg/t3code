@@ -1,8 +1,13 @@
 import { Debouncer } from "@tanstack/react-pacer";
-import { PullRequestMergeMethod } from "@t3tools/contracts";
+import { PullRequestMergeMethod, type SidebarThreadGroup } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
+import {
+  sanitizeSidebarThreadGroupState,
+  sidebarThreadGroupStatesEqual,
+  type SidebarThreadGroupState,
+} from "@t3tools/client-runtime/state/thread-groups";
 import {
   isThreadStatusFilterBucket,
   type ThreadStatusFilterBucket,
@@ -34,6 +39,9 @@ export interface PersistedUiState {
   sidebarProjectScopeKeys?: string[];
   sidebarEnvironmentScopeIds?: string[];
   sidebarStatusFilterBuckets?: ThreadStatusFilterBucket[];
+  sidebarCustomGroupExpandedById?: Record<string, boolean>;
+  sidebarLocalThreadGroups?: SidebarThreadGroup[];
+  sidebarLocalThreadGroupAssignments?: Record<string, string>;
   pullRequestMergeMethod?: string;
 }
 
@@ -43,6 +51,9 @@ export interface UiProjectState {
   sidebarProjectScopeKeys: string[];
   sidebarEnvironmentScopeIds: string[];
   sidebarStatusFilterBuckets: ThreadStatusFilterBucket[];
+  sidebarCustomGroupExpandedById: Record<string, boolean>;
+  sidebarLocalThreadGroups: SidebarThreadGroup[];
+  sidebarLocalThreadGroupAssignments: Record<string, string>;
 }
 
 export interface UiThreadState {
@@ -66,6 +77,9 @@ const initialState: UiState = {
   sidebarProjectScopeKeys: [],
   sidebarEnvironmentScopeIds: [],
   sidebarStatusFilterBuckets: [],
+  sidebarCustomGroupExpandedById: {},
+  sidebarLocalThreadGroups: [],
+  sidebarLocalThreadGroupAssignments: {},
   threadLastVisitedAtById: {},
   defaultAdvertisedEndpointKey: null,
   pullRequestMergeMethod: "merge",
@@ -153,6 +167,11 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
       ? sanitizeStringArray(parsed.projectOrderCwds).map(legacyProjectCwdPreferenceKey)
       : sanitizeStringArray(parsed.projectOrder);
 
+  const localGroupsState = sanitizeSidebarThreadGroupState({
+    groups: parsed.sidebarLocalThreadGroups,
+    assignments: parsed.sidebarLocalThreadGroupAssignments,
+  });
+
   return {
     projectExpandedById,
     projectOrder,
@@ -163,6 +182,9 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
     ),
     sidebarEnvironmentScopeIds: sanitizeStringArray(parsed.sidebarEnvironmentScopeIds),
     sidebarStatusFilterBuckets: sanitizeStatusFilterBuckets(parsed.sidebarStatusFilterBuckets),
+    sidebarCustomGroupExpandedById: sanitizeBooleanRecord(parsed.sidebarCustomGroupExpandedById),
+    sidebarLocalThreadGroups: [...localGroupsState.groups],
+    sidebarLocalThreadGroupAssignments: { ...localGroupsState.assignments },
     pullRequestMergeMethod: isPullRequestMergeMethod(parsed.pullRequestMergeMethod)
       ? parsed.pullRequestMergeMethod
       : initialState.pullRequestMergeMethod,
@@ -211,6 +233,9 @@ export function persistState(state: UiState): void {
             : null,
         sidebarEnvironmentScopeIds: state.sidebarEnvironmentScopeIds,
         sidebarStatusFilterBuckets: state.sidebarStatusFilterBuckets,
+        sidebarCustomGroupExpandedById: state.sidebarCustomGroupExpandedById,
+        sidebarLocalThreadGroups: state.sidebarLocalThreadGroups,
+        sidebarLocalThreadGroupAssignments: state.sidebarLocalThreadGroupAssignments,
         pullRequestMergeMethod: state.pullRequestMergeMethod,
       } satisfies PersistedUiState),
     );
@@ -329,6 +354,42 @@ function setSidebarStatusFilterBuckets(
   };
 }
 
+function setSidebarCustomGroupExpanded(
+  state: UiState,
+  groupId: string,
+  expanded: boolean,
+): UiState {
+  if (groupId.length === 0 || state.sidebarCustomGroupExpandedById[groupId] === expanded) {
+    return state;
+  }
+  return {
+    ...state,
+    sidebarCustomGroupExpandedById: {
+      ...state.sidebarCustomGroupExpandedById,
+      [groupId]: expanded,
+    },
+  };
+}
+
+function setSidebarLocalThreadGroupState(
+  state: UiState,
+  nextRaw: SidebarThreadGroupState,
+): UiState {
+  const next = sanitizeSidebarThreadGroupState(nextRaw);
+  const current: SidebarThreadGroupState = {
+    groups: state.sidebarLocalThreadGroups,
+    assignments: state.sidebarLocalThreadGroupAssignments,
+  };
+  if (sidebarThreadGroupStatesEqual(current, next)) {
+    return state;
+  }
+  return {
+    ...state,
+    sidebarLocalThreadGroups: [...next.groups],
+    sidebarLocalThreadGroupAssignments: { ...next.assignments },
+  };
+}
+
 function setPullRequestMergeMethod(state: UiState, method: PullRequestMergeMethod): UiState {
   return state.pullRequestMergeMethod === method
     ? state
@@ -419,6 +480,8 @@ interface UiStateStore extends UiState {
   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
   setSidebarEnvironmentScopeIds: (keys: readonly string[]) => void;
   setSidebarStatusFilterBuckets: (buckets: readonly ThreadStatusFilterBucket[]) => void;
+  setSidebarCustomGroupExpanded: (groupId: string, expanded: boolean) => void;
+  setSidebarLocalThreadGroupState: (state: SidebarThreadGroupState) => void;
   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
   reorderProjects: (
@@ -442,6 +505,10 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) => setSidebarEnvironmentScopeIds(state, keys)),
   setSidebarStatusFilterBuckets: (buckets) =>
     set((state) => setSidebarStatusFilterBuckets(state, buckets)),
+  setSidebarCustomGroupExpanded: (groupId, expanded) =>
+    set((state) => setSidebarCustomGroupExpanded(state, groupId, expanded)),
+  setSidebarLocalThreadGroupState: (next) =>
+    set((state) => setSidebarLocalThreadGroupState(state, next)),
   setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
   setProjectExpanded: (projectIds, expanded) =>
     set((state) => setProjectExpanded(state, projectIds, expanded)),
