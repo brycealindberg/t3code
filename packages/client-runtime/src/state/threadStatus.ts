@@ -1,5 +1,30 @@
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
-import { hasUnseenRunFailure } from "./threadSettled.ts";
+import { hasUnseenRunFailure, threadWokeAt, type ThreadSnoozeShell } from "./threadSettled.ts";
+
+export const THREAD_STATUS_FILTER_BUCKETS = [
+  "working",
+  "attention",
+  "done",
+  "failed",
+  "waiting",
+  "idle",
+] as const;
+
+export type ThreadStatusFilterBucket = (typeof THREAD_STATUS_FILTER_BUCKETS)[number];
+
+const THREAD_STATUS_FILTER_BUCKET_SET: ReadonlySet<string> = new Set(THREAD_STATUS_FILTER_BUCKETS);
+
+export function isThreadStatusFilterBucket(value: unknown): value is ThreadStatusFilterBucket {
+  return typeof value === "string" && THREAD_STATUS_FILTER_BUCKET_SET.has(value);
+}
+
+export function resolveEffectiveThreadLastVisitedAt(
+  serverLastVisitedAt: string | null | undefined,
+  localLastVisitedAt: string | undefined,
+): string | undefined {
+  if (serverLastVisitedAt === undefined) return localLastVisitedAt;
+  return serverLastVisitedAt ?? undefined;
+}
 
 export type ThreadListStatus =
   | "connecting"
@@ -17,15 +42,13 @@ export type ThreadListStatus =
 
 export type ThreadListStatusInput = Pick<
   EnvironmentThreadShell,
-  | "hasPendingApprovals"
-  | "hasPendingUserInput"
-  | "pendingSubagentRequest"
-  | "pendingGuestMessageCount"
-  | "runtime"
-  | "blockedOnThreadWait"
-  | "connectionPhase"
-  | "remoteWorking"
+  "hasPendingApprovals" | "hasPendingUserInput" | "runtime" | "connectionPhase" | "remoteWorking"
 > & {
+  readonly pendingSubagentRequest?: EnvironmentThreadShell["pendingSubagentRequest"] | undefined;
+  readonly pendingGuestMessageCount?:
+    | EnvironmentThreadShell["pendingGuestMessageCount"]
+    | undefined;
+  readonly blockedOnThreadWait?: EnvironmentThreadShell["blockedOnThreadWait"] | undefined;
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
 };
 
@@ -34,6 +57,15 @@ export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRu
 };
 
 export type ThreadListRowStatusInput = ThreadListStatusInput & ThreadUnseenCompletionInput;
+
+export type ThreadStatusBucketInput = ThreadListRowStatusInput & {
+  readonly settledOverride?: EnvironmentThreadShell["settledOverride"] | undefined;
+  readonly snoozedAt?: string | null | undefined;
+  readonly snoozedUntil?: string | null | undefined;
+  readonly latestUserMessageAt?: string | null | undefined;
+  readonly pendingUserInputAt?: string | null | undefined;
+  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;
+};
 
 export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolean {
   const completedAt = thread.latestRun?.completedAt;
@@ -90,6 +122,83 @@ export function resolveThreadListRowStatus(thread: ThreadListRowStatusInput): Th
   // A runtime failure without a failed run has nothing to date it, so it stays.
   if (status !== "failed" || thread.latestRun?.status !== "failed") return status;
   return hasUnseenRunFailure(thread) ? status : "ready";
+}
+
+function resolveWokeAt(thread: ThreadStatusBucketInput, now: string): string | null {
+  if (thread.snoozedUntil == null) return null;
+  const snoozeShell: ThreadSnoozeShell = {
+    hasPendingApprovals: thread.hasPendingApprovals,
+    hasPendingUserInput: thread.hasPendingUserInput,
+    latestRun: thread.latestRun,
+    runtime: thread.runtime,
+    snoozedUntil: thread.snoozedUntil,
+    snoozedAt: thread.snoozedAt ?? null,
+    latestUserMessageAt: thread.latestUserMessageAt ?? null,
+    pendingUserInputAt: thread.pendingUserInputAt ?? null,
+    pendingSubagentRequest: thread.pendingSubagentRequest ?? null,
+    ...(thread.pendingGuestMessageCount !== undefined
+      ? { pendingGuestMessageCount: thread.pendingGuestMessageCount }
+      : {}),
+    ...(thread.source !== undefined ? { source: thread.source } : {}),
+  };
+  return threadWokeAt(snoozeShell, { now });
+}
+
+export function resolveThreadStatusBucket(input: {
+  readonly thread: ThreadStatusBucketInput;
+  readonly lastVisitedAt?: string | null | undefined;
+  readonly now: string;
+  readonly includeSeenFailures?: boolean | undefined;
+}): ThreadStatusFilterBucket {
+  const effectiveLastVisitedAt =
+    input.lastVisitedAt === undefined ? input.thread.lastVisitedAt : input.lastVisitedAt;
+  const rowStatus = resolveThreadListRowStatus({
+    ...input.thread,
+    lastVisitedAt: effectiveLastVisitedAt,
+  });
+  switch (rowStatus) {
+    case "preparing":
+    case "working":
+    case "connecting":
+    case "reconnecting":
+    case "offline":
+      return "working";
+    case "approval":
+    case "input":
+    case "request":
+      return "attention";
+    case "failed":
+    case "limited":
+      return "failed";
+    default:
+      break;
+  }
+  if (
+    (input.includeSeenFailures ?? true) &&
+    (input.thread.latestRun?.status === "failed" || input.thread.runtime?.status === "failed")
+  ) {
+    return "failed";
+  }
+  if (rowStatus === "waiting") {
+    return "waiting";
+  }
+  if (input.thread.settledOverride !== "settled") {
+    const wokeAt = resolveWokeAt(input.thread, input.now);
+    if (wokeAt !== null) {
+      const wokeAtMs = Date.parse(wokeAt);
+      if (!Number.isNaN(wokeAtMs)) {
+        const lastVisitedAtMs =
+          effectiveLastVisitedAt == null ? Number.NaN : Date.parse(effectiveLastVisitedAt);
+        if (Number.isNaN(lastVisitedAtMs) || lastVisitedAtMs < wokeAtMs) {
+          return "attention";
+        }
+      }
+    }
+  }
+  if (hasUnseenCompletion({ ...input.thread, lastVisitedAt: effectiveLastVisitedAt })) {
+    return "done";
+  }
+  return "idle";
 }
 
 /** Whether a row steps back visually: it is busy, or it is read and has nothing new. */

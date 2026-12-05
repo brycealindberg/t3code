@@ -1119,3 +1119,80 @@ describe("thread list search filtering and multi-environment metadata", () => {
     expect(layout.items.map((item) => item.thread.id)).toEqual(["listed"]);
   });
 });
+
+describe("thread list status bucket filtering", () => {
+  it("filters by status buckets, includes seen failures, and retains the selected thread", () => {
+    const working = makeThread({
+      id: ThreadId.make("working"),
+      title: "Working",
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-working"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: NOW,
+      },
+    });
+    const attention = makeThread({
+      id: ThreadId.make("attention"),
+      title: "Needs attention",
+      hasPendingApprovals: true,
+    });
+    const seenFailure = presentThreadShell(
+      environmentId,
+      makeRawThreadShell({
+        id: ThreadId.make("seen-failed"),
+        title: "Seen failure",
+        status: "failed",
+        latestRunId: RunId.make("run-failed"),
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-06-01T23:59:00.000Z"),
+        lastVisitedAt: DateTime.makeUnsafe(NOW),
+      }),
+    );
+    const done = presentThreadShell(
+      environmentId,
+      makeRawThreadShell({
+        id: ThreadId.make("done"),
+        title: "Done",
+        status: "completed",
+        latestRunId: RunId.make("run-done"),
+        latestRunCompletedAt: DateTime.makeUnsafe(NOW),
+        lastVisitedAt: DateTime.makeUnsafe("2026-06-01T23:59:00.000Z"),
+      }),
+    );
+    const idle = makeThread({
+      id: ThreadId.make("idle"),
+      title: "Idle",
+    });
+    const threads = [working, attention, seenFailure, done, idle];
+
+    const failedOnly = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      statusBuckets: ["failed"],
+      searchQuery: "",
+      now: NOW,
+    });
+    expect(failedOnly.items.map((item) => item.thread.id)).toEqual(["seen-failed"]);
+
+    const multi = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      statusBuckets: ["working", "attention"],
+      searchQuery: "",
+      now: NOW,
+    });
+    expect(multi.items.map((item) => item.thread.id).toSorted()).toEqual(["attention", "working"]);
+
+    const retained = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      statusBuckets: ["done"],
+      selectedThreadKey: `${environmentId}:idle`,
+      searchQuery: "",
+      now: NOW,
+    });
+    expect(retained.items.map((item) => item.thread.id).toSorted()).toEqual(["done", "idle"]);
+  });
+});

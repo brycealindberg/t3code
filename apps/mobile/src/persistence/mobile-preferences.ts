@@ -16,6 +16,10 @@ import {
   type HostPressureDismissals,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
 import {
+  THREAD_STATUS_FILTER_BUCKETS,
+  isThreadStatusFilterBucket,
+} from "@t3tools/client-runtime/state/thread-status";
+import {
   EnvironmentId,
   IssueInvolvement,
   IssueListSort,
@@ -57,9 +61,12 @@ export type IssueSavedView = typeof IssueSavedView.Type;
 const isIssueSavedView = Schema.is(IssueSavedView);
 const isHostPressureDismissal = Schema.is(HostPressureDismissal);
 
+const ThreadStatusFilterBucket = Schema.Literals(THREAD_STATUS_FILTER_BUCKETS);
+
 const ThreadListFilters = Schema.Struct({
   environmentId: Schema.NullOr(EnvironmentId),
   projectKey: Schema.NullOr(Schema.String),
+  statusBuckets: Schema.optional(Schema.Array(ThreadStatusFilterBucket)),
 });
 export type ThreadListFilters = typeof ThreadListFilters.Type;
 
@@ -469,8 +476,24 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.threadListWorkingShelfExpanded === "boolean") {
     preferences.threadListWorkingShelfExpanded = parsed.threadListWorkingShelfExpanded;
   }
-  if (isThreadListFilters(parsed.threadListFilters)) {
-    preferences.threadListFilters = parsed.threadListFilters;
+  if (typeof parsed.threadListFilters === "object" && parsed.threadListFilters !== null) {
+    const rawFilters = parsed.threadListFilters as Record<string, unknown>;
+    const rawStatusBuckets = rawFilters.statusBuckets;
+    const validStatusBuckets = Array.isArray(rawStatusBuckets)
+      ? THREAD_STATUS_FILTER_BUCKETS.filter((bucket) =>
+          rawStatusBuckets.some(
+            (candidate) => isThreadStatusFilterBucket(candidate) && candidate === bucket,
+          ),
+        )
+      : undefined;
+    const sanitized: Record<string, unknown> = {
+      environmentId: rawFilters.environmentId,
+      projectKey: rawFilters.projectKey,
+      ...(validStatusBuckets === undefined ? {} : { statusBuckets: validStatusBuckets }),
+    };
+    if (isThreadListFilters(sanitized)) {
+      preferences.threadListFilters = sanitized;
+    }
   }
   if (Array.isArray(parsed.threadSearchHistory)) {
     preferences.threadSearchHistory = readSearchQueryHistory(parsed.threadSearchHistory);

@@ -190,8 +190,13 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const availableEnvironmentIds = new Set(
     environments.map((environment) => environment.environmentId),
   );
-  const { options, setSelectedEnvironmentId, setSelectedProjectKey } =
-    useHomeListOptions(availableEnvironmentIds);
+  const {
+    options,
+    setSelectedEnvironmentId,
+    setSelectedProjectKey,
+    toggleSelectedStatusBucket,
+    clearSelectedStatusBuckets,
+  } = useHomeListOptions(availableEnvironmentIds);
   const searchEnvironmentIds =
     options.selectedEnvironmentId === null
       ? workspaceEnvironments
@@ -275,7 +280,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
-  const settledResetKey = `${options.selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${props.searchQuery.trim()}`;
+  const settledResetKey = `${options.selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${options.selectedStatusBuckets.join(",")}:${props.searchQuery.trim()}`;
   const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
   if (lastSettledResetKey !== settledResetKey) {
     setLastSettledResetKey(settledResetKey);
@@ -322,6 +327,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
+    statusBuckets: options.selectedStatusBuckets,
     searchQuery: props.searchQuery,
     searchMatches: threadSearchMatchByKey,
     projectTitleByKey: searchProjectTitleByKey,
@@ -630,15 +636,21 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         accessibilityLabel: gt`Search threads`,
       }}
       filter={{
-        customized: options.selectedEnvironmentId !== null || selectedProjectKey !== null,
+        customized:
+          options.selectedEnvironmentId !== null ||
+          selectedProjectKey !== null ||
+          options.selectedStatusBuckets.length > 0,
         items: buildHomeListFilterMenuItems(
           {
             environments,
             projects: projectFilterOptions,
             selectedEnvironmentId: options.selectedEnvironmentId,
             selectedProjectKey,
+            selectedStatusBuckets: options.selectedStatusBuckets,
             onEnvironmentChange: setSelectedEnvironmentId,
             onProjectChange: setSelectedProjectKey,
+            onToggleStatusBucket: toggleSelectedStatusBucket,
+            onClearStatusBuckets: clearSelectedStatusBuckets,
           },
           messages,
         ),
@@ -650,10 +662,16 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       }}
     />
   );
+  const hasStatusFilter = options.selectedStatusBuckets.length > 0;
   const showAddEnvironment =
     !catalogState.isLoadingConnections &&
     !catalogState.hasReadyEnvironment &&
     !catalogState.hasConnectingEnvironment;
+  const showClearStatusFilter =
+    hasStatusFilter &&
+    !catalogState.isLoadingConnections &&
+    !showAddEnvironment &&
+    props.searchQuery.trim().length === 0;
   const listEmpty = (
     <View>
       <Text
@@ -673,9 +691,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 : threadSearch.failed
                   ? gt`Couldn't search thread messages`
                   : gt`No matching threads`
-              : selectedProjectScope !== null
-                ? gt`No threads in ${{ project: selectedProjectScope.title }}`
-                : gt`No threads yet`}
+              : hasStatusFilter
+                ? gt`No threads match the selected status filter`
+                : selectedProjectScope !== null
+                  ? gt`No threads in ${{ project: selectedProjectScope.title }}`
+                  : gt`No threads yet`}
       </Text>
       {showAddEnvironment ? (
         <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
@@ -685,6 +705,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             icon="plus"
             label={gt`Add environment`}
             onPress={props.onOpenEnvironmentSettings}
+          />
+        </View>
+      ) : showClearStatusFilter ? (
+        <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
+          <Button
+            tone="secondary"
+            size="compact"
+            label={gt`Clear status filter`}
+            onPress={clearSelectedStatusBuckets}
           />
         </View>
       ) : null}

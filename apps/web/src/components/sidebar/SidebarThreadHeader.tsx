@@ -16,6 +16,9 @@ import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuItemLabel, MenuSeparator } 
 import { useSearchQueryHistoryStore } from "../../searchQueryHistoryStore";
 
 export interface SidebarThreadHeaderProps {
+  hasEnvironments?: boolean | undefined;
+  environmentScope?: ReactNode;
+  statusFilter?: ReactNode;
   hasProjects: boolean;
   projectScope: ReactNode;
   onNewThread: (event: ReactMouseEvent) => void;
@@ -34,6 +37,9 @@ export interface SidebarThreadHeaderProps {
 }
 
 export function SidebarThreadHeader({
+  hasEnvironments,
+  environmentScope,
+  statusFilter,
   hasProjects,
   projectScope,
   onNewThread,
@@ -61,7 +67,7 @@ export function SidebarThreadHeader({
 
   return (
     <div className="flex items-center gap-1">
-      <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
+      <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
         <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
         <SidebarInput
           ref={searchInputRef}
@@ -87,7 +93,12 @@ export function SidebarThreadHeader({
           <Menu>
             <MenuTrigger
               render={
-                <Button size="icon-micro" variant="ghost-muted" aria-label={gt`Recent searches`} />
+                <Button
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  className="shrink-0"
+                  aria-label={gt`Recent searches`}
+                />
               }
             >
               <HistoryIcon className="size-3" />
@@ -127,6 +138,8 @@ export function SidebarThreadHeader({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center">
+        {hasEnvironments ? environmentScope : null}
+        {statusFilter ?? null}
         {hasProjects ? projectScope : null}
         <SidebarHeaderIconButton
           label={gt`New thread`}

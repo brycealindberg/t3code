@@ -15,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
+import type { ThreadStatusFilterBucket } from "@t3tools/client-runtime/state/thread-status";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -135,11 +136,14 @@ interface HomeScreenProps {
   readonly searchQuery: string;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
+  readonly selectedStatusBuckets: ReadonlyArray<ThreadStatusFilterBucket>;
   readonly projectSortOrder: HomeProjectSortOrder;
   readonly projectGroupingMode: SidebarProjectGroupingMode;
   readonly onSearchQueryChange: (query: string) => void;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
+  readonly onToggleStatusBucket: (bucket: ThreadStatusFilterBucket) => void;
+  readonly onClearStatusBuckets: () => void;
   readonly onAddConnection: () => void;
   readonly onOpenSettings: () => void;
   readonly onStartNewTask: () => void;
@@ -416,7 +420,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
-  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
+  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${props.selectedStatusBuckets.join(",")}:${props.searchQuery.trim()}`;
   const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
   if (lastSettledResetKey !== settledResetKey) {
     setLastSettledResetKey(settledResetKey);
@@ -463,6 +467,7 @@ export function HomeScreen(props: HomeScreenProps) {
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
+    statusBuckets: props.selectedStatusBuckets,
     searchQuery: props.searchQuery,
     searchMatches: threadSearchMatchByKey,
     projectTitleByKey: searchProjectTitleByKey,
@@ -504,6 +509,9 @@ export function HomeScreen(props: HomeScreenProps) {
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
     threadListV2Layout.settledCount > 0;
+  const hasActiveStatusFilter = props.selectedStatusBuckets.length > 0;
+  const showThreadListSurface =
+    hasAnyThreads || (hasActiveStatusFilter && props.catalogState.hasReadyEnvironment);
   const listPaddingBottom = Math.max(
     props.noticeClearance,
     Platform.OS === "ios"
@@ -514,7 +522,8 @@ export function HomeScreen(props: HomeScreenProps) {
   );
   const shelfAnchor = useThreadListShelfAnchor({
     listRef,
-    listMounted: hasAnyThreads && (Platform.OS !== "android" || threadListV2Items.length > 0),
+    listMounted:
+      showThreadListSurface && (Platform.OS !== "android" || threadListV2Items.length > 0),
     estimatedItemSize: ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT,
     nativeTopInset: Platform.OS === "ios" ? contentTopInset : 0,
     paddingBottom: listPaddingBottom,
@@ -727,7 +736,7 @@ export function HomeScreen(props: HomeScreenProps) {
         "this environment");
   const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
 
-  if (!hasAnyThreads) {
+  if (!showThreadListSurface) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
@@ -797,8 +806,11 @@ export function HomeScreen(props: HomeScreenProps) {
           }))}
           selectedEnvironmentId={props.selectedEnvironmentId}
           selectedProjectKey={props.selectedProjectKey}
+          selectedStatusBuckets={props.selectedStatusBuckets}
           onEnvironmentChange={props.onEnvironmentChange}
           onProjectChange={props.onProjectChange}
+          onToggleStatusBucket={props.onToggleStatusBucket}
+          onClearStatusBuckets={props.onClearStatusBuckets}
         />
       ) : null}
     </>
@@ -821,6 +833,14 @@ export function HomeScreen(props: HomeScreenProps) {
       <EmptyState
         title={gt`No results`}
         detail={gt`No threads matching "${{ query: props.searchQuery }}".`}
+        variant={Platform.OS === "android" ? "plain" : undefined}
+      />
+    ) : hasActiveStatusFilter ? (
+      <EmptyState
+        title={gt`No matching threads`}
+        detail={gt`No threads match the selected status filter.`}
+        actionLabel={gt`Clear status filter`}
+        onAction={props.onClearStatusBuckets}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : v2ScopedProjectGroup !== null ? (

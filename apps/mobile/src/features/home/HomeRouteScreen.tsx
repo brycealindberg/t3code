@@ -124,6 +124,8 @@ export function HomeRouteScreen() {
     options: listOptions,
     setSelectedEnvironmentId,
     setSelectedProjectKey,
+    toggleSelectedStatusBucket,
+    clearSelectedStatusBuckets,
   } = useHomeListOptions(availableEnvironmentIds);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
   const projectScopes = useMemo(
@@ -179,15 +181,21 @@ export function HomeRouteScreen() {
             accessibilityLabel: gt`Search threads`,
           }}
           filter={{
-            customized: selectedEnvironmentId !== null || selectedProjectKey !== null,
+            customized:
+              selectedEnvironmentId !== null ||
+              selectedProjectKey !== null ||
+              listOptions.selectedStatusBuckets.length > 0,
             items: buildHomeListFilterMenuItems(
               {
                 environments,
                 projects: projectFilterOptions,
                 selectedEnvironmentId,
                 selectedProjectKey,
+                selectedStatusBuckets: listOptions.selectedStatusBuckets,
                 onEnvironmentChange: setSelectedEnvironmentId,
                 onProjectChange: setSelectedProjectKey,
+                onToggleStatusBucket: toggleSelectedStatusBucket,
+                onClearStatusBuckets: clearSelectedStatusBuckets,
               },
               m,
             ),
@@ -212,6 +220,8 @@ export function HomeRouteScreen() {
           onRegenerateThreadTitle={regenerateThreadTitle}
           onEnvironmentChange={setSelectedEnvironmentId}
           onProjectChange={setSelectedProjectKey}
+          onToggleStatusBucket={toggleSelectedStatusBucket}
+          onClearStatusBuckets={clearSelectedStatusBuckets}
           onOpenSettings={() => selectTab("settings")}
           onSearchQueryChange={setSearchQuery}
           onSelectThread={handleSelectThread}
@@ -237,6 +247,7 @@ export function HomeRouteScreen() {
           searchQuery={searchQuery}
           selectedEnvironmentId={selectedEnvironmentId}
           selectedProjectKey={selectedProjectKey}
+          selectedStatusBuckets={listOptions.selectedStatusBuckets}
           threads={threads}
           visible={visible}
           noticeClearance={noticeClearance}

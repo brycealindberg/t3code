@@ -10,8 +10,12 @@ import {
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
+  buildSidebarEnvironmentScopeOptions,
+  countSidebarThreadsByEnvironment,
+  countSidebarThreadsByStatusBucket,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
+  resolveSidebarEnvironmentScopeIds,
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   pinOrderKeyBetween,
@@ -36,7 +40,14 @@ import {
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
 } from "@t3tools/client-runtime/state/thread-sort";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type EnvironmentMachineKind,
+} from "@t3tools/contracts";
 
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "../types";
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures";
@@ -752,7 +763,13 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: hiddenKey, widensScope: true });
+    ).toEqual({
+      pendingKey: hiddenKey,
+      widensScope: true,
+      widensProjectScope: true,
+      widensEnvironmentScope: false,
+      widensStatusFilter: false,
+    });
   });
 });
 
@@ -853,5 +870,185 @@ describe("resolveScopedNewThreadProjectRef", () => {
         viewed: { environmentId: "env-remote", projectId: "api-remote" },
       }),
     ).toBe(remote);
+  });
+
+  it("prefers the single scoped environment even when another environment's thread is open", () => {
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [api],
+        scopedEnvironmentIds: new Set(["env-remote"]),
+        viewed: local,
+      }),
+    ).toBe(remote);
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [api],
+        scopedEnvironmentIds: new Set(["env-local", "env-remote"]),
+        viewed: remote,
+      }),
+    ).toBe(remote);
+  });
+});
+
+describe("sidebar environment and status filter helpers", () => {
+  const envA = EnvironmentId.make("env-a");
+  const envB = EnvironmentId.make("env-b");
+  const envOffline = EnvironmentId.make("env-offline");
+
+  it("keeps persisted environment ids until catalog is ready, then filters to enabled environments", () => {
+    expect(
+      resolveSidebarEnvironmentScopeIds({
+        persistedIds: [envOffline, envA],
+        enabledEnvironmentIds: new Set(),
+        isCatalogReady: false,
+      }),
+    ).toEqual([envOffline, envA]);
+
+    expect(
+      resolveSidebarEnvironmentScopeIds({
+        persistedIds: [envOffline, envA, envA],
+        enabledEnvironmentIds: new Set([envA, envB]),
+        isCatalogReady: true,
+      }),
+    ).toEqual([envA]);
+  });
+
+  it("sorts enabled environment options with primary first, then alphabetical by label", () => {
+    const options = buildSidebarEnvironmentScopeOptions({
+      environments: [
+        {
+          environmentId: envB,
+          environmentLabel: "Alpha Box",
+          isEnabled: true,
+          connectionState: "connected",
+        },
+        {
+          environmentId: envOffline,
+          environmentLabel: "Disabled Box",
+          isEnabled: false,
+          connectionState: "offline",
+        },
+        {
+          environmentId: envA,
+          environmentLabel: "Zeta Mac",
+          isEnabled: true,
+          connectionState: "reconnecting",
+        },
+      ],
+      primaryEnvironmentId: envA,
+      machineByEnvironmentId: new Map<EnvironmentId, EnvironmentMachineKind>([
+        [envA, "laptop"],
+        [envB, "linux"],
+      ]),
+      countByEnvironmentId: new Map([[envB, 3]]),
+    });
+
+    expect(options).toEqual([
+      {
+        environmentId: envA,
+        label: "Zeta Mac",
+        machineKind: "laptop",
+        connectionState: "reconnecting",
+        isPrimary: true,
+        count: 0,
+      },
+      {
+        environmentId: envB,
+        label: "Alpha Box",
+        machineKind: "linux",
+        connectionState: "connected",
+        isPrimary: false,
+        count: 3,
+      },
+    ]);
+  });
+
+  it("computes faceted environment and status counts over non-settled threads", () => {
+    const now = "2026-03-10T12:00:00.000Z";
+    const projectA = ProjectId.make("project-a");
+    const projectB = ProjectId.make("project-b");
+    const serverConfigs = new Map([
+      [envA, {}],
+      [envB, {}],
+    ]);
+    const threads = [
+      makeThreadFixture({
+        environmentId: envA,
+        projectId: projectA,
+        id: ThreadId.make("t-working"),
+        runtime: {
+          status: "running",
+          activeRunId: null,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerName: "Codex",
+          lastError: null,
+          updatedAt: now,
+        },
+      }),
+      makeThreadFixture({
+        environmentId: envA,
+        projectId: projectA,
+        id: ThreadId.make("t-seen-failed"),
+        latestRun: {
+          ...makeLatestRun({ completedAt: "2026-03-10T10:00:00.000Z" }),
+          status: "failed",
+        },
+        lastVisitedAt: "2026-03-10T11:00:00.000Z",
+      }),
+      makeThreadFixture({
+        environmentId: envA,
+        projectId: projectA,
+        id: ThreadId.make("t-settled"),
+        settledOverride: "settled",
+        settledAt: "2026-03-10T09:00:00.000Z",
+      }),
+      makeThreadFixture({
+        environmentId: envB,
+        projectId: projectB,
+        id: ThreadId.make("t-done"),
+        runtime: null,
+        latestRun: makeLatestRun({ completedAt: "2026-03-10T11:00:00.000Z" }),
+        lastVisitedAt: "2026-03-10T09:00:00.000Z",
+      }),
+    ];
+
+    expect(
+      countSidebarThreadsByEnvironment({
+        threads,
+        scopedProjectKeys: null,
+        scopedStatusBuckets: new Set(["failed", "done"]),
+        retainedThreadKey: null,
+        lastVisitedAtByThreadKey: {},
+        delegatedUnderParent: new Set(),
+        serverConfigs,
+        now,
+      }),
+    ).toEqual(
+      new Map([
+        [envA, 1],
+        [envB, 1],
+      ]),
+    );
+
+    expect(
+      countSidebarThreadsByStatusBucket({
+        threads,
+        scopedEnvironmentIds: new Set([envA]),
+        scopedProjectKeys: null,
+        lastVisitedAtByThreadKey: {},
+        delegatedUnderParent: new Set(),
+        serverConfigs,
+        now,
+      }),
+    ).toEqual({
+      working: 1,
+      attention: 0,
+      done: 0,
+      failed: 1,
+      waiting: 0,
+      idle: 0,
+    });
   });
 });

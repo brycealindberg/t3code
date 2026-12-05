@@ -69,6 +69,7 @@ export function useThreadListV2(input: {
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly environmentId: EnvironmentId | null;
   readonly projectRefs: LayoutInput["projectRefs"];
+  readonly statusBuckets?: LayoutInput["statusBuckets"];
   readonly searchQuery: string;
   /** Threads that match the search by content, keyed like `threadSearchMatchKey`. */
   readonly searchMatches: ReadonlyMap<string, unknown>;
@@ -151,11 +152,14 @@ export function useThreadListV2(input: {
       }),
     [input.environmentId, input.projectRefs, input.settlementEnvironmentIds],
   );
+  const hasStatusFilter = (input.statusBuckets?.length ?? 0) > 0;
+  const effectiveWorkingShelfExpanded =
+    input.workingShelfExpanded || (input.statusBuckets?.includes("working") ?? false);
   const olderSettledShelf = useOlderSettledShelf({
     scopes,
-    expanded: input.settledShelfExpanded,
-    // A search lists only matches, so the shelf would page forever; loaded pages stay.
-    visibleCount: input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
+    expanded: input.settledShelfExpanded && !hasStatusFilter,
+    visibleCount:
+      input.searchQuery.trim().length === 0 && !hasStatusFilter ? input.settledLimit : 0,
   });
   const { isListed, unloadedCount } = olderSettledShelf;
   const layout = useMemo(
@@ -165,6 +169,7 @@ export function useThreadListV2(input: {
         threads: threads.filter((thread) => thread.archivedAt === null),
         environmentId: input.environmentId,
         projectRefs: input.projectRefs,
+        statusBuckets: input.statusBuckets,
         searchQuery: input.searchQuery,
         matchedThreadKeys: new Set(input.searchMatches.keys()),
         ...(input.projectTitleByKey === undefined
@@ -179,30 +184,34 @@ export function useThreadListV2(input: {
         settledLimit: input.settledLimit,
         now: layoutTime,
         workingShelfEnabled,
-        workingShelfExpanded: input.workingShelfExpanded,
+        workingShelfExpanded: effectiveWorkingShelfExpanded,
         inboxReturnAt: inbox.returnedAt,
         isWorking: inbox.isWorking,
         snoozedShelfExpanded: input.snoozedShelfExpanded,
         settledShelfExpanded: input.settledShelfExpanded,
         selectedThreadKey: input.selectedThreadKey,
         isListedSettled: isListed,
-        unloadedSettledCount: unloadedCount(
-          threads.filter(
-            (thread) =>
-              thread.archivedAt === null &&
-              scopes.some(
-                (scope) =>
-                  scope.environmentId === thread.environmentId &&
-                  (scope.projectIds === null || scope.projectIds.includes(thread.projectId)),
+        unloadedSettledCount: hasStatusFilter
+          ? 0
+          : unloadedCount(
+              threads.filter(
+                (thread) =>
+                  thread.archivedAt === null &&
+                  scopes.some(
+                    (scope) =>
+                      scope.environmentId === thread.environmentId &&
+                      (scope.projectIds === null || scope.projectIds.includes(thread.projectId)),
+                  ),
               ),
-          ),
-        ),
+            ),
       }),
     [
       input.pendingOrder,
       threads,
       input.environmentId,
       input.projectRefs,
+      input.statusBuckets,
+      hasStatusFilter,
       input.searchQuery,
       input.searchMatches,
       input.projectTitleByKey,
@@ -213,7 +222,7 @@ export function useThreadListV2(input: {
       input.settledLimit,
       layoutTime,
       workingShelfEnabled,
-      input.workingShelfExpanded,
+      effectiveWorkingShelfExpanded,
       inbox.returnedAt,
       inbox.isWorking,
       input.snoozedShelfExpanded,
@@ -233,6 +242,8 @@ export function useThreadListV2(input: {
         : new Set(
             input.projectRefs.map((ref) => scopedProjectKey(ref.environmentId, ref.projectId)),
           );
+    const scopedStatusBuckets =
+      input.statusBuckets && input.statusBuckets.length > 0 ? new Set(input.statusBuckets) : null;
     const searchQuery = input.searchQuery.trim().toLocaleLowerCase();
     return input.pendingTasks.filter(
       (pendingTask) =>
@@ -241,16 +252,26 @@ export function useThreadListV2(input: {
           scopedProjectKeys.has(
             scopedProjectKey(pendingTask.environmentId, pendingTask.projectId),
           )) &&
+        (scopedStatusBuckets === null ||
+          (pendingTask.kind === "pending"
+            ? scopedStatusBuckets.has("working")
+            : scopedStatusBuckets.has("idle"))) &&
         (searchQuery.length === 0 || pendingTask.title.toLocaleLowerCase().includes(searchQuery)),
     );
-  }, [input.projectRefs, input.searchQuery, input.pendingTasks, input.environmentId]);
+  }, [
+    input.projectRefs,
+    input.statusBuckets,
+    input.searchQuery,
+    input.pendingTasks,
+    input.environmentId,
+  ]);
   const items = useMemo(
     () =>
       buildThreadListV2ListItems({
         items: layout.items,
         pendingTasks,
         workingCount: layout.workingCount,
-        workingShelfExpanded: input.workingShelfExpanded,
+        workingShelfExpanded: effectiveWorkingShelfExpanded,
         workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
         snoozedCount: layout.snoozedCount,
         snoozedShelfExpanded: input.snoozedShelfExpanded,
@@ -268,7 +289,7 @@ export function useThreadListV2(input: {
     [
       layout,
       pendingTasks,
-      input.workingShelfExpanded,
+      effectiveWorkingShelfExpanded,
       input.snoozedShelfExpanded,
       input.settledShelfExpanded,
       input.now,

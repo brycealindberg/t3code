@@ -23,6 +23,12 @@ import {
   sortSettledThreads,
   type SettledThreadTimestampInput,
 } from "./threadSort.ts";
+import {
+  resolveEffectiveThreadLastVisitedAt,
+  resolveThreadStatusBucket,
+  type ThreadStatusBucketInput,
+  type ThreadStatusFilterBucket,
+} from "./threadStatus.ts";
 
 export const THREAD_LIST_SETTLED_INITIAL_COUNT = 10;
 export const THREAD_LIST_SETTLED_PAGE_COUNT = 25;
@@ -43,6 +49,7 @@ export type VisibleThreadListThread = Pick<
 
 export interface FilterVisibleThreadListOptions {
   readonly environmentId?: EnvironmentId | null | undefined;
+  readonly scopedEnvironmentIds?: ReadonlySet<EnvironmentId> | null | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
   readonly delegatedUnderParent?: ReadonlySet<string> | undefined;
 }
@@ -105,6 +112,10 @@ export function filterVisibleThreadListThreads<T extends VisibleThreadListThread
 ): T[] {
   const delegatedUnderParent = options.delegatedUnderParent ?? EMPTY_KEYS;
   const environmentId = options.environmentId ?? null;
+  const scopedEnvironmentIds =
+    options.scopedEnvironmentIds != null && options.scopedEnvironmentIds.size > 0
+      ? options.scopedEnvironmentIds
+      : null;
   const scopedProjectKeys = options.scopedProjectKeys ?? null;
   const listed = threads.filter(
     (thread) =>
@@ -115,6 +126,7 @@ export function filterVisibleThreadListThreads<T extends VisibleThreadListThread
         delegatedUnderParent,
       ) &&
       (environmentId === null || thread.environmentId === environmentId) &&
+      (scopedEnvironmentIds === null || scopedEnvironmentIds.has(thread.environmentId)) &&
       (scopedProjectKeys === null ||
         scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
   );
@@ -127,6 +139,78 @@ export function filterVisibleThreadListThreads<T extends VisibleThreadListThread
         threadEntityKey({ environmentId: thread.environmentId, threadId: thread.id }),
       ),
   );
+}
+
+export type StatusFilterableThread = ThreadStatusBucketInput &
+  Pick<EnvironmentThreadShell, "environmentId" | "id">;
+
+export interface CountThreadsByStatusBucketOptions {
+  readonly lastVisitedAtByThreadKey?: Readonly<Record<string, string>> | undefined;
+  readonly now: string;
+  readonly includeSeenFailures?: boolean | undefined;
+}
+
+export interface FilterThreadsByStatusBucketsOptions extends CountThreadsByStatusBucketOptions {
+  readonly scopedStatusBuckets: ReadonlySet<ThreadStatusFilterBucket> | null | undefined;
+  readonly retainedThreadKey?: string | null | undefined;
+}
+
+export function filterThreadsByStatusBuckets<T extends StatusFilterableThread>(
+  threads: readonly T[],
+  options: FilterThreadsByStatusBucketsOptions,
+): T[] {
+  const scopedStatusBuckets = options.scopedStatusBuckets ?? null;
+  if (scopedStatusBuckets === null || scopedStatusBuckets.size === 0) {
+    return [...threads];
+  }
+  const retainedThreadKey = options.retainedThreadKey ?? null;
+  return threads.filter((thread) => {
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (retainedThreadKey !== null && key === retainedThreadKey) {
+      return true;
+    }
+    const lastVisitedAt = resolveEffectiveThreadLastVisitedAt(
+      thread.lastVisitedAt,
+      options.lastVisitedAtByThreadKey?.[key],
+    );
+    return scopedStatusBuckets.has(
+      resolveThreadStatusBucket({
+        thread,
+        lastVisitedAt: lastVisitedAt ?? null,
+        now: options.now,
+        includeSeenFailures: options.includeSeenFailures,
+      }),
+    );
+  });
+}
+
+export function countThreadsByStatusBucket<T extends StatusFilterableThread>(
+  threads: readonly T[],
+  options: CountThreadsByStatusBucketOptions,
+): Record<ThreadStatusFilterBucket, number> {
+  const counts: Record<ThreadStatusFilterBucket, number> = {
+    working: 0,
+    attention: 0,
+    done: 0,
+    failed: 0,
+    waiting: 0,
+    idle: 0,
+  };
+  for (const thread of threads) {
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    const lastVisitedAt = resolveEffectiveThreadLastVisitedAt(
+      thread.lastVisitedAt,
+      options.lastVisitedAtByThreadKey?.[key],
+    );
+    const bucket = resolveThreadStatusBucket({
+      thread,
+      lastVisitedAt: lastVisitedAt ?? null,
+      now: options.now,
+      includeSeenFailures: options.includeSeenFailures,
+    });
+    counts[bucket] += 1;
+  }
+  return counts;
 }
 
 export function resolveThreadListSection(input: {
@@ -174,13 +258,22 @@ export type PartitionableThread = Pick<
   | "activeOrderKey"
 > & {
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
+  readonly lastVisitedAt?: string | null | undefined;
+  readonly blockedOnThreadWait?: EnvironmentThreadShell["blockedOnThreadWait"] | undefined;
+  readonly connectionPhase?: EnvironmentThreadShell["connectionPhase"] | undefined;
+  readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
 };
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly threads: readonly T[];
   readonly now: string;
   readonly environmentId?: EnvironmentId | null | undefined;
+  readonly scopedEnvironmentIds?: ReadonlySet<EnvironmentId> | null | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
+  readonly scopedStatusBuckets?: ReadonlySet<ThreadStatusFilterBucket> | null | undefined;
+  readonly retainedThreadKey?: string | null | undefined;
+  readonly lastVisitedAtByThreadKey?: Readonly<Record<string, string>> | undefined;
+  readonly includeSeenFailures?: boolean | undefined;
   readonly delegatedUnderParent?: ReadonlySet<string> | undefined;
   readonly snoozeEnvironmentIds?: EnvironmentLookup | undefined;
   readonly settlementEnvironmentIds?: EnvironmentLookup | undefined;
@@ -214,11 +307,22 @@ export interface ThreadListPartition<T> {
 export function partitionThreadList<T extends PartitionableThread>(
   input: PartitionThreadListInput<T>,
 ): ThreadListPartition<T> {
-  const visibleThreads = filterVisibleThreadListThreads(input.threads, {
+  const scopeVisibleThreads = filterVisibleThreadListThreads(input.threads, {
     environmentId: input.environmentId,
+    scopedEnvironmentIds: input.scopedEnvironmentIds,
     scopedProjectKeys: input.scopedProjectKeys,
     delegatedUnderParent: input.delegatedUnderParent,
   });
+  const visibleThreads =
+    input.scopedStatusBuckets != null && input.scopedStatusBuckets.size > 0
+      ? filterThreadsByStatusBuckets(scopeVisibleThreads, {
+          scopedStatusBuckets: input.scopedStatusBuckets,
+          retainedThreadKey: input.retainedThreadKey,
+          lastVisitedAtByThreadKey: input.lastVisitedAtByThreadKey,
+          now: input.now,
+          includeSeenFailures: input.includeSeenFailures,
+        })
+      : scopeVisibleThreads;
   const workingShelfEnabled = input.workingShelfEnabled === true;
   const checkWorking = input.isWorking ?? isThreadWorking;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;

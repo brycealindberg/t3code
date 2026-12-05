@@ -26,7 +26,10 @@ import {
 } from "@t3tools/contracts";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
-import { AsyncResult } from "effect/reactivity";
+import { RegistryContext } from "@effect/atom-react";
+import type { EnvironmentConnectionSummary } from "@t3tools/client-runtime/state/presentation";
+import type { EnvironmentCatalogState } from "@t3tools/client-runtime/state/connections";
+import { AsyncResult, type Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { useState } from "react";
@@ -47,7 +50,15 @@ import {
   useQuietThreadShells,
   useServerConfigs,
 } from "../state/entities";
-import { useEnvironmentIdentities } from "../state/environments";
+import { environmentCatalog } from "../connection/catalog";
+import {
+  useEnvironmentIdentities,
+  useEnvironmentMachines,
+  usePrimaryEnvironmentId,
+} from "../state/environments";
+import { environmentSummaries } from "../state/presentation";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { useUiStateStore } from "../uiStateStore";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -61,6 +72,33 @@ import { SidebarProvider } from "./ui/sidebar";
 vi.mock(import("../state/olderSettledShelf"), async (original) => {
   const actual = await original();
   return { ...actual, useOlderSettledShelf: vi.fn(actual.useOlderSettledShelf) };
+});
+vi.mock(import("../connection/catalog"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    environmentCatalog: {
+      ...actual.environmentCatalog,
+      catalogValueAtom: Atom.make<EnvironmentCatalogState>({
+        isReady: false,
+        entries: new Map(),
+      }) as unknown as typeof actual.environmentCatalog.catalogValueAtom,
+    },
+  };
+});
+vi.mock(import("../state/presentation"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    environmentSummaries: {
+      ...actual.environmentSummaries,
+      environmentsAtom: Atom.make<ReadonlyArray<EnvironmentConnectionSummary>>(
+        [],
+      ) as unknown as typeof actual.environmentSummaries.environmentsAtom,
+    },
+  };
 });
 vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
@@ -945,5 +983,416 @@ describe("sidebar thread card layout", () => {
       await userEvent.hover(card);
       expect(overflowingParts(card), `${state} hovered`).toEqual([]);
     }
+  });
+});
+
+const EMPTY_CATALOG_STATE: EnvironmentCatalogState = {
+  isReady: false,
+  entries: new Map(),
+};
+
+function setTestEnvironmentCatalog(next: EnvironmentCatalogState) {
+  appAtomRegistry.set(
+    environmentCatalog.catalogValueAtom as unknown as Atom.Writable<EnvironmentCatalogState>,
+    next,
+  );
+}
+
+function setTestEnvironmentSummaries(next: ReadonlyArray<EnvironmentConnectionSummary>) {
+  appAtomRegistry.set(
+    environmentSummaries.environmentsAtom as unknown as Atom.Writable<
+      ReadonlyArray<EnvironmentConnectionSummary>
+    >,
+    next,
+  );
+}
+
+describe("sidebar environment and status filters", () => {
+  it("filters by environment and status, auto-expands working without persisting, hides drafts, retains open done threads, and clears all filters", async () => {
+    using stack = new DisposableStack();
+    const initialUi = useUiStateStore.getState();
+    const initialDrafts = useComposerDraftStore.getState();
+    const previousSettings = getClientSettings();
+    const previousWorkingExpanded = window.localStorage.getItem("t3code:sidebar:working-expanded");
+    window.localStorage.setItem("t3code:sidebar:working-expanded", "false");
+    stack.defer(() => {
+      setTestEnvironmentCatalog(EMPTY_CATALOG_STATE);
+      setTestEnvironmentSummaries([]);
+      useUiStateStore.setState(initialUi, true);
+      useComposerDraftStore.setState(initialDrafts, true);
+      __setClientSettingsForTests(previousSettings);
+      if (previousWorkingExpanded === null) {
+        window.localStorage.removeItem("t3code:sidebar:working-expanded");
+      } else {
+        window.localStorage.setItem("t3code:sidebar:working-expanded", previousWorkingExpanded);
+      }
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useEnvironmentIdentities).mockReset();
+      vi.mocked(useEnvironmentMachines).mockReset();
+      vi.mocked(usePrimaryEnvironmentId).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+      vi.mocked(shelfHooks.useOlderSettledShelf).mockClear();
+    });
+
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
+    useUiStateStore.setState({
+      ...initialUi,
+      sidebarProjectScopeKeys: [],
+      sidebarEnvironmentScopeIds: [],
+      sidebarStatusFilterBuckets: [],
+      threadLastVisitedAtById: {},
+    });
+    const localEnvId = EnvironmentId.make("local");
+    const remoteEnvId = EnvironmentId.make("remote");
+    const localProject = project("web");
+    const remoteProject: Project = { ...project("api"), environmentId: remoteEnvId };
+    setTestEnvironmentCatalog({ isReady: true, entries: new Map() });
+    setTestEnvironmentSummaries([
+      {
+        environmentId: localEnvId,
+        environmentLabel: "This Mac",
+        displayUrl: "",
+        isRelayManaged: false,
+        isEnabled: true,
+        connectionState: "connected",
+        connectionError: null,
+        connectionErrorTraceId: null,
+      },
+      {
+        environmentId: remoteEnvId,
+        environmentLabel: "Linux Box",
+        displayUrl: "",
+        isRelayManaged: false,
+        isEnabled: true,
+        connectionState: "connected",
+        connectionError: null,
+        connectionErrorTraceId: null,
+      },
+    ]);
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(localEnvId);
+    vi.mocked(useEnvironmentIdentities).mockReturnValue([
+      { environmentId: localEnvId, label: "This Mac" },
+      { environmentId: remoteEnvId, label: "Linux Box" },
+    ]);
+    vi.mocked(useEnvironmentMachines).mockReturnValue(
+      new Map([
+        [localEnvId, "laptop"],
+        [remoteEnvId, "linux"],
+      ]),
+    );
+    const serverConfig = {
+      environment: { capabilities: {} },
+    } as unknown as EnvironmentServerConfig;
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [localEnvId, serverConfig],
+        [remoteEnvId, serverConfig],
+      ]),
+    );
+    vi.mocked(useProjects).mockReturnValue([localProject, remoteProject]);
+    const workingThread = makeThreadFixture({
+      environmentId: localEnvId,
+      projectId: localProject.id,
+      id: ThreadId.make("thread-working"),
+      title: "Working task",
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-02T00:00:00.000Z",
+      },
+    });
+    const seenFailedThread = makeThreadFixture({
+      environmentId: localEnvId,
+      projectId: localProject.id,
+      id: ThreadId.make("thread-failed"),
+      title: "Seen failure task",
+      runtime: null,
+      latestRun: {
+        runId: "run-fail" as never,
+        status: "failed",
+        assistantMessageId: null,
+        requestedAt: "2026-01-01T00:00:00.000Z",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        completedAt: "2026-01-01T01:00:00.000Z",
+      },
+      lastVisitedAt: "2026-01-01T02:00:00.000Z",
+    });
+    const doneThread = makeThreadFixture({
+      environmentId: remoteEnvId,
+      projectId: remoteProject.id,
+      id: ThreadId.make("thread-done"),
+      title: "Completed remote task",
+      runtime: null,
+      latestRun: {
+        runId: "run-done" as never,
+        status: "completed",
+        assistantMessageId: null,
+        requestedAt: "2026-01-01T00:00:00.000Z",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        completedAt: "2026-01-01T03:00:00.000Z",
+      },
+    });
+    const settledThread = makeThreadFixture({
+      environmentId: localEnvId,
+      projectId: localProject.id,
+      id: ThreadId.make("thread-settled"),
+      title: "Settled task",
+      runtime: null,
+      settledOverride: "settled",
+      settledAt: "2026-01-01T00:00:00.000Z",
+    });
+    const doneRef = scopeThreadRef(remoteEnvId, doneThread.id);
+    const doneKey = scopedThreadKey(doneRef);
+    useUiStateStore.getState().markThreadVisited(doneKey, "2026-01-01T01:00:00.000Z");
+
+    const draftId = DraftId.make("local-draft");
+    initialDrafts.setProjectDraftThreadId(scopeProjectRef(localEnvId, localProject.id), draftId, {
+      threadId: ThreadId.make("local-draft-thread"),
+      createdAt: "2026-01-02T00:00:00.000Z",
+    });
+    initialDrafts.setPrompt(draftId, "Local draft prompt");
+
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      workingThread,
+      seenFailedThread,
+      doneThread,
+      settledThread,
+    ]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: doneRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: scopeProjectRef(localEnvId, localProject.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: doneRef,
+    });
+
+    await using screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: doneKey, pendingKey: null }} />
+        </SidebarProvider>
+      </RegistryContext.Provider>,
+      { router: "/remote/thread-done" },
+    );
+
+    await expect.element(screen.getByTestId("sidebar-draft-row")).toBeInTheDocument();
+    await expect.element(screen.getByText("Seen failure task").first()).toBeInTheDocument();
+    await expect.element(screen.getByText("Completed remote task").first()).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Environments", exact: true }));
+    await userEvent.click(page.getByRole("menuitemcheckbox", { name: /Linux Box/ }));
+    await userEvent.keyboard("{Escape}");
+    expect(useUiStateStore.getState().sidebarEnvironmentScopeIds).toEqual(["remote"]);
+    await expect.element(screen.getByText("Completed remote task").first()).toBeInTheDocument();
+    await expect.element(screen.getByText("Seen failure task")).not.toBeInTheDocument();
+    await expect.element(screen.getByTestId("sidebar-draft-row")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Status", exact: true }));
+    await userEvent.click(page.getByRole("menuitemcheckbox", { name: /Working/ }));
+    await userEvent.keyboard("{Escape}");
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    await userEvent.click(screen.getByRole("button", { name: "Status: Working", exact: true }));
+    await userEvent.click(page.getByRole("menuitemcheckbox", { name: /Waiting/ }));
+    await userEvent.click(page.getByRole("menuitemcheckbox", { name: /Waiting/ }));
+    await userEvent.keyboard("{Escape}");
+
+    await expect.element(screen.getByText("No threads match the current filters")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Clear filters", exact: true }));
+    expect(useUiStateStore.getState().sidebarEnvironmentScopeIds).toEqual([]);
+    expect(useUiStateStore.getState().sidebarStatusFilterBuckets).toEqual([]);
+    await expect.element(screen.getByTestId("sidebar-draft-row")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Status", exact: true }));
+    await userEvent.click(page.getByRole("menuitemcheckbox", { name: /Working/ }));
+    await userEvent.click(page.getByRole("menuitemcheckbox", { name: /Failed/ }));
+    await userEvent.keyboard("{Escape}");
+
+    const workingShelfButton = page.elementLocator(
+      screen.container.querySelector<HTMLElement>('[data-sidebar-row="shelf:working"]')!,
+    );
+    await expect.element(workingShelfButton).toHaveAttribute("aria-expanded", "true");
+    expect(window.localStorage.getItem("t3code:sidebar:working-expanded")).toBe("false");
+    await expect.element(screen.getByText("Working task").first()).toBeVisible();
+    await expect.element(screen.getByText("Seen failure task").first()).toBeVisible();
+    await expect.element(screen.getByText("Completed remote task")).not.toBeInTheDocument();
+    await expect.element(screen.getByTestId("sidebar-draft-row")).not.toBeInTheDocument();
+    expect(vi.mocked(shelfHooks.useOlderSettledShelf).mock.calls.at(-1)?.[0].expanded).toBe(false);
+
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: doneRef });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Status: Working, Failed", exact: true }),
+    );
+    await userEvent.click(page.getByRole("menuitemcheckbox", { name: /All statuses/ }));
+    await userEvent.click(page.getByRole("menuitemcheckbox", { name: /Done/ }));
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByText("Completed remote task").first()).toBeVisible();
+    await act(() => {
+      useUiStateStore.getState().markThreadVisited(doneKey, "2026-01-01T04:00:00.000Z");
+    });
+    await expect.element(screen.getByText("Completed remote task").first()).toBeVisible();
+  });
+
+  it("route reveal widens only the filter dimension hiding the navigated thread", async () => {
+    using stack = new DisposableStack();
+    const initialUi = useUiStateStore.getState();
+    stack.defer(() => {
+      setTestEnvironmentCatalog(EMPTY_CATALOG_STATE);
+      setTestEnvironmentSummaries([]);
+      useUiStateStore.setState(initialUi, true);
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useEnvironmentIdentities).mockReset();
+      vi.mocked(useEnvironmentMachines).mockReset();
+      vi.mocked(usePrimaryEnvironmentId).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+    });
+
+    const localEnvId = EnvironmentId.make("local");
+    const remoteEnvId = EnvironmentId.make("remote");
+    const localProject = project("web");
+    const remoteProject: Project = { ...project("api"), environmentId: remoteEnvId };
+    setTestEnvironmentCatalog({ isReady: true, entries: new Map() });
+    setTestEnvironmentSummaries([
+      {
+        environmentId: localEnvId,
+        environmentLabel: "This Mac",
+        displayUrl: "",
+        isRelayManaged: false,
+        isEnabled: true,
+        connectionState: "connected",
+        connectionError: null,
+        connectionErrorTraceId: null,
+      },
+      {
+        environmentId: remoteEnvId,
+        environmentLabel: "Linux Box",
+        displayUrl: "",
+        isRelayManaged: false,
+        isEnabled: true,
+        connectionState: "connected",
+        connectionError: null,
+        connectionErrorTraceId: null,
+      },
+    ]);
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(localEnvId);
+    vi.mocked(useEnvironmentIdentities).mockReturnValue([
+      { environmentId: localEnvId, label: "This Mac" },
+      { environmentId: remoteEnvId, label: "Linux Box" },
+    ]);
+    vi.mocked(useEnvironmentMachines).mockReturnValue(
+      new Map([
+        [localEnvId, "laptop"],
+        [remoteEnvId, "linux"],
+      ]),
+    );
+    const serverConfig = {
+      environment: { capabilities: {} },
+    } as unknown as EnvironmentServerConfig;
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [localEnvId, serverConfig],
+        [remoteEnvId, serverConfig],
+      ]),
+    );
+    vi.mocked(useProjects).mockReturnValue([localProject, remoteProject]);
+    const localFailed = makeThreadFixture({
+      environmentId: localEnvId,
+      projectId: localProject.id,
+      id: ThreadId.make("local-failed"),
+      title: "Local failure",
+      runtime: null,
+      latestRun: {
+        runId: "run-local-fail" as never,
+        status: "failed",
+        assistantMessageId: null,
+        requestedAt: "2026-01-01T00:00:00.000Z",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        completedAt: "2026-01-01T01:00:00.000Z",
+      },
+    });
+    const remoteFailed = makeThreadFixture({
+      environmentId: remoteEnvId,
+      projectId: remoteProject.id,
+      id: ThreadId.make("remote-failed"),
+      title: "Remote failure",
+      runtime: null,
+      latestRun: {
+        runId: "run-remote-fail" as never,
+        status: "failed",
+        assistantMessageId: null,
+        requestedAt: "2026-01-01T00:00:00.000Z",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        completedAt: "2026-01-01T01:00:00.000Z",
+      },
+    });
+    const remoteIdle = makeThreadFixture({
+      environmentId: remoteEnvId,
+      projectId: remoteProject.id,
+      id: ThreadId.make("remote-idle"),
+      title: "Remote idle",
+      runtime: null,
+    });
+    vi.mocked(useQuietThreadShells).mockReturnValue([localFailed, remoteFailed, remoteIdle]);
+    vi.mocked(useThreadRouteTarget).mockReset();
+
+    useUiStateStore.setState({
+      ...initialUi,
+      sidebarProjectScopeKeys: [],
+      sidebarEnvironmentScopeIds: [localEnvId],
+      sidebarStatusFilterBuckets: ["failed"],
+    });
+
+    const routeReveal = { observedKey: `${localEnvId}:${localFailed.id}`, pendingKey: null };
+    const root = createRootRoute({
+      component: () => (
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SidebarProvider>
+            <Sidebar routeReveal={routeReveal} />
+          </SidebarProvider>
+        </RegistryContext.Provider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/" }),
+        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/local/local-failed"] }),
+      disableGlobalCatchBoundary: true,
+    });
+    await using screen = await render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>,
+      {
+        router: false,
+      },
+    );
+
+    await expect.element(screen.getByText("Local failure").first()).toBeVisible();
+    await expect.element(screen.getByText("Remote failure")).not.toBeInTheDocument();
+
+    await act(async () => {
+      await router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: remoteEnvId, threadId: remoteFailed.id },
+      });
+    });
+
+    await expect.element(screen.getByText("Remote failure").first()).toBeVisible();
+    await expect.element(screen.getByText("Remote idle")).not.toBeInTheDocument();
+    expect(useUiStateStore.getState().sidebarEnvironmentScopeIds).toEqual([]);
+    expect(useUiStateStore.getState().sidebarStatusFilterBuckets).toEqual(["failed"]);
   });
 });

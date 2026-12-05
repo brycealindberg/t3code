@@ -10,6 +10,7 @@ import {
   persistState,
   reorderProjects,
   type UiState,
+  useUiStateStore,
 } from "./uiStateStore";
 
 function makeUiState(overrides: Partial<UiState> = {}): UiState {
@@ -17,6 +18,8 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectExpandedById: {},
     projectOrder: [],
     sidebarProjectScopeKeys: [],
+    sidebarEnvironmentScopeIds: [],
+    sidebarStatusFilterBuckets: [],
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
@@ -75,6 +78,13 @@ describe("parsePersistedState", () => {
         invalid: "not-a-date",
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
+      sidebarEnvironmentScopeIds: ["env-a", "", "env-b", "env-a"],
+      sidebarStatusFilterBuckets: [
+        "working",
+        "invalid" as unknown as "working",
+        "failed",
+        "working",
+      ],
     });
 
     expect(parsed).toEqual({
@@ -87,6 +97,8 @@ describe("parsePersistedState", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarEnvironmentScopeIds: ["env-a", "env-b"],
+      sidebarStatusFilterBuckets: ["working", "failed"],
       pullRequestMergeMethod: "merge",
     });
   });
@@ -135,6 +147,8 @@ describe("uiStateStore persistence", () => {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
+      sidebarEnvironmentScopeIds: ["env-a"],
+      sidebarStatusFilterBuckets: ["attention", "failed"],
     });
 
     persistState(state);
@@ -153,10 +167,31 @@ describe("uiStateStore persistence", () => {
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarProjectScopeKey: null,
+      sidebarEnvironmentScopeIds: ["env-a"],
+      sidebarStatusFilterBuckets: ["attention", "failed"],
       pullRequestMergeMethod: "merge",
     });
     expect(parsePersistedState(persisted)).toEqual({
       ...state,
     });
+  });
+
+  it("updates and sanitizes sidebar environment and status filters on the store", () => {
+    const store = useUiStateStore.getState();
+    store.setSidebarEnvironmentScopeIds(["env-1", "", "env-2", "env-1"]);
+    store.setSidebarStatusFilterBuckets(["done", "bogus" as unknown as "done", "waiting", "done"]);
+
+    expect(useUiStateStore.getState().sidebarEnvironmentScopeIds).toEqual(["env-1", "env-2"]);
+    expect(useUiStateStore.getState().sidebarStatusFilterBuckets).toEqual(["done", "waiting"]);
+
+    const beforeNoop = useUiStateStore.getState();
+    store.setSidebarEnvironmentScopeIds(["env-1", "env-2"]);
+    store.setSidebarStatusFilterBuckets(["done", "waiting"]);
+    expect(useUiStateStore.getState()).toBe(beforeNoop);
+
+    store.setSidebarEnvironmentScopeIds([]);
+    store.setSidebarStatusFilterBuckets([]);
+    expect(useUiStateStore.getState().sidebarEnvironmentScopeIds).toEqual([]);
+    expect(useUiStateStore.getState().sidebarStatusFilterBuckets).toEqual([]);
   });
 });

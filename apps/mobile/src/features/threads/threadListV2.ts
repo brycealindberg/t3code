@@ -33,6 +33,7 @@ import {
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListStatus,
+  type ThreadStatusFilterBucket,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
   sortActiveThreadsByOrderKey,
@@ -658,6 +659,7 @@ export function buildThreadListV2Items(input: {
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId;
   }> | null;
+  readonly statusBuckets?: ReadonlyArray<ThreadStatusFilterBucket> | null;
   readonly delegatedUnderParent?: ReadonlySet<string>;
   readonly searchQuery: string;
   readonly matchedThreadKeys?: ReadonlySet<string>;
@@ -695,12 +697,17 @@ export function buildThreadListV2Items(input: {
   const scopedProjectKeys = input.projectRefs
     ? new Set(input.projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`))
     : null;
+  const scopedStatusBuckets =
+    input.statusBuckets && input.statusBuckets.length > 0 ? new Set(input.statusBuckets) : null;
   const workingShelfEnabled = input.workingShelfEnabled === true;
   const partition = partitionThreadList({
     threads: input.threads,
     now,
     environmentId: input.environmentId,
     scopedProjectKeys,
+    scopedStatusBuckets,
+    retainedThreadKey: input.selectedThreadKey ?? null,
+    includeSeenFailures: true,
     delegatedUnderParent: input.delegatedUnderParent,
     settlementEnvironmentIds: input.settlementEnvironmentIds,
     snoozeEnvironmentIds: input.snoozeEnvironmentIds,

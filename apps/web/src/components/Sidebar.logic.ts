@@ -1,4 +1,7 @@
-import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
+import type {
+  EnvironmentConnectionPhase,
+  EnvironmentServerConfig,
+} from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   resolveThreadConnectionStatus,
@@ -6,7 +9,10 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import {
+  countThreadsByStatusBucket,
+  filterThreadsByStatusBuckets,
   filterVisibleThreadListThreads,
+  type PartitionableThread,
   type ThreadListSection,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
@@ -14,6 +20,7 @@ import {
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListStatusInput,
+  type ThreadStatusFilterBucket,
 } from "@t3tools/client-runtime/state/thread-status";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
@@ -26,11 +33,13 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit/sortable";
 import {
+  EnvironmentId,
   type ContextMenuItem,
-  type EnvironmentId,
+  type EnvironmentMachineKind,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import type { SidebarEnvironmentScopeOption } from "./sidebar/SidebarEnvironmentScopeMenu";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import type { AsyncResult } from "effect/reactivity";
 import {
@@ -779,10 +788,131 @@ export function shouldCreateNewThreadInCurrentProject(
   return shiftKey || openProjectGroupCount === 1 || projectGroupCount === 0;
 }
 
+export function resolveSidebarClockNow(nowMinute: string, snoozeWakeClockMs: number): string {
+  const minuteMs = Date.parse(`${nowMinute}:00.000Z`);
+  const effectiveMs = Number.isFinite(minuteMs)
+    ? Math.max(minuteMs, snoozeWakeClockMs)
+    : snoozeWakeClockMs;
+  return new Date(effectiveMs).toISOString();
+}
+
+export function resolveSidebarEnvironmentScopeIds(input: {
+  readonly persistedIds: readonly string[];
+  readonly enabledEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly isCatalogReady: boolean;
+}): EnvironmentId[] {
+  if (input.persistedIds.length === 0) return [];
+  const seen = new Set<EnvironmentId>();
+  const resolved: EnvironmentId[] = [];
+  for (const id of input.persistedIds) {
+    const trimmed = id.trim();
+    if (trimmed.length === 0) continue;
+    const environmentId = EnvironmentId.make(trimmed);
+    if (seen.has(environmentId)) continue;
+    if (input.isCatalogReady && !input.enabledEnvironmentIds.has(environmentId)) continue;
+    seen.add(environmentId);
+    resolved.push(environmentId);
+  }
+  return resolved;
+}
+
+export function buildSidebarEnvironmentScopeOptions(input: {
+  readonly environments: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly environmentLabel: string;
+    readonly isEnabled: boolean;
+    readonly connectionState: EnvironmentConnectionPhase;
+  }>;
+  readonly primaryEnvironmentId: EnvironmentId | null;
+  readonly machineByEnvironmentId: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
+  readonly countByEnvironmentId: ReadonlyMap<EnvironmentId, number>;
+}): SidebarEnvironmentScopeOption[] {
+  return input.environments
+    .filter((environment) => environment.isEnabled)
+    .map((environment) => ({
+      environmentId: environment.environmentId,
+      label: environment.environmentLabel,
+      machineKind: input.machineByEnvironmentId.get(environment.environmentId) ?? "server",
+      connectionState: environment.connectionState,
+      isPrimary: environment.environmentId === input.primaryEnvironmentId,
+      count: input.countByEnvironmentId.get(environment.environmentId) ?? 0,
+    }))
+    .sort((left, right) => {
+      if (left.isPrimary !== right.isPrimary) return left.isPrimary ? -1 : 1;
+      return (
+        left.label.localeCompare(right.label) ||
+        left.environmentId.localeCompare(right.environmentId)
+      );
+    });
+}
+
+function isSidebarNonSettledThread(
+  thread: PartitionableThread,
+  serverConfigs: ReadonlyMap<EnvironmentId, unknown>,
+  now: string,
+): boolean {
+  if (!serverConfigs.has(thread.environmentId)) return true;
+  if (effectiveSnoozed(thread, { now })) return true;
+  return thread.settledOverride !== "settled";
+}
+
+export function countSidebarThreadsByEnvironment<T extends PartitionableThread>(input: {
+  readonly threads: readonly T[];
+  readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly scopedStatusBuckets: ReadonlySet<ThreadStatusFilterBucket> | null;
+  readonly retainedThreadKey: string | null;
+  readonly lastVisitedAtByThreadKey: Readonly<Record<string, string>>;
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly serverConfigs: ReadonlyMap<EnvironmentId, unknown>;
+  readonly now: string;
+}): Map<EnvironmentId, number> {
+  const visible = filterVisibleThreadListThreads(input.threads, {
+    scopedProjectKeys: input.scopedProjectKeys,
+    delegatedUnderParent: input.delegatedUnderParent,
+  }).filter((thread) => isSidebarNonSettledThread(thread, input.serverConfigs, input.now));
+  const matched =
+    input.scopedStatusBuckets !== null && input.scopedStatusBuckets.size > 0
+      ? filterThreadsByStatusBuckets(visible, {
+          scopedStatusBuckets: input.scopedStatusBuckets,
+          retainedThreadKey: input.retainedThreadKey,
+          lastVisitedAtByThreadKey: input.lastVisitedAtByThreadKey,
+          now: input.now,
+          includeSeenFailures: true,
+        })
+      : visible;
+  const counts = new Map<EnvironmentId, number>();
+  for (const thread of matched) {
+    counts.set(thread.environmentId, (counts.get(thread.environmentId) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function countSidebarThreadsByStatusBucket<T extends PartitionableThread>(input: {
+  readonly threads: readonly T[];
+  readonly scopedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
+  readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly lastVisitedAtByThreadKey: Readonly<Record<string, string>>;
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly serverConfigs: ReadonlyMap<EnvironmentId, unknown>;
+  readonly now: string;
+}): Record<ThreadStatusFilterBucket, number> {
+  const visible = filterVisibleThreadListThreads(input.threads, {
+    scopedEnvironmentIds: input.scopedEnvironmentIds,
+    scopedProjectKeys: input.scopedProjectKeys,
+    delegatedUnderParent: input.delegatedUnderParent,
+  }).filter((thread) => isSidebarNonSettledThread(thread, input.serverConfigs, input.now));
+  return countThreadsByStatusBucket(visible, {
+    lastVisitedAtByThreadKey: input.lastVisitedAtByThreadKey,
+    now: input.now,
+    includeSeenFailures: true,
+  });
+}
+
 /**
  * A sidebar filtered to one project already says where the next thread belongs,
  * so New skips the picker there. A project grouped across environments keeps the
- * viewed thread's environment when that thread belongs to the group.
+ * single scoped environment, or otherwise the viewed thread's environment when
+ * that thread belongs to the group.
  */
 export function resolveScopedNewThreadProjectRef<
   TRef extends { readonly environmentId: string; readonly projectId: string },
@@ -793,14 +923,30 @@ export function resolveScopedNewThreadProjectRef<
     readonly id: string;
     readonly memberProjectRefs: readonly TRef[];
   }[];
+  scopedEnvironmentIds?: ReadonlySet<string> | null | undefined;
   viewed: { readonly environmentId: string; readonly projectId: string } | null | undefined;
 }): TRef | null {
   const [group, ...otherGroups] = input.scopedProjectGroups;
   if (input.shiftKey || !group || otherGroups.length > 0) return null;
+  const singleEnvironmentId =
+    input.scopedEnvironmentIds?.size === 1 ? [...input.scopedEnvironmentIds][0] : undefined;
   const memberAt = (environmentId: string, projectId: string) =>
     group.memberProjectRefs.find(
       (ref) => ref.environmentId === environmentId && ref.projectId === projectId,
     );
+  if (singleEnvironmentId !== undefined) {
+    const memberInScopedEnvironment = group.memberProjectRefs.find(
+      (ref) => ref.environmentId === singleEnvironmentId,
+    );
+    if (memberInScopedEnvironment) {
+      return (
+        (input.viewed &&
+          input.viewed.environmentId === singleEnvironmentId &&
+          memberAt(input.viewed.environmentId, input.viewed.projectId)) ||
+        memberInScopedEnvironment
+      );
+    }
+  }
   return (
     (input.viewed && memberAt(input.viewed.environmentId, input.viewed.projectId)) ??
     memberAt(group.environmentId, group.id) ??
