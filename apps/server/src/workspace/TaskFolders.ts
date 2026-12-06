@@ -662,6 +662,10 @@ const make = Effect.gen(function* () {
       { readonly folder: (typeof folders)[number]; readonly link: boolean }
     >();
     const links = new Map<string, string>();
+    const projectRoot = path.resolve(project.workspaceRoot);
+    const realRoot = sameFolderOnce
+      ? yield* fileSystem.realPath(projectRoot).pipe(Effect.orElseSucceed(() => projectRoot))
+      : projectRoot;
     for (const folder of folders) {
       const folderPath = path.resolve(folder.path);
       if (!sameFolderOnce) {
@@ -669,10 +673,9 @@ const make = Effect.gen(function* () {
         continue;
       }
       const identity = yield* folderIdentity(folderPath);
-      const link = yield* fileSystem.readLink(folderPath).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      );
+      const link =
+        (yield* fileSystem.realPath(folderPath).pipe(Effect.orElseSucceed(() => folderPath))) !==
+        path.join(realRoot, path.relative(projectRoot, folderPath));
       if (link) links.set(folderPath, identity);
       const earlier = kept.get(identity);
       if (earlier === undefined || (earlier.link && !link)) kept.set(identity, { folder, link });
@@ -1212,7 +1215,7 @@ const make = Effect.gen(function* () {
 
   const requireNoLinkAbove = Effect.fnUntraced(function* (root: string, worktreePath: string) {
     const relative = path.relative(root, path.dirname(worktreePath));
-    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    if (!isWithinRoot(path, path.dirname(worktreePath), root)) {
       return yield* new TaskFolderError({
         operation: "create",
         detail: `${worktreePath} is outside the task folder ${root}.`,

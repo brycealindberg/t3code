@@ -688,6 +688,7 @@ const linkFoldersHoldingApp = (
   unknownThere?: string,
   onAnotherDrive?: string,
   cloneWhereSubmoduleWas?: string,
+  appAt = "app",
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -695,13 +696,13 @@ const linkFoldersHoldingApp = (
     const { root, laptopRepo, boxRepo } = yield* makeRepos;
     const laptopFolder = path.join(root, "laptop-folder");
     const boxFolder = path.join(root, "box-folder");
-    const laptopApp = path.join(laptopFolder, "app");
-    const boxApp = path.join(boxFolder, "app");
+    const laptopApp = path.join(laptopFolder, ...appAt.split("/"));
+    const boxApp = path.join(boxFolder, ...appAt.split("/"));
     for (const [folder, repo, app] of [
       [laptopFolder, laptopRepo, laptopApp],
       [boxFolder, boxRepo, boxApp],
     ] as const) {
-      yield* fileSystem.makeDirectory(folder);
+      yield* fileSystem.makeDirectory(path.dirname(app), { recursive: true });
       yield* fileSystem.rename(repo, app);
       yield* fileSystem.writeFileString(path.join(folder, "notes.md"), "# shared notes\n");
     }
@@ -1373,6 +1374,35 @@ it.live("a folder of repositories stays here when the server there has no folder
       expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live(
+  "a thread in a folder of repositories moves a repository below a folder named ..tools",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { a, b, boxFolder } = yield* linkFoldersHoldingApp(
+          box,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          "..tools/app",
+        );
+
+        const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+        if (moved.state !== "departed") return yield* Effect.die(`not departed: ${moved.state}`);
+
+        const there = yield* idle(b.orchestrator, moved.threadId);
+        const cwd = there.thread.worktreePath!;
+        expect(cwd).not.toBe(boxFolder);
+        expect(yield* fileSystem.readFileString(path.join(cwd, "..tools", "app", "app.ts"))).toBe(
+          "export const version = 2;\n",
+        );
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a folder of repositories does not move without a repository that has no commit", () =>

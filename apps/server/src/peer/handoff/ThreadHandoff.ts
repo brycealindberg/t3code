@@ -382,7 +382,7 @@ const make = Effect.gen(function* () {
     const listed = yield* Effect.forEach(found.repositories, (repository) =>
       Effect.gen(function* () {
         const relative = path.relative(found.projectRoot, repository.repositoryPath);
-        if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+        if (relative === "" || !isWithinRoot(path, repository.repositoryPath, found.projectRoot)) {
           return yield* new ThreadHandoffError({
             reason: "refused",
             message: `${repository.name} sits outside the project folder, so a move has nowhere to put it.`,

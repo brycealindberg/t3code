@@ -314,6 +314,30 @@ it.live("links a tracked link to a repository to that repository's checkout in t
   ),
 );
 
+it.live("links a repository the project also names through a linked folder to its checkout", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const app = yield* repository("shop/libs/app");
+      yield* fileSystem.symlink(path.join(shop, "libs"), path.join(shop, "mirror"));
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(path.join(shop, "mirror", "app"), app);
+
+      const { taskFolder } = yield* create("feature");
+
+      assert.deepEqual(
+        taskFolder.repositories.map((checkout) => checkout.repositoryPath),
+        [app],
+      );
+      assert.equal(
+        yield* fileSystem.realPath(path.join(taskFolder.root, "mirror", "app")),
+        yield* fileSystem.realPath(path.join(taskFolder.root, "libs", "app")),
+      );
+    }),
+  ),
+);
+
 it.live("makes the checkouts it is handed whatever branches the repositories hold", () =>
   withState((state) =>
     Effect.gen(function* () {
