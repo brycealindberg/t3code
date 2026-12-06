@@ -1,6 +1,7 @@
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { FolderPlusIcon } from "lucide-react";
 import { type ReactNode, useLayoutEffect } from "react";
 import { cn } from "~/lib/utils";
 import {
@@ -104,6 +105,37 @@ export function SidebarDragBoundary(props: {
               props.isDropTarget ? "bg-primary/50" : "bg-sidebar-foreground/25",
             )}
           />
+        </div>
+      ) : null}
+    </SortableSidebarMarker>
+  );
+}
+
+export function SidebarNewGroupDropTarget(props: {
+  label: string;
+  visible: boolean;
+  isDropTarget: boolean;
+  inFlow?: boolean;
+}) {
+  return (
+    <SortableSidebarMarker
+      marker="new-custom-group-drop"
+      data-testid="sidebar-new-custom-group-drop"
+      className={cn("relative mx-0.5", props.visible && props.inFlow ? "my-1 h-8" : "-mb-px h-0")}
+    >
+      {props.visible ? (
+        <div
+          data-testid="sidebar-new-custom-group-drop-box"
+          className={cn(
+            "flex h-8 items-center justify-center gap-1.5 rounded-(--control-radius) border border-dashed text-xs font-medium transition-colors",
+            props.inFlow ? "w-full" : "absolute inset-x-0 top-1",
+            props.isDropTarget
+              ? "border-primary/60 bg-primary/15 text-primary ring-1 ring-inset ring-primary/40"
+              : "border-sidebar-foreground/25 bg-sidebar-row-hover/35 text-sidebar-foreground/80",
+          )}
+        >
+          <FolderPlusIcon aria-hidden className="size-3.5 shrink-0" />
+          <span>{props.label}</span>
         </div>
       ) : null}
     </SortableSidebarMarker>

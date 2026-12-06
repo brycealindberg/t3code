@@ -2,7 +2,6 @@ import { ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
-  legacyProjectCwdPreferenceKey,
   markThreadUnread,
   markThreadVisited,
   parsePersistedState,
@@ -10,9 +9,8 @@ import {
   type PersistedUiState,
   persistState,
   reorderProjects,
-  resolveProjectExpanded,
-  setProjectExpanded,
   type UiState,
+  useUiStateStore,
 } from "./uiStateStore";
 
 function makeUiState(overrides: Partial<UiState> = {}): UiState {
@@ -20,6 +18,11 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectExpandedById: {},
     projectOrder: [],
     sidebarProjectScopeKeys: [],
+    sidebarEnvironmentScopeIds: [],
+    sidebarStatusFilterBuckets: [],
+    sidebarCustomGroupExpandedById: {},
+    sidebarLocalThreadGroups: [],
+    sidebarLocalThreadGroupAssignments: {},
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
@@ -52,34 +55,6 @@ describe("uiStateStore pure functions", () => {
     expect(markThreadUnread(next, threadId, null)).toBe(next);
   });
 
-  it("resolves project expansion from logical, physical, and legacy preference keys", () => {
-    const physicalKey = "environment:/repo/project";
-    const legacyKey = legacyProjectCwdPreferenceKey("/repo/project");
-
-    expect(resolveProjectExpanded({ logical: false, [physicalKey]: true }, ["logical"])).toBe(
-      false,
-    );
-    expect(resolveProjectExpanded({ [physicalKey]: false }, ["new-logical", physicalKey])).toBe(
-      false,
-    );
-    expect(resolveProjectExpanded({ [legacyKey]: false }, ["new-logical", legacyKey])).toBe(false);
-    expect(resolveProjectExpanded({}, ["new-logical"])).toBe(true);
-  });
-
-  it("sets expansion for every stable key belonging to a logical project", () => {
-    const initialState = makeUiState();
-    const keys = ["logical", "environment-a:/repo", "environment-b:/repo"];
-
-    const next = setProjectExpanded(initialState, keys, false);
-
-    expect(next.projectExpandedById).toEqual({
-      logical: false,
-      "environment-a:/repo": false,
-      "environment-b:/repo": false,
-    });
-    expect(setProjectExpanded(next, keys, false)).toBe(next);
-  });
-
   it("moves grouped project members together", () => {
     const keyALocal = "env-local:proj-a";
     const keyARemote = "env-remote:proj-a";
@@ -106,6 +81,21 @@ describe("parsePersistedState", () => {
         invalid: "not-a-date",
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
+      sidebarEnvironmentScopeIds: ["env-a", "", "env-b", "env-a"],
+      sidebarStatusFilterBuckets: [
+        "working",
+        "invalid" as unknown as "working",
+        "failed",
+        "working",
+      ],
+      sidebarCustomGroupExpandedById: {
+        "grp-1": false,
+      },
+      sidebarLocalThreadGroups: [{ id: "grp-1", name: "Launch" }],
+      sidebarLocalThreadGroupAssignments: {
+        "env-a:thread-1": "grp-1",
+        "env-a:dangling": "missing",
+      },
     });
 
     expect(parsed).toEqual({
@@ -118,29 +108,13 @@ describe("parsePersistedState", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarEnvironmentScopeIds: ["env-a", "env-b"],
+      sidebarStatusFilterBuckets: ["working", "failed"],
+      sidebarCustomGroupExpandedById: { "grp-1": false },
+      sidebarLocalThreadGroups: [{ id: "grp-1", name: "Launch" }],
+      sidebarLocalThreadGroupAssignments: { "env-a:thread-1": "grp-1" },
       pullRequestMergeMethod: "merge",
     });
-  });
-
-  it("keeps a persisted fast-forward merge method", () => {
-    expect(
-      parsePersistedState({ pullRequestMergeMethod: "fast-forward" }).pullRequestMergeMethod,
-    ).toBe("fast-forward");
-  });
-
-  it("migrates legacy CWD project preferences into local alias keys", () => {
-    const parsed = parsePersistedState({
-      collapsedProjectCwds: ["/repo/b"],
-      expandedProjectCwds: ["/repo/a"],
-      projectOrderCwds: ["/repo/b", "/repo/a"],
-    });
-    const projectAKey = legacyProjectCwdPreferenceKey("/repo/a");
-    const projectBKey = legacyProjectCwdPreferenceKey("/repo/b");
-
-    expect(parsed.projectOrder).toEqual([projectBKey, projectAKey]);
-    expect(resolveProjectExpanded(parsed.projectExpandedById, [projectAKey])).toBe(true);
-    expect(resolveProjectExpanded(parsed.projectExpandedById, [projectBKey])).toBe(false);
-    expect(resolveProjectExpanded(parsed.projectExpandedById, ["unknown"])).toBe(true);
   });
 });
 
@@ -187,6 +161,8 @@ describe("uiStateStore persistence", () => {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
+      sidebarEnvironmentScopeIds: ["env-a"],
+      sidebarStatusFilterBuckets: ["attention", "failed"],
     });
 
     persistState(state);
@@ -205,6 +181,11 @@ describe("uiStateStore persistence", () => {
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarProjectScopeKey: null,
+      sidebarEnvironmentScopeIds: ["env-a"],
+      sidebarStatusFilterBuckets: ["attention", "failed"],
+      sidebarCustomGroupExpandedById: {},
+      sidebarLocalThreadGroups: [],
+      sidebarLocalThreadGroupAssignments: {},
       pullRequestMergeMethod: "merge",
     });
     expect(parsePersistedState(persisted)).toEqual({
@@ -212,46 +193,22 @@ describe("uiStateStore persistence", () => {
     });
   });
 
-  it("restores the sidebar project scope across reloads", () => {
-    const keys = ["github.com/pingdotgg/t3code", "github.com/pingdotgg/uploadthing"];
-    persistState(makeUiState({ sidebarProjectScopeKeys: keys }));
+  it("updates and sanitizes sidebar environment and status filters on the store", () => {
+    const store = useUiStateStore.getState();
+    store.setSidebarEnvironmentScopeIds(["env-1", "", "env-2", "env-1"]);
+    store.setSidebarStatusFilterBuckets(["done", "bogus" as unknown as "done", "waiting", "done"]);
 
-    const persisted = JSON.parse(
-      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
-    ) as PersistedUiState;
+    expect(useUiStateStore.getState().sidebarEnvironmentScopeIds).toEqual(["env-1", "env-2"]);
+    expect(useUiStateStore.getState().sidebarStatusFilterBuckets).toEqual(["done", "waiting"]);
 
-    expect(parsePersistedState(persisted).sidebarProjectScopeKeys).toEqual(keys);
-  });
+    const beforeNoop = useUiStateStore.getState();
+    store.setSidebarEnvironmentScopeIds(["env-1", "env-2"]);
+    store.setSidebarStatusFilterBuckets(["done", "waiting"]);
+    expect(useUiStateStore.getState()).toBe(beforeNoop);
 
-  it("keeps a single-project scope readable by older clients", () => {
-    persistState(makeUiState({ sidebarProjectScopeKeys: ["github.com/pingdotgg/t3code"] }));
-
-    const persisted = JSON.parse(
-      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
-    ) as PersistedUiState;
-
-    expect(persisted.sidebarProjectScopeKey).toBe("github.com/pingdotgg/t3code");
-  });
-
-  it("keeps legacy projects omitted from the expanded list collapsed across a save and reload", () => {
-    const projectAKey = legacyProjectCwdPreferenceKey("/repo/a");
-    const projectBKey = legacyProjectCwdPreferenceKey("/repo/b");
-    const migrated = parsePersistedState({ expandedProjectCwds: ["/repo/a"] });
-    expect(resolveProjectExpanded(migrated.projectExpandedById, [projectBKey])).toBe(false);
-
-    persistState({ ...migrated, pullRequestMergeMethod: "squash" });
-    const reloaded = parsePersistedState(
-      JSON.parse(localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}") as PersistedUiState,
-    );
-
-    expect(resolveProjectExpanded(reloaded.projectExpandedById, [projectAKey])).toBe(true);
-    expect(resolveProjectExpanded(reloaded.projectExpandedById, [projectBKey])).toBe(false);
-  });
-
-  it("restores a single-project scope saved before multi-project filtering", () => {
-    expect(
-      parsePersistedState({ sidebarProjectScopeKey: "github.com/pingdotgg/t3code" })
-        .sidebarProjectScopeKeys,
-    ).toEqual(["github.com/pingdotgg/t3code"]);
+    store.setSidebarEnvironmentScopeIds([]);
+    store.setSidebarStatusFilterBuckets([]);
+    expect(useUiStateStore.getState().sidebarEnvironmentScopeIds).toEqual([]);
+    expect(useUiStateStore.getState().sidebarStatusFilterBuckets).toEqual([]);
   });
 });

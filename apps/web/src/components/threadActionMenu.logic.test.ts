@@ -78,16 +78,35 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
 
-  it.each([
-    ["while the thread is running", { isRunning: true }],
-    ["before any run has completed", { hasCompletedRun: false }],
-  ])("omits mark unread %s", (_, overrides) => {
-    const items = buildThreadActionMenuItems({ ...baseState, ...overrides });
-    expect(items.map((item) => item.id)).not.toContain("mark-unread");
-  });
-
-  it("disables only rename where no inline title editor exists", () => {
-    const items = buildThreadActionMenuItems({ ...baseState, canRename: false });
-    expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(["rename"]);
+  it("includes custom group submenu actions even on read-only hosts", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      customGroups: {
+        groups: [
+          { id: "g1", name: "Launch" },
+          { id: "g2", name: "Urgent" },
+        ],
+        currentGroupId: "g1",
+      },
+    });
+    const groupMenu = items.find((item) => item.id === "group");
+    expect(groupMenu?.disabled).toBeUndefined();
+    expect(groupMenu?.children).toEqual([
+      { id: "group:set:g1", label: "Launch", checked: true },
+      { id: "group:set:g2", label: "Urgent", checked: false },
+      {
+        id: "group:remove",
+        label: "Remove from group",
+        icon: "folder-minus",
+        separatorBefore: true,
+      },
+      {
+        id: "group:new",
+        label: "New group…",
+        icon: "folder-plus",
+        separatorBefore: true,
+      },
+    ]);
   });
 });

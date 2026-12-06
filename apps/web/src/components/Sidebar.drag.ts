@@ -1,12 +1,19 @@
 import { closestCenter, type CollisionDetection, type Modifier } from "@dnd-kit/core";
 import { verticalListSortingStrategy, type SortingStrategy } from "@dnd-kit/sortable";
 import {
+  customGroupIdFromSection,
+  sidebarCustomGroupSection,
+} from "@t3tools/client-runtime/state/thread-groups";
+import {
+  customGroupIdFromListItemId,
+  customGroupIdFromMarker,
   resolveSidebarDropTarget,
+  sidebarCustomGroupHeaderMarker,
   sidebarListItemId,
   sidebarMarkerId,
+  type SidebarDropTargetSection,
   type SidebarListItem,
   type SidebarListMarker,
-  type SidebarSection,
 } from "./Sidebar.logic";
 
 const stationary = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
@@ -36,45 +43,228 @@ export function createSidebarCollisionDetection(
   } = {},
 ): CollisionDetection {
   const validity = new Map<string, boolean>();
-  const sections = new Map<string, SidebarSection | null>();
+  const sections = new Map<string, SidebarDropTargetSection | null>();
   let previousPointerY = options.activationY;
   let boundarySection: "pinned" | "active" | undefined;
+  let lastPointerSection: SidebarDropTargetSection | null = null;
+  let lockedCustomGroup: { readonly groupId: string; readonly enteredBottom: number } | null = null;
   return (args) => {
     let collisions = closestCenter(args);
     const pointer = args.pointerCoordinates;
     const items = options.items;
-    const source = items?.find((item) => item.kind === "thread" && item.key === args.active.id);
-    const boundary = args.droppableContainers
-      .find((container) => container.id === sidebarMarkerId("pinned-divider"))
-      ?.node.current?.querySelector(".sidebar-drag-boundary-label")
-      ?.getBoundingClientRect();
-    if (items && boundary && source?.kind === "thread" && pointer) {
-      boundarySection ??= source.section === "pinned" ? "pinned" : "active";
-      // Only pointer movement changes sections; opening the destination moves rows under stationary gestures.
-      const previousY = previousPointerY ?? pointer.y;
-      previousPointerY = pointer.y;
-      if (pointer.x >= boundary.left && pointer.x <= boundary.right) {
-        if (pointer.y < previousY && pointer.y <= boundary.bottom) boundarySection = "pinned";
-        else if (pointer.y > previousY && pointer.y >= boundary.top) boundarySection = "active";
-        const nextHeader = (["working-header", "snoozed-header", "settled-header"] as const)
-          .map((marker) =>
-            args.droppableContainers.find((container) => container.id === sidebarMarkerId(marker)),
-          )
-          .find((container) => container !== undefined);
-        const activeBottom = nextHeader?.node.current?.getBoundingClientRect().top;
-        if (boundarySection === "pinned" || (activeBottom != null && pointer.y < activeBottom)) {
-          const target = collisions.find((collision) => {
+    const activeId = String(args.active.id);
+    const activeGroupId = customGroupIdFromListItemId(activeId);
+    const containerById = new Map(
+      args.droppableContainers.map((container) => [String(container.id), container]),
+    );
+    const liveRectOf = (id: string) => {
+      const container = containerById.get(id);
+      const domRect = container?.node.current?.getBoundingClientRect();
+      if (domRect) return domRect;
+      return args.droppableRects.get(id);
+    };
+
+    if (activeGroupId !== null && items) {
+      const groupIds = items.flatMap((item) => {
+        if (item.kind !== "marker") return [];
+        const groupId = customGroupIdFromMarker(item.marker);
+        return groupId === null ? [] : [groupId];
+      });
+      const groupMarkerIds = new Set(
+        groupIds.map((groupId) => sidebarMarkerId(sidebarCustomGroupHeaderMarker(groupId))),
+      );
+      collisions = collisions.filter((collision) => groupMarkerIds.has(String(collision.id)));
+      if (pointer && groupIds.length > 0) {
+        const groupBands = groupIds
+          .map((groupId) => {
+            const markerId = sidebarMarkerId(sidebarCustomGroupHeaderMarker(groupId));
+            const rect = liveRectOf(markerId);
+            return rect ? { markerId, top: rect.top } : null;
+          })
+          .filter((entry): entry is { markerId: string; top: number } => entry !== null);
+        if (groupBands.length > 0) {
+          let targetMarkerId = groupBands[0]!.markerId;
+          for (let index = 0; index < groupBands.length; index += 1) {
+            const nextTop =
+              index + 1 < groupBands.length ? groupBands[index + 1]!.top : Number.POSITIVE_INFINITY;
+            if (pointer.y < nextTop) {
+              targetMarkerId = groupBands[index]!.markerId;
+              break;
+            }
+          }
+          const target = collisions.find((collision) => String(collision.id) === targetMarkerId);
+          if (target) {
+            collisions = [target, ...collisions.filter((collision) => collision !== target)];
+          }
+        }
+      }
+      return collisions;
+    }
+
+    const hasCustomGroups =
+      items?.some(
+        (item) => item.kind === "marker" && customGroupIdFromMarker(item.marker) !== null,
+      ) ?? false;
+    const hasNewCustomGroupDrop =
+      items?.some((item) => item.kind === "marker" && item.marker === "new-custom-group-drop") ??
+      false;
+    const source = items?.find((item) => item.kind === "thread" && item.key === activeId);
+
+    if (
+      (hasCustomGroups || hasNewCustomGroupDrop) &&
+      items &&
+      source?.kind === "thread" &&
+      pointer
+    ) {
+      const bandStarts: Array<{
+        readonly section: SidebarDropTargetSection;
+        readonly top: number;
+      }> = [{ section: "pinned", top: Number.NEGATIVE_INFINITY }];
+      for (const item of items) {
+        if (item.kind !== "marker") continue;
+        const markerId = sidebarMarkerId(item.marker);
+        const rect = liveRectOf(markerId);
+        if (!rect) continue;
+        const groupId = customGroupIdFromMarker(item.marker);
+        if (groupId !== null) {
+          bandStarts.push({ section: sidebarCustomGroupSection(groupId), top: rect.top });
+        } else if (item.marker === "new-custom-group-drop") {
+          bandStarts.push({ section: "new-custom-group", top: rect.top });
+        } else if (item.marker === "pinned-divider") {
+          bandStarts.push({ section: "active", top: rect.top });
+        } else if (item.marker === "working-header") {
+          bandStarts.push({ section: "working", top: rect.top });
+        } else if (item.marker === "snoozed-header") {
+          bandStarts.push({ section: "snoozed", top: rect.top });
+        } else if (item.marker === "settled-header") {
+          bandStarts.push({ section: "settled", top: rect.top });
+        }
+      }
+      const bands = bandStarts.map((band, index) => ({
+        section: band.section,
+        top: band.top,
+        bottom:
+          index + 1 < bandStarts.length ? bandStarts[index + 1]!.top : Number.POSITIVE_INFINITY,
+      }));
+      let desiredSection: SidebarDropTargetSection | null = null;
+      if (lockedCustomGroup !== null) {
+        const lockedSection = sidebarCustomGroupSection(lockedCustomGroup.groupId);
+        const lockedBand = bands.find((band) => band.section === lockedSection);
+        if (
+          !lockedBand ||
+          pointer.y < lockedBand.top ||
+          pointer.y >= lockedCustomGroup.enteredBottom ||
+          lockedBand.bottom >= lockedCustomGroup.enteredBottom
+        ) {
+          lockedCustomGroup = null;
+        } else {
+          desiredSection = lockedSection;
+        }
+      }
+      if (desiredSection === null) {
+        const matchedBand =
+          bands.find((band) => pointer.y >= band.top && pointer.y < band.bottom) ?? bands.at(-1);
+        if (matchedBand) {
+          desiredSection = matchedBand.section;
+          const previousIndex =
+            lastPointerSection === null
+              ? -1
+              : bands.findIndex((band) => band.section === lastPointerSection);
+          const currentIndex = bands.findIndex((band) => band.section === desiredSection);
+          const desiredGroupId = customGroupIdFromSection(desiredSection);
+          if (desiredGroupId !== null && previousIndex !== -1 && previousIndex < currentIndex) {
+            lockedCustomGroup = { groupId: desiredGroupId, enteredBottom: matchedBand.bottom };
+          }
+        }
+      }
+      lastPointerSection = desiredSection;
+      if (desiredSection === "working" || desiredSection === "snoozed") {
+        return collisions.filter((collision) => collision.id === args.active.id);
+      }
+      if (desiredSection !== null) {
+        const desiredGroupId = customGroupIdFromSection(desiredSection);
+        if (desiredSection === "new-custom-group") {
+          const markerId = sidebarMarkerId("new-custom-group-drop");
+          const target = collisions.find((collision) => String(collision.id) === markerId);
+          if (target) {
+            collisions = [target, ...collisions.filter((collision) => collision !== target)];
+          }
+        } else if (desiredGroupId !== null) {
+          const markerId = sidebarMarkerId(sidebarCustomGroupHeaderMarker(desiredGroupId));
+          const target = collisions.find((collision) => String(collision.id) === markerId);
+          if (target) {
+            collisions = [target, ...collisions.filter((collision) => collision !== target)];
+          }
+        } else {
+          const matching = collisions.filter((collision) => {
             const id = String(collision.id);
             if (!sections.has(id)) {
-              sections.set(
-                id,
-                resolveSidebarDropTarget(items, String(args.active.id), id)?.section ?? null,
-              );
+              sections.set(id, resolveSidebarDropTarget(items, activeId, id)?.section ?? null);
             }
-            return sections.get(id) === boundarySection;
+            return sections.get(id) === desiredSection;
           });
-          if (target)
+          if (matching.length > 0) {
+            const itemById = new Map(items.map((item) => [sidebarListItemId(item), item]));
+            const containingThread = matching.find((collision) => {
+              const id = String(collision.id);
+              const item = itemById.get(id);
+              if (item?.kind !== "thread") return false;
+              const rect = liveRectOf(id);
+              return rect !== undefined && pointer.y >= rect.top && pointer.y <= rect.bottom;
+            });
+            const target =
+              containingThread ??
+              matching.reduce((best, candidate) => {
+                const bestRect = liveRectOf(String(best.id));
+                const candRect = liveRectOf(String(candidate.id));
+                if (!candRect) return best;
+                if (!bestRect) return candidate;
+                const bestDist = Math.abs((bestRect.top + bestRect.bottom) / 2 - pointer.y);
+                const candDist = Math.abs((candRect.top + candRect.bottom) / 2 - pointer.y);
+                return candDist < bestDist ? candidate : best;
+              });
             collisions = [target, ...collisions.filter((collision) => collision !== target)];
+          }
+        }
+      }
+    } else if (
+      !hasCustomGroups &&
+      !hasNewCustomGroupDrop &&
+      items &&
+      source?.kind === "thread" &&
+      pointer
+    ) {
+      const boundary = args.droppableContainers
+        .find((container) => container.id === sidebarMarkerId("pinned-divider"))
+        ?.node.current?.querySelector(".sidebar-drag-boundary-label")
+        ?.getBoundingClientRect();
+      if (boundary) {
+        boundarySection ??= source.section === "pinned" ? "pinned" : "active";
+        // Only pointer movement changes sections; opening the destination moves rows under stationary gestures.
+        const previousY = previousPointerY ?? pointer.y;
+        previousPointerY = pointer.y;
+        if (pointer.x >= boundary.left && pointer.x <= boundary.right) {
+          if (pointer.y < previousY && pointer.y <= boundary.bottom) boundarySection = "pinned";
+          else if (pointer.y > previousY && pointer.y >= boundary.top) boundarySection = "active";
+          const nextHeader = (["working-header", "snoozed-header", "settled-header"] as const)
+            .map((marker) =>
+              args.droppableContainers.find(
+                (container) => container.id === sidebarMarkerId(marker),
+              ),
+            )
+            .find((container) => container !== undefined);
+          const activeBottom = nextHeader?.node.current?.getBoundingClientRect().top;
+          if (boundarySection === "pinned" || (activeBottom != null && pointer.y < activeBottom)) {
+            const target = collisions.find((collision) => {
+              const id = String(collision.id);
+              if (!sections.has(id)) {
+                sections.set(id, resolveSidebarDropTarget(items, activeId, id)?.section ?? null);
+              }
+              return sections.get(id) === boundarySection;
+            });
+            if (target)
+              collisions = [target, ...collisions.filter((collision) => collision !== target)];
+          }
         }
       }
     }
@@ -96,6 +286,7 @@ export function createSidebarSortingStrategy(input: {
   activeOrder?: readonly string[];
   settledExpanded: boolean;
   settledVisibleCount?: number;
+  expandedCustomGroupIds?: ReadonlySet<string>;
   routeThreadKey?: string | null;
   snoozedThreadCount?: number;
   cardHeight?: number;
@@ -114,47 +305,86 @@ export function createSidebarSortingStrategy(input: {
     if (active?.kind !== "thread" || !over || !rects[0]) return [];
     const target = resolveSidebarDropTarget(items, active.key, sidebarListItemId(over));
     if (!target) return [];
-    const groups: Record<SidebarSection, ThreadItem[]> = {
-      pinned: [],
-      active: [],
-      working: [],
-      snoozed: [],
-      settled: [],
+    const groups = {
+      pinned: [] as ThreadItem[],
+      active: [] as ThreadItem[],
+      working: [] as ThreadItem[],
+      snoozed: [] as ThreadItem[],
+      settled: [] as ThreadItem[],
     };
+    const customGroupIds: string[] = [];
+    const customGroupsById = new Map<string, ThreadItem[]>();
     let cardHeight = input.cardHeight;
     let slimHeight = input.slimHeight;
     let headerScale: number | undefined;
     for (const [index, item] of items.entries()) {
       if (item.kind === "marker") {
+        const customGroupId = customGroupIdFromMarker(item.marker);
+        if (customGroupId !== null) {
+          customGroupIds.push(customGroupId);
+          customGroupsById.set(customGroupId, []);
+        }
         if (isShelfHeader(item)) {
           const height = rects[index]?.height;
           if (height) headerScale ??= height / 32;
         }
         continue;
       }
-      if (item.section === "pinned" || item.section === "active" || item.section === "working")
+      const itemCustomGroupId = customGroupIdFromSection(item.section);
+      if (
+        item.section === "pinned" ||
+        item.section === "active" ||
+        item.section === "working" ||
+        itemCustomGroupId !== null
+      )
         cardHeight ??= rects[index]?.height;
       else slimHeight ??= rects[index]?.height;
-      if (item.key !== active.key) groups[item.section].push(item);
+      if (item.key !== active.key) {
+        if (itemCustomGroupId !== null) {
+          customGroupsById.get(itemCustomGroupId)?.push(item);
+        } else {
+          groups[item.section as keyof typeof groups].push(item);
+        }
+      }
     }
     const scale =
       slimHeight !== undefined ? slimHeight / 36 : (headerScale ?? (cardHeight ?? 82) / 82);
     cardHeight ??= 82 * scale;
     slimHeight ??= 36 * scale;
     const labelHeight = (input.boundaryLabelHeight ?? 0) * scale;
-    const group = groups[target.section];
-    const order =
-      target.section === "pinned"
-        ? target.pinnedOrder
-        : target.section === "settled"
-          ? input.settledOrder
-          : (input.activeOrder ?? target.activeOrder);
-    const ranks = new Map(order.map((key, index) => [key, index]));
-    const rank = ranks.get(active.key) ?? Number.POSITIVE_INFINITY;
-    const index = group.findIndex(
-      (item) => (ranks.get(item.key) ?? Number.POSITIVE_INFINITY) > rank,
-    );
-    group.splice(index < 0 ? group.length : index, 0, { ...active, section: target.section });
+    const targetCustomGroupId = customGroupIdFromSection(target.section);
+    if (target.section !== "new-custom-group") {
+      if (targetCustomGroupId !== null) {
+        const targetRows = customGroupsById.get(targetCustomGroupId);
+        const isExpandedTarget =
+          input.expandedCustomGroupIds?.has(targetCustomGroupId) ??
+          (targetRows !== undefined && targetRows.length > 0);
+        if (targetRows !== undefined && isExpandedTarget) {
+          targetRows.push({
+            ...active,
+            section: sidebarCustomGroupSection(targetCustomGroupId),
+          });
+        }
+      } else {
+        const targetBuiltInSection = target.section as "pinned" | "active" | "settled";
+        const group = groups[targetBuiltInSection];
+        const order =
+          targetBuiltInSection === "pinned"
+            ? target.pinnedOrder
+            : targetBuiltInSection === "settled"
+              ? input.settledOrder
+              : (input.activeOrder ?? target.activeOrder);
+        const ranks = new Map(order.map((key, index) => [key, index]));
+        const rank = ranks.get(active.key) ?? Number.POSITIVE_INFINITY;
+        const index = group.findIndex(
+          (item) => (ranks.get(item.key) ?? Number.POSITIVE_INFINITY) > rank,
+        );
+        group.splice(index < 0 ? group.length : index, 0, {
+          ...active,
+          section: targetBuiltInSection,
+        });
+      }
+    }
     const settledOrder = (
       input.settledOrder.length > 0 ? input.settledOrder : groups.settled.map((item) => item.key)
     ).filter((key) => key !== active.key || target.section === "settled");
@@ -174,6 +404,13 @@ export function createSidebarSortingStrategy(input: {
     };
     marker("pinned-header");
     projected.push(...groups.pinned);
+    for (const groupId of customGroupIds) {
+      marker(sidebarCustomGroupHeaderMarker(groupId));
+      projected.push(...(customGroupsById.get(groupId) ?? []));
+    }
+    if (items.some((item) => item.kind === "marker" && item.marker === "new-custom-group-drop")) {
+      marker("new-custom-group-drop");
+    }
     marker("pinned-divider");
     section("active");
     if (items.some((item) => item.kind === "marker" && item.marker === "working-header")) {
@@ -195,18 +432,25 @@ export function createSidebarSortingStrategy(input: {
       const rect = index === undefined ? undefined : rects[index];
       const fallback =
         item.kind === "thread" &&
-        (item.section === "pinned" || item.section === "active" || item.section === "working")
+        (item.section === "pinned" ||
+          item.section === "active" ||
+          item.section === "working" ||
+          customGroupIdFromSection(item.section) !== null)
           ? cardHeight
-          : slimHeight;
+          : item.kind === "marker" && customGroupIdFromMarker(item.marker) !== null
+            ? 32 * scale
+            : slimHeight;
       const moved = item.kind === "thread" && item.key === active.key;
       return item.kind === "marker" &&
         (item.marker === "pinned-header" || item.marker === "pinned-divider")
         ? labelHeight
-        : item.kind === "marker" && item.marker.endsWith("placeholder")
-          ? slimHeight
-          : moved
-            ? fallback
-            : (rect?.height ?? fallback);
+        : item.kind === "marker" && item.marker === "new-custom-group-drop"
+          ? 36 * scale
+          : item.kind === "marker" && item.marker.endsWith("placeholder")
+            ? slimHeight
+            : moved
+              ? fallback
+              : (rect?.height ?? fallback);
     });
     const firstShelf = items.findIndex(isShelfHeader);
     const shelfRect = rects[firstShelf];

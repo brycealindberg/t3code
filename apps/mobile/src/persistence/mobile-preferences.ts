@@ -6,21 +6,32 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { SavedViewIdentity } from "@t3tools/client-runtime/saved-views";
+import { readSearchQueryHistory } from "@t3tools/client-runtime/search-query-history";
+import {
+  PullRequestListControls,
+  PullRequestSavedView,
+} from "@t3tools/client-runtime/pull-request-list";
 import {
   HostPressureDismissal,
   type HostPressureDismissals,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
 import {
+  sanitizeSidebarThreadGroupState,
+  type SidebarThreadGroupState,
+} from "@t3tools/client-runtime/state/thread-groups";
+import {
+  THREAD_STATUS_FILTER_BUCKETS,
+  isThreadStatusFilterBucket,
+} from "@t3tools/client-runtime/state/thread-status";
+import {
   EnvironmentId,
   IssueInvolvement,
   IssueListSort,
   IssueListState,
-  PullRequestInvolvement,
-  PullRequestListFilters,
-  PullRequestListState,
   type ProviderInstanceId,
   PullRequestMergeMethod,
   type SidebarProjectGroupingMode,
+  type SidebarThreadGroup,
 } from "@t3tools/contracts";
 import { ToolCallVisibility } from "@t3tools/contracts/settings";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
@@ -37,23 +48,7 @@ const PREFERENCES_KEY = "t3code.preferences";
 const PREFERENCES_FALLBACK_KEY = "t3code.preferences.fallback";
 const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
-export const PullRequestListControls = Schema.Struct({
-  state: PullRequestListState,
-  involvement: PullRequestInvolvement,
-  filters: PullRequestListFilters,
-  projectId: Schema.optional(Schema.String),
-  projectEnvironmentId: Schema.optional(Schema.String),
-  sort: Schema.Literals(["updated", "created", "oldest"]),
-});
-export type PullRequestListControls = typeof PullRequestListControls.Type;
-
-export const PullRequestSavedView = Schema.Struct({
-  ...SavedViewIdentity.fields,
-  environmentId: Schema.NullOr(Schema.String),
-  controls: PullRequestListControls,
-  query: Schema.String,
-});
-export type PullRequestSavedView = typeof PullRequestSavedView.Type;
+export { PullRequestListControls, PullRequestSavedView };
 const isPullRequestSavedView = Schema.is(PullRequestSavedView);
 
 export const IssueSavedView = Schema.Struct({
@@ -71,9 +66,12 @@ export type IssueSavedView = typeof IssueSavedView.Type;
 const isIssueSavedView = Schema.is(IssueSavedView);
 const isHostPressureDismissal = Schema.is(HostPressureDismissal);
 
+const ThreadStatusFilterBucket = Schema.Literals(THREAD_STATUS_FILTER_BUCKETS);
+
 const ThreadListFilters = Schema.Struct({
   environmentId: Schema.NullOr(EnvironmentId),
   projectKey: Schema.NullOr(Schema.String),
+  statusBuckets: Schema.optional(Schema.Array(ThreadStatusFilterBucket)),
 });
 export type ThreadListFilters = typeof ThreadListFilters.Type;
 
@@ -196,7 +194,11 @@ export interface Preferences {
   readonly threadListSettledShelfExpanded?: boolean;
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
+  readonly threadListCustomGroupExpandedById?: Readonly<Record<string, boolean>>;
+  readonly threadListLocalCustomGroups?: ReadonlyArray<SidebarThreadGroup>;
+  readonly threadListLocalCustomGroupAssignments?: Readonly<Record<string, string>>;
   readonly threadListFilters?: ThreadListFilters;
+  readonly threadSearchHistory?: ReadonlyArray<string>;
   readonly pullRequestListFilters?: PullRequestListPreferences;
   readonly workspaceSelections?: WorkspaceSelections;
   readonly pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
@@ -291,7 +293,11 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListSettledShelfExpanded?: boolean;
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
+    threadListCustomGroupExpandedById?: Readonly<Record<string, boolean>>;
+    threadListLocalCustomGroups?: ReadonlyArray<SidebarThreadGroup>;
+    threadListLocalCustomGroupAssignments?: Readonly<Record<string, string>>;
     threadListFilters?: ThreadListFilters;
+    threadSearchHistory?: ReadonlyArray<string>;
     pullRequestListFilters?: PullRequestListPreferences;
     workspaceSelections?: WorkspaceSelections;
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
@@ -481,8 +487,48 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.threadListWorkingShelfExpanded === "boolean") {
     preferences.threadListWorkingShelfExpanded = parsed.threadListWorkingShelfExpanded;
   }
-  if (isThreadListFilters(parsed.threadListFilters)) {
-    preferences.threadListFilters = parsed.threadListFilters;
+  if (
+    typeof parsed.threadListCustomGroupExpandedById === "object" &&
+    parsed.threadListCustomGroupExpandedById !== null
+  ) {
+    preferences.threadListCustomGroupExpandedById = Object.fromEntries(
+      Object.entries(parsed.threadListCustomGroupExpandedById).filter(
+        (entry): entry is [string, boolean] => entry[0].length > 0 && typeof entry[1] === "boolean",
+      ),
+    );
+  }
+  if (
+    parsed.threadListLocalCustomGroups !== undefined ||
+    parsed.threadListLocalCustomGroupAssignments !== undefined
+  ) {
+    const sanitizedGroups: SidebarThreadGroupState = sanitizeSidebarThreadGroupState({
+      groups: parsed.threadListLocalCustomGroups,
+      assignments: parsed.threadListLocalCustomGroupAssignments,
+    });
+    preferences.threadListLocalCustomGroups = sanitizedGroups.groups;
+    preferences.threadListLocalCustomGroupAssignments = sanitizedGroups.assignments;
+  }
+  if (typeof parsed.threadListFilters === "object" && parsed.threadListFilters !== null) {
+    const rawFilters = parsed.threadListFilters as Record<string, unknown>;
+    const rawStatusBuckets = rawFilters.statusBuckets;
+    const validStatusBuckets = Array.isArray(rawStatusBuckets)
+      ? THREAD_STATUS_FILTER_BUCKETS.filter((bucket) =>
+          rawStatusBuckets.some(
+            (candidate) => isThreadStatusFilterBucket(candidate) && candidate === bucket,
+          ),
+        )
+      : undefined;
+    const sanitized: Record<string, unknown> = {
+      environmentId: rawFilters.environmentId,
+      projectKey: rawFilters.projectKey,
+      ...(validStatusBuckets === undefined ? {} : { statusBuckets: validStatusBuckets }),
+    };
+    if (isThreadListFilters(sanitized)) {
+      preferences.threadListFilters = sanitized;
+    }
+  }
+  if (Array.isArray(parsed.threadSearchHistory)) {
+    preferences.threadSearchHistory = readSearchQueryHistory(parsed.threadSearchHistory);
   }
   if (isPullRequestListPreferences(parsed.pullRequestListFilters)) {
     preferences.pullRequestListFilters = parsed.pullRequestListFilters;

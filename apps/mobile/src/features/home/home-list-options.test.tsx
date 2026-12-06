@@ -1,51 +1,137 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import { RegistryContext } from "@effect/atom-react";
+import { EnvironmentId } from "@t3tools/contracts";
+import { AtomRegistry } from "effect/reactivity";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-const harness = vi.hoisted(() => ({ saved: [] as unknown[] }));
+import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 
-vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
+const savePreferences = vi.hoisted(() => vi.fn(async () => undefined));
+
+vi.mock("../../state/preferences", () => ({
+  saveMobilePreferences: {},
+}));
+
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => async (value: unknown) => {
-    harness.saved.push(value);
-    return { _tag: "Success", value: undefined };
-  },
+  useAtomCommand: () => savePreferences,
 }));
 
 import { HomeListOptionsProvider, useHomeListOptions } from "./home-list-options";
 
-const ENVIRONMENT = "env-1" as EnvironmentId;
-const AVAILABLE = new Set([ENVIRONMENT]);
+function setup(savedFilters?: ThreadListFilters) {
+  savePreferences.mockClear();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const registry = AtomRegistry.make();
+  const env1 = EnvironmentId.make("env-1");
+  const availableEnvironmentIds = new Set<EnvironmentId>([env1]);
+  let latest!: ReturnType<typeof useHomeListOptions>;
 
-it("saves the scope from every update made in one event", async () => {
-  harness.saved = [];
-  let controls: ReturnType<typeof useHomeListOptions> | undefined;
   function Probe() {
-    const result = useHomeListOptions(AVAILABLE);
+    const value = useHomeListOptions(availableEnvironmentIds);
     useLayoutEffect(() => {
-      controls = result;
+      latest = value;
     });
     return null;
   }
 
   const root = createRoot(document.createElement("div"));
-  await act(async () =>
+  act(() =>
     root.render(
-      <HomeListOptionsProvider projectGroupingMode="repository">
-        <Probe />
-      </HomeListOptionsProvider>,
+      <RegistryContext.Provider value={registry}>
+        <HomeListOptionsProvider projectGroupingMode="repository" savedFilters={savedFilters}>
+          <Probe />
+        </HomeListOptionsProvider>
+      </RegistryContext.Provider>,
     ),
   );
-  act(() => {
-    controls!.setSelectedEnvironmentId(ENVIRONMENT);
-    controls!.setSelectedProjectKey("env-1:project-1");
+
+  return {
+    env1,
+    get current() {
+      return latest;
+    },
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      registry.dispose();
+    },
+  };
+}
+
+describe("HomeListOptionsProvider", () => {
+  it("hydrates legacy savedFilters without statusBuckets and persists status filter changes", () => {
+    using harness = setup({
+      environmentId: EnvironmentId.make("env-1"),
+      projectKey: "proj-1",
+    });
+
+    expect(harness.current.options.selectedEnvironmentId).toBe(harness.env1);
+    expect(harness.current.options.selectedProjectKey).toBe("proj-1");
+    expect(harness.current.options.selectedStatusBuckets).toEqual([]);
+
+    act(() => {
+      harness.current.toggleSelectedStatusBucket("failed");
+      harness.current.toggleSelectedStatusBucket("working");
+    });
+
+    expect(harness.current.options.selectedStatusBuckets).toEqual(["working", "failed"]);
+    expect(savePreferences).toHaveBeenLastCalledWith({
+      threadListFilters: {
+        environmentId: harness.env1,
+        projectKey: "proj-1",
+        statusBuckets: ["working", "failed"],
+      },
+    });
+
+    act(() => {
+      harness.current.toggleSelectedStatusBucket("failed");
+    });
+    expect(harness.current.options.selectedStatusBuckets).toEqual(["working"]);
+    expect(savePreferences).toHaveBeenLastCalledWith({
+      threadListFilters: {
+        environmentId: harness.env1,
+        projectKey: "proj-1",
+        statusBuckets: ["working"],
+      },
+    });
+
+    act(() => {
+      harness.current.setSelectedProjectKey(null);
+    });
+    expect(savePreferences).toHaveBeenLastCalledWith({
+      threadListFilters: {
+        environmentId: harness.env1,
+        projectKey: null,
+        statusBuckets: ["working"],
+      },
+    });
+
+    act(() => {
+      harness.current.clearSelectedStatusBuckets();
+    });
+    expect(harness.current.options.selectedStatusBuckets).toEqual([]);
+    expect(savePreferences).toHaveBeenLastCalledWith({
+      threadListFilters: {
+        environmentId: harness.env1,
+        projectKey: null,
+        statusBuckets: [],
+      },
+    });
+
+    const callCountAfterClear = savePreferences.mock.calls.length;
+    act(() => {
+      harness.current.clearSelectedStatusBuckets();
+    });
+    expect(savePreferences).toHaveBeenCalledTimes(callCountAfterClear);
   });
 
-  expect(harness.saved.at(-1)).toEqual({
-    threadListFilters: { environmentId: ENVIRONMENT, projectKey: "env-1:project-1" },
+  it("restores saved statusBuckets in canonical order", () => {
+    using harness = setup({
+      environmentId: null,
+      projectKey: null,
+      statusBuckets: ["idle", "attention", "idle"],
+    });
+
+    expect(harness.current.options.selectedStatusBuckets).toEqual(["attention", "idle"]);
   });
-  expect(controls!.options.selectedEnvironmentId).toBe(ENVIRONMENT);
-  expect(controls!.options.selectedProjectKey).toBe("env-1:project-1");
-  act(() => root.unmount());
 });

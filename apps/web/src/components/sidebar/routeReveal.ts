@@ -1,8 +1,15 @@
 import { useRef } from "react";
+import type { EnvironmentId } from "@t3tools/contracts";
 
 import { observeResize } from "~/lib/observeResize";
 
-import { filterSidebarV2VisibleThreads } from "../Sidebar.logic";
+import {
+  filterThreadsByStatusBuckets,
+  filterVisibleThreadListThreads,
+  type StatusFilterableThread,
+  type VisibleThreadListThread,
+} from "@t3tools/client-runtime/state/thread-list";
+import type { ThreadStatusFilterBucket } from "@t3tools/client-runtime/state/thread-status";
 
 // AppSidebarLayout owns this so drawer and Settings remounts preserve the chosen project scope.
 // Only route changes may widen that scope; scroll position is lost on remount.
@@ -15,7 +22,7 @@ export interface SidebarRouteReveal {
   pendingInPlace?: boolean;
 }
 
-export function pendingSidebarRouteReveal(
+function pendingSidebarRouteReveal(
   reveal: SidebarRouteReveal,
   routeKey: string | null,
   inPlace = false,
@@ -29,7 +36,7 @@ export function pendingSidebarRouteReveal(
   return reveal.pendingKey;
 }
 
-export function completeSidebarRouteReveal(reveal: SidebarRouteReveal): void {
+function completeSidebarRouteReveal(reveal: SidebarRouteReveal): void {
   reveal.pendingKey = null;
 }
 
@@ -74,7 +81,7 @@ export function useActiveRowReveal(
   return revealRow;
 }
 
-type RevealableThread = Parameters<typeof filterSidebarV2VisibleThreads>[0][number];
+type RevealableThread = VisibleThreadListThread & StatusFilterableThread;
 
 // Render records the route before deciding, so the first render of a new route
 // already widens the scope. Only a route reveal widens: the once-per-mount
@@ -85,18 +92,63 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
   readonly routeKeyInPlace: boolean;
   readonly isSearching: boolean;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  readonly scopedEnvironmentIds?: ReadonlySet<EnvironmentId> | null | undefined;
+  readonly scopedStatusBuckets?: ReadonlySet<ThreadStatusFilterBucket> | null | undefined;
+  readonly lastVisitedAtByThreadKey?: Readonly<Record<string, string>> | undefined;
+  readonly now?: string | undefined;
+  readonly includeSeenFailures?: boolean | undefined;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly findThread: (key: string) => T | undefined;
-}): { readonly pendingKey: string | null; readonly widensScope: boolean } {
-  const { reveal, routeKey, isSearching, scopedProjectKeys, delegatedUnderParent, findThread } =
-    input;
+}): {
+  readonly pendingKey: string | null;
+  readonly widensScope: boolean;
+  readonly widensProjectScope: boolean;
+  readonly widensEnvironmentScope: boolean;
+  readonly widensStatusFilter: boolean;
+} {
+  const {
+    reveal,
+    routeKey,
+    isSearching,
+    scopedProjectKeys,
+    scopedEnvironmentIds,
+    scopedStatusBuckets,
+    delegatedUnderParent,
+    findThread,
+  } = input;
   const pendingKey = pendingSidebarRouteReveal(reveal, routeKey, input.routeKeyInPlace);
   // Search results replace the thread list; the reveal waits for it to return.
   const thread = pendingKey === null || isSearching ? undefined : findThread(pendingKey);
-  const widensScope =
+  const existsUnfiltered =
     thread !== undefined &&
+    filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
+  const widensProjectScope =
+    existsUnfiltered &&
     scopedProjectKeys !== null &&
-    filterSidebarV2VisibleThreads([thread], scopedProjectKeys, delegatedUnderParent).length === 0 &&
-    filterSidebarV2VisibleThreads([thread], null, delegatedUnderParent).length === 1;
-  return { pendingKey, widensScope };
+    filterVisibleThreadListThreads([thread], { scopedProjectKeys, delegatedUnderParent }).length ===
+      0;
+  const widensEnvironmentScope =
+    existsUnfiltered &&
+    scopedEnvironmentIds != null &&
+    scopedEnvironmentIds.size > 0 &&
+    filterVisibleThreadListThreads([thread], { scopedEnvironmentIds, delegatedUnderParent })
+      .length === 0;
+  const widensStatusFilter =
+    existsUnfiltered &&
+    scopedStatusBuckets != null &&
+    scopedStatusBuckets.size > 0 &&
+    filterThreadsByStatusBuckets([thread], {
+      scopedStatusBuckets,
+      lastVisitedAtByThreadKey: input.lastVisitedAtByThreadKey,
+      now: input.now ?? new Date().toISOString(),
+      includeSeenFailures: input.includeSeenFailures,
+    }).length === 0;
+  const widensScope = widensProjectScope || widensEnvironmentScope || widensStatusFilter;
+  return {
+    pendingKey,
+    widensScope,
+    widensProjectScope,
+    widensEnvironmentScope,
+    widensStatusFilter,
+  };
 }

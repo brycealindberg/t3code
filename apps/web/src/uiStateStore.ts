@@ -1,8 +1,17 @@
 import { Debouncer } from "@tanstack/react-pacer";
-import { PullRequestMergeMethod } from "@t3tools/contracts";
+import { PullRequestMergeMethod, type SidebarThreadGroup } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
+import {
+  sanitizeSidebarThreadGroupState,
+  sidebarThreadGroupStatesEqual,
+  type SidebarThreadGroupState,
+} from "@t3tools/client-runtime/state/thread-groups";
+import {
+  isThreadStatusFilterBucket,
+  type ThreadStatusFilterBucket,
+} from "@t3tools/client-runtime/state/thread-status";
 
 export const PERSISTED_STATE_KEY = "t3code:ui-state:v1";
 const LEGACY_PERSISTED_STATE_KEYS = [
@@ -28,6 +37,11 @@ export interface PersistedUiState {
   defaultAdvertisedEndpointKey?: string | null;
   sidebarProjectScopeKey?: string | null;
   sidebarProjectScopeKeys?: string[];
+  sidebarEnvironmentScopeIds?: string[];
+  sidebarStatusFilterBuckets?: ThreadStatusFilterBucket[];
+  sidebarCustomGroupExpandedById?: Record<string, boolean>;
+  sidebarLocalThreadGroups?: SidebarThreadGroup[];
+  sidebarLocalThreadGroupAssignments?: Record<string, string>;
   pullRequestMergeMethod?: string;
 }
 
@@ -35,6 +49,11 @@ export interface UiProjectState {
   projectExpandedById: Record<string, boolean>;
   projectOrder: string[];
   sidebarProjectScopeKeys: string[];
+  sidebarEnvironmentScopeIds: string[];
+  sidebarStatusFilterBuckets: ThreadStatusFilterBucket[];
+  sidebarCustomGroupExpandedById: Record<string, boolean>;
+  sidebarLocalThreadGroups: SidebarThreadGroup[];
+  sidebarLocalThreadGroupAssignments: Record<string, string>;
 }
 
 export interface UiThreadState {
@@ -56,6 +75,11 @@ const initialState: UiState = {
   projectExpandedById: {},
   projectOrder: [],
   sidebarProjectScopeKeys: [],
+  sidebarEnvironmentScopeIds: [],
+  sidebarStatusFilterBuckets: [],
+  sidebarCustomGroupExpandedById: {},
+  sidebarLocalThreadGroups: [],
+  sidebarLocalThreadGroupAssignments: {},
   threadLastVisitedAtById: {},
   defaultAdvertisedEndpointKey: null,
   pullRequestMergeMethod: "merge",
@@ -78,6 +102,13 @@ function sanitizeStringArray(value: unknown): string[] {
       value.filter((entry): entry is string => typeof entry === "string" && entry.length > 0),
     ),
   ];
+}
+
+function sanitizeStatusFilterBuckets(value: unknown): ThreadStatusFilterBucket[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return [...new Set(value.filter(isThreadStatusFilterBucket))];
 }
 
 function sanitizeBooleanRecord(value: unknown): Record<string, boolean> {
@@ -136,6 +167,11 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
       ? sanitizeStringArray(parsed.projectOrderCwds).map(legacyProjectCwdPreferenceKey)
       : sanitizeStringArray(parsed.projectOrder);
 
+  const localGroupsState = sanitizeSidebarThreadGroupState({
+    groups: parsed.sidebarLocalThreadGroups,
+    assignments: parsed.sidebarLocalThreadGroupAssignments,
+  });
+
   return {
     projectExpandedById,
     projectOrder,
@@ -144,6 +180,11 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
     sidebarProjectScopeKeys: sanitizeStringArray(
       parsed.sidebarProjectScopeKeys ?? [parsed.sidebarProjectScopeKey],
     ),
+    sidebarEnvironmentScopeIds: sanitizeStringArray(parsed.sidebarEnvironmentScopeIds),
+    sidebarStatusFilterBuckets: sanitizeStatusFilterBuckets(parsed.sidebarStatusFilterBuckets),
+    sidebarCustomGroupExpandedById: sanitizeBooleanRecord(parsed.sidebarCustomGroupExpandedById),
+    sidebarLocalThreadGroups: [...localGroupsState.groups],
+    sidebarLocalThreadGroupAssignments: { ...localGroupsState.assignments },
     pullRequestMergeMethod: isPullRequestMergeMethod(parsed.pullRequestMergeMethod)
       ? parsed.pullRequestMergeMethod
       : initialState.pullRequestMergeMethod,
@@ -190,6 +231,11 @@ export function persistState(state: UiState): void {
           state.sidebarProjectScopeKeys.length === 1
             ? (state.sidebarProjectScopeKeys[0] ?? null)
             : null,
+        sidebarEnvironmentScopeIds: state.sidebarEnvironmentScopeIds,
+        sidebarStatusFilterBuckets: state.sidebarStatusFilterBuckets,
+        sidebarCustomGroupExpandedById: state.sidebarCustomGroupExpandedById,
+        sidebarLocalThreadGroups: state.sidebarLocalThreadGroups,
+        sidebarLocalThreadGroupAssignments: state.sidebarLocalThreadGroupAssignments,
         pullRequestMergeMethod: state.pullRequestMergeMethod,
       } satisfies PersistedUiState),
     );
@@ -277,6 +323,73 @@ function setSidebarProjectScopeKeys(state: UiState, projectKeys: readonly string
   };
 }
 
+function setSidebarEnvironmentScopeIds(state: UiState, environmentIds: readonly string[]): UiState {
+  const nextIds = sanitizeStringArray(environmentIds);
+  if (
+    nextIds.length === state.sidebarEnvironmentScopeIds.length &&
+    nextIds.every((id, index) => id === state.sidebarEnvironmentScopeIds[index])
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    sidebarEnvironmentScopeIds: nextIds,
+  };
+}
+
+function setSidebarStatusFilterBuckets(
+  state: UiState,
+  buckets: readonly ThreadStatusFilterBucket[],
+): UiState {
+  const nextBuckets = sanitizeStatusFilterBuckets(buckets);
+  if (
+    nextBuckets.length === state.sidebarStatusFilterBuckets.length &&
+    nextBuckets.every((bucket, index) => bucket === state.sidebarStatusFilterBuckets[index])
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    sidebarStatusFilterBuckets: nextBuckets,
+  };
+}
+
+function setSidebarCustomGroupExpanded(
+  state: UiState,
+  groupId: string,
+  expanded: boolean,
+): UiState {
+  if (groupId.length === 0 || state.sidebarCustomGroupExpandedById[groupId] === expanded) {
+    return state;
+  }
+  return {
+    ...state,
+    sidebarCustomGroupExpandedById: {
+      ...state.sidebarCustomGroupExpandedById,
+      [groupId]: expanded,
+    },
+  };
+}
+
+function setSidebarLocalThreadGroupState(
+  state: UiState,
+  nextRaw: SidebarThreadGroupState,
+): UiState {
+  const next = sanitizeSidebarThreadGroupState(nextRaw);
+  const current: SidebarThreadGroupState = {
+    groups: state.sidebarLocalThreadGroups,
+    assignments: state.sidebarLocalThreadGroupAssignments,
+  };
+  if (sidebarThreadGroupStatesEqual(current, next)) {
+    return state;
+  }
+  return {
+    ...state,
+    sidebarLocalThreadGroups: [...next.groups],
+    sidebarLocalThreadGroupAssignments: { ...next.assignments },
+  };
+}
+
 function setPullRequestMergeMethod(state: UiState, method: PullRequestMergeMethod): UiState {
   return state.pullRequestMergeMethod === method
     ? state
@@ -296,7 +409,7 @@ export function resolveProjectExpanded(
   return projectExpandedById[LEGACY_PROJECT_EXPANSION_DEFAULT_KEY] ?? true;
 }
 
-export function setProjectExpanded(
+function setProjectExpanded(
   state: UiState,
   projectIds: string | readonly string[],
   expanded: boolean,
@@ -365,6 +478,10 @@ interface UiStateStore extends UiState {
   markThreadUnread: (threadId: string, latestTurnCompletedAt: string | null | undefined) => void;
   setDefaultAdvertisedEndpointKey: (key: string | null) => void;
   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
+  setSidebarEnvironmentScopeIds: (keys: readonly string[]) => void;
+  setSidebarStatusFilterBuckets: (buckets: readonly ThreadStatusFilterBucket[]) => void;
+  setSidebarCustomGroupExpanded: (groupId: string, expanded: boolean) => void;
+  setSidebarLocalThreadGroupState: (state: SidebarThreadGroupState) => void;
   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
   reorderProjects: (
@@ -384,6 +501,14 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) => setDefaultAdvertisedEndpointKey(state, key)),
   setSidebarProjectScopeKeys: (projectKeys) =>
     set((state) => setSidebarProjectScopeKeys(state, projectKeys)),
+  setSidebarEnvironmentScopeIds: (keys) =>
+    set((state) => setSidebarEnvironmentScopeIds(state, keys)),
+  setSidebarStatusFilterBuckets: (buckets) =>
+    set((state) => setSidebarStatusFilterBuckets(state, buckets)),
+  setSidebarCustomGroupExpanded: (groupId, expanded) =>
+    set((state) => setSidebarCustomGroupExpanded(state, groupId, expanded)),
+  setSidebarLocalThreadGroupState: (next) =>
+    set((state) => setSidebarLocalThreadGroupState(state, next)),
   setPullRequestMergeMethod: (method) => set((state) => setPullRequestMergeMethod(state, method)),
   setProjectExpanded: (projectIds, expanded) =>
     set((state) => setProjectExpanded(state, projectIds, expanded)),
