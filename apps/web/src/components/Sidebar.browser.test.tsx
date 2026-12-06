@@ -54,6 +54,7 @@ import {
 } from "../state/entities";
 import { environmentCatalog } from "../connection/catalog";
 import {
+  useConnectedEnvironmentIds,
   useEnvironmentIdentities,
   useEnvironmentMachines,
   usePrimaryEnvironmentId,
@@ -61,6 +62,7 @@ import {
 import { environmentSummaries } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useUiStateStore } from "../uiStateStore";
+import { useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -1651,5 +1653,279 @@ describe("sidebar custom thread groups", () => {
     await userEvent.fill(dialogInput, "Follow-ups");
     await userEvent.click(page.getByRole("button", { name: "Create group" }));
     await expect.element(screen.getByText("Follow-ups").first()).toBeVisible();
+  });
+
+  it("drags Active and Working threads into the top custom group, ungroups back to Active, reorders group headers, and works in Boring mode", async () => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const previousSettings = getClientSettings();
+    const initialUi = useUiStateStore.getState();
+    stack.defer(() => {
+      __setClientSettingsForTests(previousSettings);
+      useUiStateStore.setState(initialUi);
+      __resetSidebarCustomGroupSyncForTests();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(usePrimaryEnvironmentId).mockReset();
+      vi.mocked(useConnectedEnvironmentIds).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useEnvironmentScope).mockReset();
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarWorkingShelfEnabled: true,
+      boringSidebarEnabled: false,
+    });
+    __resetSidebarCustomGroupSyncForTests();
+    const envA = EnvironmentId.make("local");
+    const projA = { ...project("alpha"), environmentId: envA };
+    const activeThread = makeThreadFixture({
+      environmentId: envA,
+      projectId: projA.id,
+      id: ThreadId.make("drag-active"),
+      title: "Drag me active",
+      runtime: null,
+    });
+    const activeSecond = makeThreadFixture({
+      environmentId: envA,
+      projectId: projA.id,
+      id: ThreadId.make("drag-active-2"),
+      title: "Stay active anchor",
+      runtime: null,
+    });
+    const workingThread = makeThreadFixture({
+      environmentId: envA,
+      projectId: projA.id,
+      id: ThreadId.make("drag-working"),
+      title: "Drag me working",
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-04-10T11:55:00.000Z",
+      },
+    });
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(null);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([envA]);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [envA, { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig],
+      ]),
+    );
+    vi.mocked(useProjects).mockReturnValue([projA]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([activeThread, activeSecond, workingThread]);
+    useUiStateStore.setState({
+      ...initialUi,
+      sidebarProjectScopeKeys: [],
+      sidebarEnvironmentScopeIds: [],
+      sidebarStatusFilterBuckets: [],
+      sidebarCustomGroupExpandedById: { "grp-top": true, "grp-second": true },
+      sidebarLocalThreadGroups: [
+        { id: "grp-top", name: "Release Prep" },
+        { id: "grp-second", name: "Client Work" },
+      ],
+      sidebarLocalThreadGroupAssignments: {},
+    });
+
+    const dragPointer = async (
+      source: HTMLElement,
+      getTarget: () => HTMLElement,
+      expectTargetReady: () => void,
+    ) => {
+      const box = source.getBoundingClientRect();
+      const startX = box.left + box.width / 2;
+      const startY = box.top + box.height / 2;
+      source.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          isPrimary: true,
+          button: 0,
+          buttons: 1,
+          pointerId: 1,
+          clientX: startX,
+          clientY: startY,
+        }),
+      );
+      document.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          isPrimary: true,
+          button: 0,
+          buttons: 1,
+          pointerId: 1,
+          clientX: startX,
+          clientY: startY - 12,
+        }),
+      );
+      await vi.waitFor(() => {
+        const targetBox = getTarget().getBoundingClientRect();
+        const targetX = targetBox.left + targetBox.width / 2;
+        const targetY = targetBox.top + targetBox.height / 2;
+        document.dispatchEvent(
+          new PointerEvent("pointermove", {
+            bubbles: true,
+            cancelable: true,
+            isPrimary: true,
+            button: 0,
+            buttons: 1,
+            pointerId: 1,
+            clientX: targetX,
+            clientY: targetY,
+          }),
+        );
+        expectTargetReady();
+      });
+      const finalBox = getTarget().getBoundingClientRect();
+      document.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          cancelable: true,
+          isPrimary: true,
+          button: 0,
+          buttons: 0,
+          pointerId: 1,
+          clientX: finalBox.left + finalBox.width / 2,
+          clientY: finalBox.top + finalBox.height / 2,
+        }),
+      );
+    };
+
+    await using screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </RegistryContext.Provider>,
+    );
+
+    const activeRow = document.querySelector<HTMLElement>(
+      `li[data-thread-item="${envA}:${activeThread.id}"] [data-testid="sidebar-row-card"]`,
+    )!;
+    await dragPointer(
+      activeRow,
+      () =>
+        document.querySelector<HTMLElement>('[data-testid="sidebar-custom-group-header-grp-top"]')!,
+      () => {
+        const btn = document.querySelector<HTMLElement>(
+          '[data-testid="sidebar-custom-group-toggle-grp-top"]',
+        );
+        expect(btn?.className).toContain("bg-primary/10");
+      },
+    );
+
+    await expect
+      .poll(() => useUiStateStore.getState().sidebarLocalThreadGroupAssignments)
+      .toEqual({ [`${envA}:${activeThread.id}`]: "grp-top" });
+
+    const workingShelfToggle = screen.getByTestId("sidebar-working-shelf-toggle");
+    if ((await workingShelfToggle.element().getAttribute("aria-expanded")) !== "true") {
+      await userEvent.click(workingShelfToggle);
+    }
+    const workingRow = document.querySelector<HTMLElement>(
+      `li[data-thread-item="${envA}:${workingThread.id}"] [data-testid="sidebar-row-card"]`,
+    )!;
+    await dragPointer(
+      workingRow,
+      () =>
+        document.querySelector<HTMLElement>(
+          '[data-testid="sidebar-custom-group-header-grp-second"]',
+        )!,
+      () => {
+        const btn = document.querySelector<HTMLElement>(
+          '[data-testid="sidebar-custom-group-toggle-grp-second"]',
+        );
+        expect(btn?.className).toContain("bg-primary/10");
+      },
+    );
+
+    await expect
+      .poll(() => useUiStateStore.getState().sidebarLocalThreadGroupAssignments)
+      .toEqual({
+        [`${envA}:${activeThread.id}`]: "grp-top",
+        [`${envA}:${workingThread.id}`]: "grp-second",
+      });
+
+    const groupedActiveRow = document.querySelector<HTMLElement>(
+      `li[data-thread-item="${envA}:${activeThread.id}"] [data-testid="sidebar-row-card"]`,
+    )!;
+    await dragPointer(
+      groupedActiveRow,
+      () =>
+        document.querySelector<HTMLElement>(`li[data-thread-item="${envA}:${activeSecond.id}"]`)!,
+      () => {
+        const divider = document.querySelector<HTMLElement>(
+          '[data-testid="sidebar-pinned-divider"]',
+        );
+        expect(divider?.innerHTML).toContain("text-primary");
+      },
+    );
+
+    await expect
+      .poll(() => useUiStateStore.getState().sidebarLocalThreadGroupAssignments)
+      .toEqual({ [`${envA}:${workingThread.id}`]: "grp-second" });
+
+    const topGroupButton = document.querySelector<HTMLElement>(
+      '[data-testid="sidebar-custom-group-toggle-grp-top"]',
+    )!;
+    await dragPointer(
+      topGroupButton,
+      () =>
+        document.querySelector<HTMLElement>(
+          '[data-testid="sidebar-custom-group-header-grp-second"]',
+        )!,
+      () => {
+        const btn = document.querySelector<HTMLElement>(
+          '[data-testid="sidebar-custom-group-toggle-grp-second"]',
+        );
+        expect(btn?.className).toContain("bg-primary/10");
+      },
+    );
+
+    await expect
+      .poll(() => useUiStateStore.getState().sidebarLocalThreadGroups.map((group) => group.id))
+      .toEqual(["grp-second", "grp-top"]);
+
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: true,
+    });
+    await screen.rerender(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      </RegistryContext.Provider>,
+    );
+    await expect.element(screen.getByTestId("sidebar-project-folder")).toBeVisible();
+    const boringFolderRow = document.querySelector<HTMLElement>(
+      `li[data-thread-item="${envA}:${activeThread.id}"]`,
+    )!;
+    await dragPointer(
+      boringFolderRow,
+      () =>
+        document.querySelector<HTMLElement>('[data-testid="sidebar-custom-group-header-grp-top"]')!,
+      () => {
+        const btn = document.querySelector<HTMLElement>(
+          '[data-testid="sidebar-custom-group-toggle-grp-top"]',
+        );
+        expect(btn?.className).toContain("bg-primary/10");
+      },
+    );
+
+    await expect
+      .poll(() => useUiStateStore.getState().sidebarLocalThreadGroupAssignments)
+      .toEqual({
+        [`${envA}:${workingThread.id}`]: "grp-second",
+        [`${envA}:${activeThread.id}`]: "grp-top",
+      });
   });
 });

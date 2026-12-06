@@ -179,6 +179,22 @@ export function reorderSidebarThreadGroup(
   return { ...state, groups };
 }
 
+export function moveSidebarThreadGroupTo(
+  state: SidebarThreadGroupState,
+  groupId: string,
+  targetGroupId: string,
+): SidebarThreadGroupState {
+  if (groupId === targetGroupId) return state;
+  const fromIndex = state.groups.findIndex((group) => group.id === groupId);
+  const toIndex = state.groups.findIndex((group) => group.id === targetGroupId);
+  if (fromIndex === -1 || toIndex === -1) return state;
+  const groups = [...state.groups];
+  const [moved] = groups.splice(fromIndex, 1);
+  if (!moved) return state;
+  groups.splice(toIndex, 0, moved);
+  return { ...state, groups };
+}
+
 export function assignThreadsToSidebarGroup(
   state: SidebarThreadGroupState,
   threadKeys: ReadonlyArray<string>,

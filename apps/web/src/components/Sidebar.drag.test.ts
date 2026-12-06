@@ -189,6 +189,180 @@ describe("sidebar collision detection", () => {
       expect(at(316)).toBe("pinned");
     },
   );
+
+  it("targets Pinned, each custom group, Active, and Settled by pointer position even when the dragged card is clamped below the top label", () => {
+    const items = [
+      pinnedHeader,
+      marker("custom-group-header:grp-1"),
+      marker("custom-group-header:grp-2"),
+      thread("g2", "custom-group:grp-2"),
+      divider,
+      marker("active-placeholder"),
+      thread("source", "active"),
+      settledHeader,
+      marker("settled-placeholder"),
+    ];
+    const { rects, activeIndex } = layout(items, "source", "source");
+    const sourceRect = rects[activeIndex]!;
+    const liveTopById: Record<string, number> = {
+      [sidebarMarkerId("pinned-header")]: 100,
+      [sidebarMarkerId("custom-group-header:grp-1")]: 125,
+      [sidebarMarkerId("custom-group-header:grp-2")]: 158,
+      g2: 191,
+      [sidebarMarkerId("pinned-divider")]: 274,
+      [sidebarMarkerId("active-placeholder")]: 274,
+      source: 274,
+      [sidebarMarkerId("settled-header")]: 600,
+      [sidebarMarkerId("settled-placeholder")]: 633,
+    };
+    const detector = createSidebarCollisionDetection(() => true, {
+      items,
+      activationY: 315,
+    });
+    const at = (pointerY: number) => {
+      const clampedTop = Math.max(124, pointerY - sourceRect.height / 2);
+      const collisionRect = {
+        ...sourceRect,
+        top: clampedTop,
+        bottom: clampedTop + sourceRect.height,
+      };
+      const args = {
+        ...collisionArgs(),
+        active: {
+          id: "source",
+          data: { current: {} },
+          rect: { current: { initial: sourceRect, translated: collisionRect } },
+        },
+        collisionRect,
+        pointerCoordinates: { x: 130, y: pointerY },
+        droppableRects: new Map(
+          items.map((item, index) => [sidebarListItemId(item), rects[index]!]),
+        ),
+        droppableContainers: items.map((item, index) => {
+          const id = sidebarListItemId(item);
+          const top = liveTopById[id] ?? rects[index]!.top;
+          const height = rects[index]!.height;
+          return {
+            id,
+            key: id,
+            disabled: false,
+            data: { current: {} },
+            node: {
+              current: {
+                querySelector: () => null,
+                getBoundingClientRect: () => ({
+                  top,
+                  bottom: top + height,
+                  left: 0,
+                  right: 260,
+                  width: 260,
+                  height,
+                }),
+              } as unknown as HTMLElement,
+            },
+            rect: { current: rects[index]! },
+          };
+        }),
+      };
+      const over = detector(args)[0];
+      return over ? resolveSidebarDropTarget(items, "source", String(over.id))?.section : null;
+    };
+
+    expect(at(290)).toBe("active");
+    expect(at(210)).toBe("custom-group:grp-2");
+    expect(at(168)).toBe("custom-group:grp-2");
+    expect(at(135)).toBe("custom-group:grp-1");
+    expect(at(112)).toBe("pinned");
+    expect(at(620)).toBe("settled");
+  });
+
+  it("keeps a single empty collapsed custom group targeted without bouncing when entered from Pinned", () => {
+    const items = [
+      pinnedHeader,
+      marker("custom-group-header:grp-only"),
+      divider,
+      marker("active-placeholder"),
+      thread("source", "active"),
+      settledHeader,
+      marker("settled-placeholder"),
+    ];
+    const { rects, activeIndex } = layout(items, "source", "source");
+    const sourceRect = rects[activeIndex]!;
+    let groupTop = 125;
+    let dividerTop = 158;
+    const detector = createSidebarCollisionDetection(() => true, {
+      items,
+      activationY: 200,
+    });
+    const at = (pointerY: number) => {
+      const clampedTop = Math.max(124, pointerY - sourceRect.height / 2);
+      const collisionRect = {
+        ...sourceRect,
+        top: clampedTop,
+        bottom: clampedTop + sourceRect.height,
+      };
+      const liveTopById: Record<string, number> = {
+        [sidebarMarkerId("pinned-header")]: 100,
+        [sidebarMarkerId("custom-group-header:grp-only")]: groupTop,
+        [sidebarMarkerId("pinned-divider")]: dividerTop,
+        [sidebarMarkerId("active-placeholder")]: dividerTop,
+        source: dividerTop,
+        [sidebarMarkerId("settled-header")]: 600,
+        [sidebarMarkerId("settled-placeholder")]: 633,
+      };
+      const args = {
+        ...collisionArgs(),
+        active: {
+          id: "source",
+          data: { current: {} },
+          rect: { current: { initial: sourceRect, translated: collisionRect } },
+        },
+        collisionRect,
+        pointerCoordinates: { x: 130, y: pointerY },
+        droppableRects: new Map(
+          items.map((item, index) => [sidebarListItemId(item), rects[index]!]),
+        ),
+        droppableContainers: items.map((item, index) => {
+          const id = sidebarListItemId(item);
+          const top = liveTopById[id] ?? rects[index]!.top;
+          const height = rects[index]!.height;
+          return {
+            id,
+            key: id,
+            disabled: false,
+            data: { current: {} },
+            node: {
+              current: {
+                querySelector: () => null,
+                getBoundingClientRect: () => ({
+                  top,
+                  bottom: top + height,
+                  left: 0,
+                  right: 260,
+                  width: 260,
+                  height,
+                }),
+              } as unknown as HTMLElement,
+            },
+            rect: { current: rects[index]! },
+          };
+        }),
+      };
+      const over = detector(args)[0];
+      return over ? resolveSidebarDropTarget(items, "source", String(over.id))?.section : null;
+    };
+
+    expect(at(140)).toBe("custom-group:grp-only");
+    expect(at(112)).toBe("pinned");
+    groupTop = 208;
+    dividerTop = 241;
+    expect(at(112)).toBe("pinned");
+    expect(at(220)).toBe("custom-group:grp-only");
+    groupTop = 125;
+    dividerTop = 158;
+    expect(at(224)).toBe("custom-group:grp-only");
+    expect(at(245)).toBe("active");
+  });
 });
 
 describe("sidebar drag projection", () => {

@@ -5,6 +5,7 @@ import {
   assignThreadsToSidebarGroup,
   createSidebarThreadGroup,
   deleteSidebarThreadGroup,
+  moveSidebarThreadGroupTo,
   reorderSidebarThreadGroup,
   renameSidebarThreadGroup,
   resolveCustomGroupStatusDot,
@@ -294,5 +295,24 @@ describe("sidebar thread group CRUD and sorting", () => {
       groups: [{ id: "g1", name: "Valid" }],
       assignments: { "env-a:t1": "g1" },
     });
+
+    const multi: SidebarThreadGroupState = {
+      groups: [
+        { id: "g1", name: "First" },
+        { id: "g2", name: "Second" },
+        { id: "g3", name: "Third" },
+      ],
+      assignments: {},
+    };
+    expect(moveSidebarThreadGroupTo(multi, "g1", "g3").groups.map((g) => g.id)).toEqual([
+      "g2",
+      "g3",
+      "g1",
+    ]);
+    expect(moveSidebarThreadGroupTo(multi, "g3", "g1").groups.map((g) => g.id)).toEqual([
+      "g3",
+      "g1",
+      "g2",
+    ]);
   });
 });

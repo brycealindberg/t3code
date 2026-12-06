@@ -250,6 +250,13 @@ export function sidebarMarkerId(marker: SidebarListMarker): string {
   return `${SIDEBAR_MARKER_PREFIX}${marker}`;
 }
 
+export function customGroupIdFromListItemId(id: string): string | null {
+  const prefix = `${SIDEBAR_MARKER_PREFIX}${SIDEBAR_CUSTOM_GROUP_HEADER_PREFIX}`;
+  if (!id.startsWith(prefix)) return null;
+  const groupId = id.slice(prefix.length);
+  return groupId.length > 0 ? groupId : null;
+}
+
 export type SidebarListItem =
   | { readonly kind: "thread"; readonly key: string; readonly section: SidebarSection }
   | { readonly kind: "marker"; readonly marker: SidebarListMarker };

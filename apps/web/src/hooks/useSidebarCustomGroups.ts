@@ -3,6 +3,7 @@ import {
   assignThreadsToSidebarGroup,
   createSidebarThreadGroup,
   deleteSidebarThreadGroup,
+  moveSidebarThreadGroupTo,
   renameSidebarThreadGroup,
   reorderSidebarThreadGroup,
   sanitizeSidebarThreadGroupState,
@@ -209,6 +210,10 @@ export function useSidebarCustomGroups() {
     commitState(reorderSidebarThreadGroup(state, groupId, direction));
   };
 
+  const reorderGroup = (groupId: string, targetGroupId: string) => {
+    commitState(moveSidebarThreadGroupTo(state, groupId, targetGroupId));
+  };
+
   const assignThreads = (threadKeys: ReadonlyArray<string>, groupId: string | null) => {
     commitState(assignThreadsToSidebarGroup(state, threadKeys, groupId));
   };
@@ -229,6 +234,7 @@ export function useSidebarCustomGroups() {
     renameGroup,
     deleteGroup,
     moveGroup,
+    reorderGroup,
     assignThreads,
     ungroupAll,
     setGroupExpanded,

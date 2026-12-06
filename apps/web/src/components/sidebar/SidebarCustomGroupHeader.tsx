@@ -1,3 +1,5 @@
+import { useSortable } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { resolveCustomGroupStatusDot } from "@t3tools/client-runtime/state/thread-groups";
 import type { ContextMenuSource, SidebarThreadGroup } from "@t3tools/contracts";
@@ -8,8 +10,12 @@ import { memo, useRef } from "react";
 import { cn } from "~/lib/utils";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useUiStateStore } from "../../uiStateStore";
-import { sidebarCustomGroupHeaderMarker } from "../Sidebar.logic";
-import { SortableSidebarMarker } from "./SidebarListMarkers";
+import {
+  animateSidebarLayoutChanges,
+  sidebarCustomGroupHeaderMarker,
+  sidebarMarkerId,
+} from "../Sidebar.logic";
+import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
 
 const GROUP_DOT_CLASS_NAME = {
   attention: "bg-warning",
@@ -36,6 +42,7 @@ export const SidebarCustomGroupHeader = memo(function SidebarCustomGroupHeader(p
   now: string;
   dragging?: boolean;
   isDropTarget?: boolean;
+  reorderDisabled?: boolean;
   isRenaming?: boolean;
   renamingName?: string;
   onToggle: (groupId: string) => void;
@@ -50,9 +57,24 @@ export const SidebarCustomGroupHeader = memo(function SidebarCustomGroupHeader(p
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { group, expanded, threads, now, dragging, isDropTarget, isRenaming, renamingName } = props;
+  const {
+    group,
+    expanded,
+    threads,
+    now,
+    dragging,
+    isDropTarget,
+    reorderDisabled,
+    isRenaming,
+    renamingName,
+  } = props;
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const cancelledRef = useRef(false);
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: sidebarMarkerId(sidebarCustomGroupHeaderMarker(group.id)),
+    disabled: isRenaming || reorderDisabled ? SIDEBAR_SORTABLE_DRAG_DISABLED : false,
+    animateLayoutChanges: animateSidebarLayoutChanges,
+  });
   const attachRenameInput = (node: HTMLInputElement | null) => {
     if (node === null) return;
     cancelledRef.current = false;
@@ -69,10 +91,16 @@ export const SidebarCustomGroupHeader = memo(function SidebarCustomGroupHeader(p
       : null;
 
   return (
-    <SortableSidebarMarker
-      marker={sidebarCustomGroupHeaderMarker(group.id)}
+    <li
+      ref={setNodeRef}
+      data-thread-selection-safe
       data-testid={`sidebar-custom-group-header-${group.id}`}
-      className="relative mx-0.5 mt-1 h-8 first:mt-0"
+      className={cn("relative mx-0.5 mt-1 h-8 list-none first:mt-0", isDragging && "z-20")}
+      style={{
+        transform: CSS.Translate.toString(transform),
+        transition,
+        visibility: transform?.scaleY === 0 ? "hidden" : undefined,
+      }}
     >
       {isRenaming ? (
         <div className="flex h-8 w-full items-center gap-2 rounded-(--control-radius) bg-sidebar-row-hover px-2">
@@ -106,6 +134,8 @@ export const SidebarCustomGroupHeader = memo(function SidebarCustomGroupHeader(p
       ) : (
         <button
           type="button"
+          {...attributes}
+          {...listeners}
           data-sidebar-row={sidebarCustomGroupRowId(group.id)}
           data-testid={`sidebar-custom-group-toggle-${group.id}`}
           aria-expanded={expanded}
@@ -120,11 +150,13 @@ export const SidebarCustomGroupHeader = memo(function SidebarCustomGroupHeader(p
           }}
           className={cn(
             "flex h-8 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) px-2 text-left text-xs font-medium outline-none transition-colors hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-            isDropTarget
-              ? "bg-primary/10 text-primary ring-1 ring-inset ring-primary/40"
-              : dragging
-                ? "text-sidebar-foreground/85"
-                : "text-sidebar-foreground/85",
+            isDragging
+              ? "bg-sidebar-row-active text-sidebar-foreground shadow-sm ring-1 ring-inset ring-sidebar-border"
+              : isDropTarget
+                ? "bg-primary/10 text-primary ring-1 ring-inset ring-primary/40"
+                : dragging
+                  ? "text-sidebar-foreground/85"
+                  : "text-sidebar-foreground/85",
           )}
         >
           <FolderIcon
@@ -156,6 +188,6 @@ export const SidebarCustomGroupHeader = memo(function SidebarCustomGroupHeader(p
           />
         </button>
       )}
-    </SortableSidebarMarker>
+    </li>
   );
 });
