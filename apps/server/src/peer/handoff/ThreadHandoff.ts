@@ -237,6 +237,20 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => path.resolve(place)),
     );
 
+  const carriedAsSubmodule = Effect.fnUntraced(function* (
+    place: string,
+    moved: ReadonlySet<string>,
+  ) {
+    let current = place;
+    while (yield* git.pinnedAsSubmodule(current)) {
+      const pinner = yield* git.repositoryRoot(path.dirname(current));
+      if (pinner === null || pinner === current) return false;
+      if (moved.has(yield* placeIdentity(pinner))) return true;
+      current = pinner;
+    }
+    return false;
+  });
+
   const checkedOutSince = Effect.fn("ThreadHandoff.checkedOutSince")(function* (
     worktreePath: string,
     taskFolder: TaskFolder,
@@ -246,12 +260,11 @@ const make = Effect.gen(function* () {
       taskFolder.repositories.map((repository) => path.resolve(repository.repositoryPath)),
     );
     const cwd = yield* fileSystem.realPath(worktreePath);
-    const moved = new Set(
+    const seen = new Set(
       yield* Effect.forEach(taskFolder.repositories, (repository) =>
         placeIdentity(repository.worktreePath),
       ),
     );
-    const seen = new Set(moved);
     const later: Array<{ name: string; repositoryPath: string; checkout: string }> = [];
     const submodules: Array<string> = [];
     for (const { path: tracked, submodule } of folders) {
@@ -264,24 +277,10 @@ const make = Effect.gen(function* () {
       const identity = yield* placeIdentity(checkout);
       if (seen.has(identity)) continue;
       seen.add(identity);
-      if (submodule) {
-        submodules.push(checkout);
-        continue;
-      }
-      moved.add(identity);
-      later.push({ name: path.basename(tracked), repositoryPath: tracked, checkout });
+      if (submodule) submodules.push(checkout);
+      else later.push({ name: path.basename(tracked), repositoryPath: tracked, checkout });
     }
-    for (const checkout of submodules) {
-      const pinner = (yield* git.pinnedAsSubmodule(checkout))
-        ? yield* git.repositoryRoot(path.dirname(checkout))
-        : null;
-      if (pinner !== null && moved.has(yield* placeIdentity(pinner))) continue;
-      return yield* new ThreadHandoffError({
-        reason: "refused",
-        message: `${path.relative(taskFolder.root, checkout)} is where the project keeps a submodule, but no repository in this move pins it there, so a move would leave its work behind. Make it a submodule of the repository around it or move it out of the task folder, then move again.`,
-      });
-    }
-    return later;
+    return { later, submodules };
   });
 
   const nestedRepositories = Effect.fn("ThreadHandoff.nestedRepositories")(function* (
@@ -290,27 +289,34 @@ const make = Effect.gen(function* () {
     const worktreePath = thread.worktreePath;
     const found = yield* Effect.mapError(
       worktreePath === null
-        ? taskFolders.plan({ projectId: thread.projectId }).pipe(
-            Effect.map((plan) =>
-              plan === null || plan.projectIsRepository
-                ? null
-                : {
-                    projectRoot: plan.projectRoot,
-                    repositories: plan.repositories.map((repository) => ({
-                      name: repository.name,
-                      repositoryPath: repository.path,
-                      checkout: repository.path,
-                    })),
-                    leftBehind: plan.trackedRepositories.filter(
-                      (tracked) =>
-                        !plan.repositories.some(
-                          (repository) => path.resolve(repository.path) === path.resolve(tracked),
-                        ),
-                    ),
-                    elsewhere: plan.unreachableRepositories,
-                  },
-            ),
-          )
+        ? Effect.gen(function* () {
+            const plan = yield* taskFolders.plan({ projectId: thread.projectId });
+            if (plan === null || plan.projectIsRepository) return null;
+            const submodules = yield* Effect.filter(
+              (yield* taskFolders.listFolders(thread.projectId)).flatMap(
+                ({ path: tracked, submodule }) =>
+                  submodule && isWithinRoot(path, tracked, plan.projectRoot) ? [tracked] : [],
+              ),
+              (tracked) => fileSystem.exists(path.join(tracked, ".git")),
+            );
+            return {
+              projectRoot: plan.projectRoot,
+              place: plan.projectRoot,
+              repositories: plan.repositories.map((repository) => ({
+                name: repository.name,
+                repositoryPath: repository.path,
+                checkout: repository.path,
+              })),
+              leftBehind: plan.trackedRepositories.filter(
+                (tracked) =>
+                  !plan.repositories.some(
+                    (repository) => path.resolve(repository.path) === path.resolve(tracked),
+                  ),
+              ),
+              elsewhere: plan.unreachableRepositories,
+              submodules,
+            };
+          })
         : taskFolders.find(worktreePath).pipe(
             Effect.flatMap((taskFolder) =>
               taskFolder === null ||
@@ -318,8 +324,9 @@ const make = Effect.gen(function* () {
               path.resolve(taskFolder.projectPath) !== path.resolve(worktreePath)
                 ? Effect.succeed(null)
                 : checkedOutSince(worktreePath, taskFolder).pipe(
-                    Effect.map((later) => ({
+                    Effect.map(({ later, submodules }) => ({
                       projectRoot: taskFolder.projectRoot,
+                      place: taskFolder.root,
                       repositories: [
                         ...taskFolder.repositories.map((repository) => ({
                           name: repository.name,
@@ -330,6 +337,7 @@ const make = Effect.gen(function* () {
                       ],
                       leftBehind: [],
                       elsewhere: [],
+                      submodules,
                     })),
                   ),
             ),
@@ -361,6 +369,16 @@ const make = Effect.gen(function* () {
       });
     }
     if (found.repositories.length === 0) return null;
+    const moved = new Set(
+      yield* Effect.forEach(found.repositories, (repository) => placeIdentity(repository.checkout)),
+    );
+    for (const submodule of found.submodules) {
+      if (yield* carriedAsSubmodule(submodule, moved)) continue;
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: `${path.relative(found.place, submodule)} is where the project keeps a submodule, but no repository in this move pins it there, so a move would leave its work behind. Make it a submodule of the repository around it or move it out of the ${found.place === found.projectRoot ? "project" : "task"} folder, then move again.`,
+      });
+    }
     const listed = yield* Effect.forEach(found.repositories, (repository) =>
       Effect.gen(function* () {
         const relative = path.relative(found.projectRoot, repository.repositoryPath);

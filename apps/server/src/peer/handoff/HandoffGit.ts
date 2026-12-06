@@ -432,7 +432,10 @@ const make = Effect.gen(function* () {
 
   const repositoryRoot = (folder: string) =>
     git(folder, ["rev-parse", "--show-toplevel"], { allowNonZeroExit: true }).pipe(
-      Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() || null : null)),
+      Effect.map((result) => {
+        const root = result.stdout.replace(/\r?\n$/, "");
+        return result.exitCode === 0 && root !== "" ? root : null;
+      }),
       Effect.orElseSucceed(() => null),
     );
 

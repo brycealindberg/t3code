@@ -289,6 +289,31 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "linux")(
     ),
 );
 
+it.live("links a tracked link to a repository to that repository's checkout in the folder", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const app = yield* repository("shop/app");
+      const alias = path.join(shop, "alias");
+      yield* fileSystem.symlink(app, alias);
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(alias, app);
+
+      const { taskFolder } = yield* create("feature");
+
+      assert.deepEqual(
+        taskFolder.repositories.map((checkout) => checkout.repositoryPath),
+        [app],
+      );
+      assert.equal(
+        yield* fileSystem.realPath(path.join(taskFolder.root, "alias")),
+        yield* fileSystem.realPath(path.join(taskFolder.root, "app")),
+      );
+    }),
+  ),
+);
+
 it.live("makes the checkouts it is handed whatever branches the repositories hold", () =>
   withState((state) =>
     Effect.gen(function* () {

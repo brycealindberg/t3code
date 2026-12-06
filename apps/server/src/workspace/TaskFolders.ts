@@ -74,6 +74,8 @@ export interface TaskFolderPlan {
   readonly repositories: ReadonlyArray<ProjectTrackedFolder>;
   /** Every tracked Git folder. None is linked into a plain project folder: a link is the original. */
   readonly trackedRepositories: ReadonlyArray<string>;
+  /** Tracked links to a tracked repository, linked to that repository's checkout in the folder. */
+  readonly aliases: ReadonlyArray<{ readonly path: string; readonly of: string }>;
   readonly unreachableRepositories: ReadonlyArray<string>;
   /** The project's own `worktreeLayout.create` makes the checkouts, whichever were selected. */
   readonly laysOutFolder: boolean;
@@ -659,6 +661,7 @@ const make = Effect.gen(function* () {
       string,
       { readonly folder: (typeof folders)[number]; readonly link: boolean }
     >();
+    const links = new Map<string, string>();
     for (const folder of folders) {
       const folderPath = path.resolve(folder.path);
       if (!sameFolderOnce) {
@@ -670,10 +673,15 @@ const make = Effect.gen(function* () {
         Effect.as(true),
         Effect.orElseSucceed(() => false),
       );
+      if (link) links.set(folderPath, identity);
       const earlier = kept.get(identity);
       if (earlier === undefined || (earlier.link && !link)) kept.set(identity, { folder, link });
     }
-    return yield* Effect.forEach(
+    const aliases = [...links].flatMap(([aliasPath, identity]) => {
+      const of = path.resolve(kept.get(identity)!.folder.path);
+      return of === aliasPath ? [] : [{ path: aliasPath, of }];
+    });
+    const classified = yield* Effect.forEach(
       [...kept.values()].map(({ folder }) => folder),
       (folder) => {
         const folderPath = path.resolve(folder.path);
@@ -688,13 +696,14 @@ const make = Effect.gen(function* () {
       },
       { concurrency: 8 },
     );
+    return { folders: classified, aliases };
   });
 
   const listFolders: TaskFolders["Service"]["listFolders"] = Effect.fn("TaskFolders.listFolders")(
     function* (projectId) {
       const project = yield* readProject("plan", projectId);
       const projectRoot = path.resolve(project.workspaceRoot);
-      return (yield* classifyFolders(project, false)).flatMap((folder) =>
+      return (yield* classifyFolders(project, false)).folders.flatMap((folder) =>
         folder.path === projectRoot ? [] : [{ path: folder.path, submodule: folder.submodule }],
       );
     },
@@ -703,7 +712,7 @@ const make = Effect.gen(function* () {
   const plan: TaskFolders["Service"]["plan"] = Effect.fn("TaskFolders.plan")(function* (input) {
     const project = yield* readProject("plan", input.projectId);
     const projectRoot = path.resolve(project.workspaceRoot);
-    const classified = yield* classifyFolders(project, true);
+    const { folders: classified, aliases } = yield* classifyFolders(project, true);
     const tracked = classified.filter(
       (folder) => folder.git && !folder.submodule && folder.path !== projectRoot,
     );
@@ -767,6 +776,12 @@ const make = Effect.gen(function* () {
       anchor,
       repositories: repositories.map(({ name, path: folderPath }) => ({ name, path: folderPath })),
       trackedRepositories: reachable.map((folder) => folder.path),
+      aliases: aliases.filter(
+        (alias) =>
+          alias.path !== anchor &&
+          isWithinRoot(path, alias.path, anchor) &&
+          reachable.some((folder) => folder.path === alias.of),
+      ),
       unreachableRepositories: unreachable,
       laysOutFolder: layout?.create !== undefined,
     };
@@ -1450,7 +1465,10 @@ const make = Effect.gen(function* () {
             )
             .pipe(Effect.onExit(recordBranch(taskPlan.projectRoot)));
         } else {
-          yield* linkFolder(taskPlan.projectRoot, empty.projectPath, taskPlan.trackedRepositories);
+          yield* linkFolder(taskPlan.projectRoot, empty.projectPath, [
+            ...taskPlan.trackedRepositories,
+            ...taskPlan.aliases.map((alias) => alias.path),
+          ]);
         }
         let finished = 0;
         // Whatever the project put at a skipped path also stands for the repositories inside it.
@@ -1506,6 +1524,19 @@ const make = Effect.gen(function* () {
           ).pipe(Effect.uninterruptible);
           const failed = exits.find(Exit.isFailure);
           if (failed !== undefined) return yield* Effect.failCause(failed.cause);
+        }
+        for (const alias of taskPlan.aliases) {
+          const checkout = created.find((repository) => repository.repositoryPath === alias.of);
+          const place = mapped(empty, alias.path);
+          if (
+            checkout === undefined ||
+            Option.isSome(yield* fileSystem.readLink(place).pipe(Effect.option)) ||
+            (yield* occupied(place)) ||
+            Exit.isFailure(yield* Effect.exit(requireNoLinkAbove(empty.root, place)))
+          )
+            continue;
+          yield* fileSystem.makeDirectory(path.dirname(place), { recursive: true });
+          yield* fileSystem.symlink(checkout.worktreePath, place);
         }
         const taskFolder = current();
         yield* store.put(taskFolder);

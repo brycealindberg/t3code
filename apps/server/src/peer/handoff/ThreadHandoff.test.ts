@@ -687,6 +687,7 @@ const linkFoldersHoldingApp = (
   unbornOnLaptop?: string,
   unknownThere?: string,
   onAnotherDrive?: string,
+  cloneWhereSubmoduleWas?: string,
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -716,6 +717,23 @@ const linkFoldersHoldingApp = (
       yield* git(unborn, ["init", "--quiet"]);
       yield* fileSystem.writeFileString(path.join(unborn, "draft.md"), "# draft\n");
       laptopTracked.push({ path: unborn, name: unbornOnLaptop });
+    }
+    if (cloneWhereSubmoduleWas !== undefined) {
+      const origin = path.join(root, "origin.git");
+      const clone = path.join(laptopApp, cloneWhereSubmoduleWas);
+      yield* fileSystem.writeFileString(
+        path.join(laptopApp, ".gitmodules"),
+        `[submodule "${cloneWhereSubmoduleWas}"]\n\tpath = ${cloneWhereSubmoduleWas}\n\turl = ${origin}\n`,
+      );
+      yield* fileSystem.writeFileString(
+        path.join(laptopApp, ".gitignore"),
+        `/${cloneWhereSubmoduleWas}/\n`,
+      );
+      yield* git(laptopApp, ["add", ".gitmodules", ".gitignore"]);
+      yield* git(laptopApp, ["commit", "--quiet", "-m", "Keep lib out"]);
+      yield* git(root, ["clone", "--quiet", origin, clone]);
+      yield* fileSystem.writeFileString(path.join(clone, "app.ts"), "export const version = 3;\n");
+      laptopTracked.push({ path: clone, name: cloneWhereSubmoduleWas });
     }
 
     const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
@@ -1122,6 +1140,11 @@ it.live.each([
     "vendor/lib",
     notPinned("vendor"),
   ],
+  [
+    "an uncommitted change in a submodule of a submodule",
+    "vendor/lib",
+    /Submodule vendor\/lib has uncommitted changes/,
+  ],
 ] as const)(
   "a task folder with a separate clone where a submodule belongs does not move with %s in it",
   ([work, pin, refusal]) =>
@@ -1141,15 +1164,18 @@ it.live.each([
           yield* fileSystem.rename(repo, path.join(folder, "app"));
         }
         const laptopApp = path.join(laptopFolder, "app");
-        yield* git(laptopApp, [
-          "-c",
-          "protocol.file.allow=always",
-          "submodule",
-          "add",
-          "--quiet",
-          origin,
-          pin,
-        ]);
+        const nested = work.includes("submodule of a submodule");
+        const addSubmodule = (cwd: string, url: string, place: string) =>
+          git(cwd, ["-c", "protocol.file.allow=always", "submodule", "add", "--quiet", url, place]);
+        if (nested) {
+          const vendorSource = path.join(root, "vendor-source");
+          yield* git(root, ["init", "--quiet", "--initial-branch=main", vendorSource]);
+          yield* addSubmodule(vendorSource, origin, "lib");
+          yield* git(vendorSource, ["commit", "--quiet", "-m", "Add lib"]);
+          yield* addSubmodule(laptopApp, vendorSource, "vendor");
+        } else {
+          yield* addSubmodule(laptopApp, origin, pin);
+        }
         yield* git(laptopApp, ["commit", "--quiet", "-m", "Add lib"]);
         const trackedIn = (folder: string) => [
           { path: path.join(folder, "app"), name: "app" },
@@ -1203,7 +1229,17 @@ it.live.each([
           yield* git(laterApp, ["add", ".gitignore"]);
           yield* git(laterApp, ["commit", "--quiet", "-m", "Keep lib out"]);
         }
-        if (pin === "vendor/lib") {
+        if (nested) {
+          yield* git(laterApp, [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+            "--quiet",
+          ]);
+        } else if (pin === "vendor/lib") {
           yield* git(root, ["init", "--quiet", ignored]);
           yield* git(ignored, [
             "-c",
@@ -1369,6 +1405,24 @@ it.live("a folder of repositories does not move without a repository on another 
       expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live(
+  "a folder of repositories does not move without a separate clone where a submodule was",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, b } = yield* linkFoldersHoldingApp(box, undefined, undefined, undefined, "lib");
+
+        const failure = yield* a.handoff
+          .start({ threadId, environmentId: box.environmentId })
+          .pipe(Effect.flip);
+        expect(failure).toMatchObject({ reason: "refused" });
+        expect(failure.message).toMatch(notPinned(""));
+        expect(failure.message).toContain("move it out of the project folder");
+        expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.each([

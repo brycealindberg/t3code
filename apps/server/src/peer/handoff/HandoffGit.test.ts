@@ -1411,6 +1411,22 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("finds the root of a repository whose folder name ends in a space", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { root } = yield* repos;
+        const spaced = path.join(yield* fileSystem.realPath(root), "app ");
+        yield* fileSystem.makeDirectory(path.join(spaced, "src"), { recursive: true });
+        yield* sh(spaced, ["init", "--quiet"]);
+
+        assert.equal(yield* handoff.repositoryRoot(path.join(spaced, "src")), spaced);
+      }),
+    ),
+  );
+
   it.effect("its undo keeps a branch that another checkout took since", () =>
     Effect.scoped(
       Effect.gen(function* () {

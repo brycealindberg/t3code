@@ -74,6 +74,7 @@ const folderPlan = (root: string, names: ReadonlyArray<string>): TaskFolders.Tas
   repositories: names.map((name) => ({ path: `${root}/${name}`, name })),
   trackedRepositories: names.map((name) => `${root}/${name}`),
   unreachableRepositories: [],
+  aliases: [],
   laysOutFolder: false,
 });
 
