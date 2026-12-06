@@ -41,6 +41,7 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
+import type { AddressedProject } from "../../../pullRequest/pullRequestTarget.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
@@ -766,6 +767,32 @@ describe("source control tools", () => {
       expect(commentsOnly.conversation?.truncated).toBe(false);
       const threadsOnly = yield* harness.call("pull_request_read", { include: ["threads"] });
       expect(threadsOnly.conversation?.truncated).toBe(true);
+    }),
+  );
+
+  it.effect("reads a tracked repository's PR from a project root with no remote", () =>
+    Effect.gen(function* () {
+      const asked: Array<PullRequestRef> = [];
+      const group: AddressedProject = {
+        ...makeProject(null),
+        trackedRepositories: [makeProject().repositoryIdentity!],
+      };
+      const harness = yield* makeHarness({
+        project: group,
+        pullRequests: {
+          detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
+          activity: () => Effect.succeed(activity),
+        },
+      });
+      yield* harness.call("pull_request_read", { repository: "T3Tools/T3Code", number: 7 });
+      expect(asked).toMatchObject([
+        { host: "github.com", repository: "t3tools/t3code", number: 7 },
+      ]);
+      const untracked = yield* harness
+        .call("pull_request_read", { repository: "acme/other", number: 7 })
+        .pipe(Effect.flip);
+      expect(untracked.message).toContain("Pass repository");
+      expect(untracked.message).not.toMatch(/\b(url|host)\b/i);
     }),
   );
 

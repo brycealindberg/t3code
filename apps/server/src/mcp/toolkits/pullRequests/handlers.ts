@@ -665,7 +665,7 @@ const make = Effect.gen(function* () {
 
   const projectRemoteUnresolved = new PullRequestForgeError({
     detail:
-      "This thread's project has no recognised remote, so its pull requests cannot be read here.",
+      "This thread's project has no recognised remote. Pass repository as owner/repo of a repository this project tracks.",
   });
 
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
