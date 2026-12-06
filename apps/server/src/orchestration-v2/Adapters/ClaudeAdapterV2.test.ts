@@ -11958,6 +11958,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* harness.hasPendingBackgroundWork,
           "a wakeup past the idle timeout must keep the session from being released",
         );
+        assert.deepStrictEqual(yield* harness.runtime.pendingBackgroundWorkReasons!, {
+          scheduled_wakeups: 1,
+        });
 
         yield* TestClock.adjust(firedAfter);
         yield* harness.offerAndWait(wakeTurnInit);
@@ -11996,6 +11999,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(harness.terminalEvents()[1]?.status, "completed");
         assert.equal(backgroundWorkHoldsCompletion(publishedRoster(harness)), rescheduled);
         assert.equal(yield* harness.hasPendingBackgroundWork, rescheduled);
+        assert.deepStrictEqual(
+          yield* harness.runtime.pendingBackgroundWorkReasons!,
+          rescheduled ? { scheduled_wakeups: 1 } : {},
+        );
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

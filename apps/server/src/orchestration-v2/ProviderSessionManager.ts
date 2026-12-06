@@ -1861,7 +1861,7 @@ export const layerWithOptions = (
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
           readonly generation: number;
-        }): Effect.fn.Return<void> {
+        }): Effect.fn.Return<true | undefined> {
           const current = yield* Ref.get(sessions);
           const key = sessionKey(input.providerSessionId);
           const entry = current.get(key);
@@ -1914,13 +1914,19 @@ export const layerWithOptions = (
               if (!shouldContinuePin) {
                 return;
               }
+              const reasons = hasPendingRuntimeWork
+                ? yield* (probedRuntime.pendingBackgroundWorkReasons ?? Effect.succeed({})).pipe(
+                    Effect.catchCause(() => Effect.succeed({})),
+                  )
+                : { delegated_child_awaiting_delivery: 1 };
               yield* Effect.logInfo("orchestration-v2.driver-session.idle-release-deferred", {
                 providerSessionId: input.providerSessionId,
                 pinnedForMs: now - pinnedSinceMs,
+                reasons,
               });
               // Recheck on this fiber; scheduleIdleReleaseInternal would interrupt it and self-deadlock.
               yield* Effect.sleep(Duration.millis(idleTimeoutFor(probedRuntime)));
-              return yield* releaseIfStillIdle(input);
+              return true;
             }
             yield* Effect.logWarning("orchestration-v2.driver-session.idle-release-pin-expired", {
               providerSessionId: input.providerSessionId,
@@ -1990,7 +1996,11 @@ export const layerWithOptions = (
         yield* cancelIdleFiber(entry.idleFiber);
         const generation = entry.idleGeneration + 1;
         const idleFiber = yield* Effect.sleep(Duration.millis(idleTimeoutFor(entry.runtime))).pipe(
-          Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
+          Effect.andThen(
+            releaseIfStillIdle({ providerSessionId, generation }).pipe(
+              Effect.repeat({ while: (deferred) => deferred === true }),
+            ),
+          ),
           Effect.forkIn(layerScope),
         );
         yield* Ref.update(sessions, (latest) => {

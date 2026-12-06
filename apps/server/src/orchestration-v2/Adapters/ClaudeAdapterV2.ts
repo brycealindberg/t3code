@@ -15966,6 +15966,32 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           return found && !unreadable ? ("empty" as const) : ("missing" as const);
         });
 
+        const pendingBackgroundWorkReasons = Effect.gen(function* () {
+          const pendingBackgroundTasks = [
+            ...(yield* Ref.get(pendingBackgroundTasksByNativeThread)).values(),
+          ].reduce((count, roster) => count + roster.size, 0);
+          const runningSubagents = [...(yield* Ref.get(sessionSubagentsByTaskId)).values()].filter(
+            (subagent) => subagent.task.status === "running",
+          ).length;
+          const wakeBuffersWithTurnMessages = [...(yield* Ref.get(wakeBuffers)).values()].filter(
+            (entry) =>
+              entry.messages.some(
+                (message) =>
+                  message.type === "user" ||
+                  message.type === "assistant" ||
+                  message.type === "result",
+              ),
+          ).length;
+          const counts = {
+            scheduled_wakeups: scheduledWakeupsByNativeThread.size,
+            held_turn_notifications: heldTurnNotificationsByNativeThread.size,
+            pending_background_tasks: pendingBackgroundTasks,
+            running_subagents: runningSubagents,
+            wake_buffers: wakeBuffersWithTurnMessages,
+          };
+          return Object.fromEntries(Object.entries(counts).filter(([, count]) => count > 0));
+        });
+
         const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
           instanceId: adapterOptions.instanceId,
           driver: CLAUDE_PROVIDER,
@@ -15977,38 +16003,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,
+          pendingBackgroundWorkReasons,
           hasPendingBackgroundWork: Effect.gen(function* () {
             // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.
-            if (
-              scheduledWakeupsByNativeThread.size > 0 ||
-              heldTurnNotificationsByNativeThread.size > 0
-            ) {
-              return true;
-            }
-            for (const roster of (yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()) {
-              if (roster.size > 0) {
-                return true;
-              }
-            }
-            for (const subagent of (yield* Ref.get(sessionSubagentsByTaskId)).values()) {
-              if (subagent.task.status === "running") {
-                return true;
-              }
-            }
-            const buffers = yield* Ref.get(wakeBuffers);
-            for (const entry of buffers.values()) {
-              if (
-                entry.messages.some(
-                  (message) =>
-                    message.type === "user" ||
-                    message.type === "assistant" ||
-                    message.type === "result",
-                )
-              ) {
-                return true;
-              }
-            }
-            return false;
+            return Object.keys(yield* pendingBackgroundWorkReasons).length > 0;
           }),
           // Untraced: the run's event stream calls this once per provider event.
           hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread, options) {

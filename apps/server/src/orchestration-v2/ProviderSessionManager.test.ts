@@ -34,10 +34,12 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
 
@@ -517,6 +519,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       readonly initialProviderItemIdentityVersion?: 2;
     }) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+    readonly pendingBackgroundWorkReasons?: Effect.Effect<Readonly<Record<string, number>>>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly canResumeAfterRestart?: boolean;
@@ -647,6 +650,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.hasPendingBackgroundWork === undefined
             ? {}
             : { hasPendingBackgroundWork: options.hasPendingBackgroundWork }),
+          ...(options.pendingBackgroundWorkReasons === undefined
+            ? {}
+            : { pendingBackgroundWorkReasons: options.pendingBackgroundWorkReasons }),
           ...(options.hasPendingBackgroundWorkForThread === undefined
             ? {}
             : {
@@ -723,6 +729,7 @@ function layerTest(input: {
     readonly paused: Deferred.Deferred<void>;
   };
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+  readonly pendingBackgroundWorkReasons?: Effect.Effect<Readonly<Record<string, number>>>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly canResumeAfterRestart?: boolean;
@@ -779,6 +786,9 @@ function layerTest(input: {
       ...(input.hasPendingBackgroundWork === undefined
         ? {}
         : { hasPendingBackgroundWork: input.hasPendingBackgroundWork }),
+      ...(input.pendingBackgroundWorkReasons === undefined
+        ? {}
+        : { pendingBackgroundWorkReasons: input.pendingBackgroundWorkReasons }),
       ...(input.hasPendingBackgroundWorkForThread === undefined
         ? {}
         : { hasPendingBackgroundWorkForThread: input.hasPendingBackgroundWorkForThread }),
@@ -5259,6 +5269,104 @@ it.effect(
             ),
             eventStreamsEnded,
           }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 rechecks a pinned idle session without nesting spans and logs its pin reasons",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const pending = yield* Ref.make(true);
+      const probes = yield* Queue.unbounded<boolean>();
+      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+      const releaseSpans: Array<Tracer.Span> = [];
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          if (span.name === "ProviderSessionManager.releaseIfStillIdle") releaseSpans.push(span);
+          return span;
+        },
+      });
+      const deferredReasons: Array<unknown> = [];
+      const logger = Logger.make(({ message }) => {
+        const [text, fields] = Array.isArray(message) ? message : [message];
+        if (text === "orchestration-v2.driver-session.idle-release-deferred") {
+          deferredReasons.push((fields as { readonly reasons?: unknown }).reasons);
+        }
+      });
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = yield* idAllocator.allocate.thread({
+          fixtureName: "provider-session-manager-pinned-recheck",
+          projectId: yield* idAllocator.allocate.project({
+            fixtureName: "provider-session-manager-pinned-recheck",
+          }),
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const nextIdleCheck = TestClock.adjust("1 minute").pipe(
+          Effect.andThen(
+            Effect.raceFirst(
+              Queue.take(probes).pipe(Effect.as("probed" as const)),
+              Queue.take(eventStreamsEnded).pipe(Effect.as("released" as const)),
+            ),
+          ),
+        );
+
+        for (let check = 0; check < 3; check += 1) {
+          assert.equal(yield* nextIdleCheck, "probed");
+        }
+        yield* Effect.yieldNow;
+        assert.deepStrictEqual(deferredReasons, [
+          { scheduled_wakeups: 1, running_subagents: 2 },
+          { scheduled_wakeups: 1, running_subagents: 2 },
+          { scheduled_wakeups: 1, running_subagents: 2 },
+        ]);
+        assert.equal(releaseSpans.length, 3);
+        const parents = releaseSpans.map((span) => Option.getOrUndefined(span.parent));
+        assert.isFalse(releaseSpans.some((span) => parents.includes(span)));
+        assert.deepStrictEqual(
+          releaseSpans.map((span) => span.status._tag),
+          ["Ended", "Ended", "Started"],
+        );
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        yield* Ref.set(pending, false);
+        assert.equal(yield* nextIdleCheck, "probed");
+        assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        assert.equal(deferredReasons.length, 3);
+        assert.isTrue(releaseSpans.every((span) => span.status._tag === "Ended"));
+      }).pipe(
+        Effect.withTracer(tracer),
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            backgroundTasksEndWithProcess: true,
+            hasPendingBackgroundWork: Ref.get(pending).pipe(
+              Effect.tap((value) => Queue.offer(probes, value)),
+            ),
+            pendingBackgroundWorkReasons: Effect.succeed({
+              scheduled_wakeups: 1,
+              running_subagents: 2,
+            }),
+            eventStreamsEnded,
+          }).pipe(Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false }))),
         ),
         Effect.scoped,
       );
