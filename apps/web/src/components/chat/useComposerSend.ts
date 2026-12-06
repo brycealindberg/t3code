@@ -75,6 +75,7 @@ import {
 } from "@t3tools/shared/composerContextClipboard";
 import { newMessageId, newThreadId } from "~/lib/utils";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { useSidebarCustomGroups } from "../../hooks/useSidebarCustomGroups";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
@@ -400,6 +401,7 @@ export function useComposerSend(input: ComposerSendInput) {
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
+  const customGroups = useSidebarCustomGroups();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
@@ -1625,13 +1627,12 @@ export function useComposerSend(input: ComposerSendInput) {
         submissionIntent === "background" && isLocalDraftThread
           ? scopeThreadRef(environmentId, threadIdForSend)
           : null;
-      // Read the live session, not the render snapshot: the draft is finalized away once the
-      // thread exists.
-      const checkoutPullRequestUrl = isLocalDraftThread
-        ? checkoutPullRequestUrlToLink(
-            draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
-          )
-        : null;
+      const draftSessionAtSend =
+        isLocalDraftThread && draftId !== null
+          ? useComposerDraftStore.getState().getDraftSession(draftId)
+          : null;
+      const checkoutPullRequestUrl = checkoutPullRequestUrlToLink(draftSessionAtSend);
+      const draftSidebarGroupId = draftSessionAtSend?.sidebarGroupId ?? null;
       if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
       const startPromise = startThreadTurn({
         environmentId,
@@ -1700,6 +1701,12 @@ export function useComposerSend(input: ComposerSendInput) {
           linkCheckoutPullRequest(
             scopeThreadRef(environmentId, threadIdForSend),
             checkoutPullRequestUrl,
+          );
+        }
+        if (draftSidebarGroupId) {
+          customGroups.assignThreads(
+            [scopedThreadKey(scopeThreadRef(environmentId, threadIdForSend))],
+            draftSidebarGroupId,
           );
         }
         setKeepFullHistory(routeThreadKey, false);

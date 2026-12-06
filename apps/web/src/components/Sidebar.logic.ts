@@ -228,6 +228,7 @@ export type SidebarCustomGroupHeaderMarker =
 
 export type SidebarListMarker =
   | "pinned-header"
+  | "new-custom-group-drop"
   | "active-placeholder"
   | "settled-placeholder"
   | "pinned-divider"
@@ -280,8 +281,15 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
   return section;
 }
 
+export type SidebarDropTargetSection = SidebarSection | "new-custom-group";
+
 type SidebarDropTarget = {
-  readonly section: "pinned" | "active" | "settled" | SidebarCustomGroupSection;
+  readonly section:
+    | "pinned"
+    | "active"
+    | "settled"
+    | SidebarCustomGroupSection
+    | "new-custom-group";
   readonly pinnedOrder: readonly string[];
   readonly activeOrder: readonly string[];
 };
@@ -295,20 +303,24 @@ export function resolveSidebarDropTarget(
   const overIndex = items.findIndex((item) => sidebarListItemId(item) === overId);
   if (activeIndex === -1 || overIndex === -1 || items[activeIndex]?.kind !== "thread") return null;
   const overItem = items[overIndex]!;
-  const hasCustomGroups = items.some(
-    (item) => item.kind === "marker" && customGroupIdFromMarker(item.marker) !== null,
+  const hasGroupTargets = items.some(
+    (item) =>
+      item.kind === "marker" &&
+      (customGroupIdFromMarker(item.marker) !== null || item.marker === "new-custom-group-drop"),
   );
   const moved = items.filter((_, index) => index !== activeIndex);
   moved.splice(overIndex, 0, items[activeIndex]!);
-  let section: SidebarSection;
-  if (overItem.kind === "marker" && customGroupIdFromMarker(overItem.marker) !== null) {
+  let section: SidebarDropTargetSection;
+  if (overItem.kind === "marker" && overItem.marker === "new-custom-group-drop") {
+    section = "new-custom-group";
+  } else if (overItem.kind === "marker" && customGroupIdFromMarker(overItem.marker) !== null) {
     section = sidebarCustomGroupSection(customGroupIdFromMarker(overItem.marker)!);
   } else if (overItem.kind === "thread" && customGroupIdFromSection(overItem.section) !== null) {
     section = overItem.section;
   } else if (
     overItem.kind === "marker" &&
     overItem.marker === "pinned-divider" &&
-    hasCustomGroups
+    hasGroupTargets
   ) {
     section = "active";
   } else {
@@ -317,11 +329,12 @@ export function resolveSidebarDropTarget(
   if (section === "working" || section === "snoozed") return null;
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
-  let currentSection: SidebarSection = "pinned";
+  let currentSection: SidebarDropTargetSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
       const customGroupId = customGroupIdFromMarker(item.marker);
       if (customGroupId !== null) currentSection = sidebarCustomGroupSection(customGroupId);
+      else if (item.marker === "new-custom-group-drop") currentSection = "new-custom-group";
       else if (item.marker === "pinned-divider") currentSection = "active";
       else if (
         item.marker === "working-header" ||
@@ -370,6 +383,12 @@ type SidebarThreadDropPlan =
       readonly unsettle: boolean;
       readonly unsnooze: boolean;
     }
+  | {
+      readonly kind: "create-group-and-assign";
+      readonly unpin: boolean;
+      readonly unsettle: boolean;
+      readonly unsnooze: boolean;
+    }
   | { readonly kind: "settle" };
 
 export type SidebarDropVerb =
@@ -383,10 +402,10 @@ export type SidebarDropVerb =
 
 export function resolveSidebarDropVerb(
   from: SidebarSection,
-  to: SidebarSection | null,
+  to: SidebarDropTargetSection | null,
 ): SidebarDropVerb | null {
   if (to === null || to === from || to === "working" || to === "snoozed") return null;
-  if (customGroupIdFromSection(to) !== null) return "group";
+  if (to === "new-custom-group" || customGroupIdFromSection(to) !== null) return "group";
   if (to === "pinned") return "pin";
   if (to === "settled") return "settle";
   if (customGroupIdFromSection(from) !== null) return "ungroup";
@@ -473,9 +492,23 @@ export function planSidebarThreadDrop(input: {
     activeReorderableKeys,
   } = input;
   const targetCustomGroupId = customGroupIdFromSection(target.section);
-  if (activeSection === "working" && targetCustomGroupId === null) return { kind: "none" };
+  if (
+    activeSection === "working" &&
+    targetCustomGroupId === null &&
+    target.section !== "new-custom-group"
+  ) {
+    return { kind: "none" };
+  }
   if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
     return { kind: "none" };
+  }
+  if (target.section === "new-custom-group") {
+    return {
+      kind: "create-group-and-assign",
+      unpin: activePinned,
+      unsettle: activeSettled,
+      unsnooze: activeSection === "snoozed",
+    };
   }
   if (targetCustomGroupId !== null) {
     if (activeSection === target.section) return { kind: "none" };

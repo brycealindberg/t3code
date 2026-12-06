@@ -1818,7 +1818,11 @@ describe("sidebar custom thread groups", () => {
         const btn = document.querySelector<HTMLElement>(
           '[data-testid="sidebar-custom-group-toggle-grp-top"]',
         );
-        expect(btn?.className).toContain("bg-primary/10");
+        expect(btn?.dataset.dropTarget).toBe("true");
+        const secondBtn = document.querySelector<HTMLElement>(
+          '[data-testid="sidebar-custom-group-toggle-grp-second"]',
+        );
+        expect(secondBtn?.className).toContain("border-dashed");
       },
     );
 
@@ -1843,7 +1847,7 @@ describe("sidebar custom thread groups", () => {
         const btn = document.querySelector<HTMLElement>(
           '[data-testid="sidebar-custom-group-toggle-grp-second"]',
         );
-        expect(btn?.className).toContain("bg-primary/10");
+        expect(btn?.dataset.dropTarget).toBe("true");
       },
     );
 
@@ -1862,6 +1866,10 @@ describe("sidebar custom thread groups", () => {
       () =>
         document.querySelector<HTMLElement>(`li[data-thread-item="${envA}:${activeSecond.id}"]`)!,
       () => {
+        const sourceBtn = document.querySelector<HTMLElement>(
+          '[data-testid="sidebar-custom-group-toggle-grp-top"]',
+        );
+        expect(sourceBtn?.dataset.dropTarget).toBeUndefined();
         const divider = document.querySelector<HTMLElement>(
           '[data-testid="sidebar-pinned-divider"]',
         );
@@ -1886,7 +1894,7 @@ describe("sidebar custom thread groups", () => {
         const btn = document.querySelector<HTMLElement>(
           '[data-testid="sidebar-custom-group-toggle-grp-second"]',
         );
-        expect(btn?.className).toContain("bg-primary/10");
+        expect(btn?.dataset.dropTarget).toBe("true");
       },
     );
 
@@ -1917,7 +1925,7 @@ describe("sidebar custom thread groups", () => {
         const btn = document.querySelector<HTMLElement>(
           '[data-testid="sidebar-custom-group-toggle-grp-top"]',
         );
-        expect(btn?.className).toContain("bg-primary/10");
+        expect(btn?.dataset.dropTarget).toBe("true");
       },
     );
 
@@ -1927,5 +1935,178 @@ describe("sidebar custom thread groups", () => {
         [`${envA}:${workingThread.id}`]: "grp-second",
         [`${envA}:${activeThread.id}`]: "grp-top",
       });
+  });
+
+  it("supports accessible group header actions and dragging a thread onto New group", async () => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const initialUi = useUiStateStore.getState();
+    const previousSettings = getClientSettings();
+    stack.defer(() => {
+      useUiStateStore.setState(initialUi, true);
+      __setClientSettingsForTests(previousSettings);
+      __resetSidebarCustomGroupSyncForTests();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(usePrimaryEnvironmentId).mockReset();
+      vi.mocked(useConnectedEnvironmentIds).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useEnvironmentScope).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+      vi.mocked(readLocalApi).mockReset();
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarWorkingShelfEnabled: true,
+      boringSidebarEnabled: false,
+    });
+    __resetSidebarCustomGroupSyncForTests();
+    const envA = EnvironmentId.make("local");
+    const projA = { ...project("alpha"), environmentId: envA };
+    const activeThread = makeThreadFixture({
+      environmentId: envA,
+      projectId: projA.id,
+      id: ThreadId.make("ux-active"),
+      title: "Group UX thread",
+      runtime: null,
+    });
+    const startThread = vi.fn().mockResolvedValue(null);
+
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(null);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([envA]);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [envA, { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig],
+      ]),
+    );
+    vi.mocked(useProjects).mockReturnValue([projA]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([activeThread]);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: scopeProjectRef(envA, projA.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: startThread,
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    useUiStateStore.setState({
+      ...initialUi,
+      sidebarProjectScopeKeys: [],
+      sidebarEnvironmentScopeIds: [],
+      sidebarStatusFilterBuckets: [],
+      sidebarCustomGroupExpandedById: { "grp-ux": true },
+      sidebarLocalThreadGroups: [{ id: "grp-ux", name: "UX Queue" }],
+      sidebarLocalThreadGroupAssignments: {},
+    });
+
+    const showContextMenu = vi.fn().mockResolvedValue(null);
+    vi.mocked(readLocalApi).mockReturnValue({
+      contextMenu: { show: showContextMenu },
+    } as never);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+        <CustomGroupNameDialogHost />
+      </RegistryContext.Provider>,
+    );
+
+    await userEvent.click(screen.getByTestId("sidebar-custom-group-menu-grp-ux"));
+    await expect.poll(() => showContextMenu.mock.calls.length).toBe(1);
+    const menuItems = (showContextMenu.mock.calls[0]?.[0] ?? []) as Array<{ id: string }>;
+    expect(menuItems.map((item) => item.id)).toContain("new-thread");
+    expect(menuItems.map((item) => item.id)).toContain("rename");
+
+    await userEvent.click(screen.getByTestId("sidebar-custom-group-new-thread-grp-ux"));
+    expect(startThread).toHaveBeenCalledWith(scopeProjectRef(envA, projA.id), {
+      sidebarGroupId: "grp-ux",
+    });
+
+    const activeRow = document.querySelector<HTMLElement>(
+      `li[data-thread-item="${envA}:${activeThread.id}"] [data-testid="sidebar-row-card"]`,
+    )!;
+    const startBox = activeRow.getBoundingClientRect();
+    activeRow.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        isPrimary: true,
+        button: 0,
+        buttons: 1,
+        pointerId: 2,
+        clientX: startBox.left + startBox.width / 2,
+        clientY: startBox.top + startBox.height / 2,
+      }),
+    );
+    document.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        cancelable: true,
+        isPrimary: true,
+        button: 0,
+        buttons: 1,
+        pointerId: 2,
+        clientX: startBox.left + startBox.width / 2,
+        clientY: startBox.top + startBox.height / 2 - 12,
+      }),
+    );
+    await vi.waitFor(() => {
+      const box = document.querySelector<HTMLElement>(
+        '[data-testid="sidebar-new-custom-group-drop-box"]',
+      );
+      expect(box).not.toBeNull();
+      const targetBox = box!.getBoundingClientRect();
+      document.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          isPrimary: true,
+          button: 0,
+          buttons: 1,
+          pointerId: 2,
+          clientX: targetBox.left + targetBox.width / 2,
+          clientY: targetBox.top + targetBox.height / 2,
+        }),
+      );
+      expect(box!.className).toContain("bg-primary/15");
+    });
+    const finalBox = document
+      .querySelector<HTMLElement>('[data-testid="sidebar-new-custom-group-drop-box"]')!
+      .getBoundingClientRect();
+    document.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        cancelable: true,
+        isPrimary: true,
+        button: 0,
+        buttons: 0,
+        pointerId: 2,
+        clientX: finalBox.left + finalBox.width / 2,
+        clientY: finalBox.top + finalBox.height / 2,
+      }),
+    );
+
+    const input = page.getByLabelText("Group name");
+    await expect.element(input).toBeVisible();
+    await userEvent.fill(input, "Dropped Group");
+    await userEvent.click(page.getByRole("button", { name: "Create group" }));
+
+    await expect
+      .poll(() => {
+        const state = useUiStateStore.getState();
+        const created = state.sidebarLocalThreadGroups.find((g) => g.name === "Dropped Group");
+        return created
+          ? state.sidebarLocalThreadGroupAssignments[`${envA}:${activeThread.id}`] === created.id
+          : false;
+      })
+      .toBe(true);
   });
 });

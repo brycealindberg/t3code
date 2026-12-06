@@ -1781,4 +1781,19 @@ describe("composerDraftStore checkout pull request", () => {
 
     expect(toLink()).toBeNull();
   });
+
+  it("persists sidebarGroupId across project switches and clears when set to null", () => {
+    const otherProjectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, ProjectId.make("project-other"));
+    store().setProjectDraftThreadId(projectRef, draftId, {
+      threadId,
+      sidebarGroupId: "group-release",
+    });
+    expect(store().getDraftSession(draftId)?.sidebarGroupId).toBe("group-release");
+
+    store().setDraftThreadContext(draftId, { projectRef: otherProjectRef });
+    expect(store().getDraftSession(draftId)?.sidebarGroupId).toBe("group-release");
+
+    store().setDraftThreadContext(draftId, { sidebarGroupId: null });
+    expect(store().getDraftSession(draftId)?.sidebarGroupId ?? null).toBeNull();
+  });
 });

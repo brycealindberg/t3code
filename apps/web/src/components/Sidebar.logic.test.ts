@@ -1154,5 +1154,67 @@ describe("custom group drag targeting and planning", () => {
 
     expect(resolveSidebarDropVerb("working", "custom-group:grp-1")).toBe("group");
     expect(resolveSidebarDropVerb("custom-group:grp-2", "active")).toBe("ungroup");
+
+    const itemsWithNewGroupDrop: SidebarListItem[] = [
+      { kind: "marker", marker: "pinned-header" },
+      { kind: "thread", key: "env-a:p1", section: "pinned" },
+      { kind: "marker", marker: "custom-group-header:grp-1" },
+      { kind: "marker", marker: "new-custom-group-drop" },
+      { kind: "marker", marker: "pinned-divider" },
+      { kind: "thread", key: "env-b:a1", section: "active" },
+      { kind: "marker", marker: "working-header" },
+      { kind: "thread", key: "env-b:w1", section: "working" },
+      { kind: "marker", marker: "settled-header" },
+    ];
+    const workingToNewGroup = resolveSidebarDropTarget(
+      itemsWithNewGroupDrop,
+      "env-b:w1",
+      sidebarMarkerId("new-custom-group-drop"),
+    );
+    expect(workingToNewGroup?.section).toBe("new-custom-group");
+    expect(
+      planSidebarThreadDrop({
+        activeKey: "env-b:w1",
+        activeSection: "working",
+        target: workingToNewGroup!,
+        pinnedOrder: ["env-a:p1"],
+        pinnedKeysById: new Map(),
+        activeOrder: ["env-b:a1"],
+        activeKeysById: new Map(),
+        activeTimeOrdered: true,
+      }),
+    ).toEqual({
+      kind: "create-group-and-assign",
+      unpin: false,
+      unsettle: false,
+      unsnooze: false,
+    });
+
+    const pinnedToNewGroup = resolveSidebarDropTarget(
+      itemsWithNewGroupDrop,
+      "env-a:p1",
+      sidebarMarkerId("new-custom-group-drop"),
+    );
+    expect(
+      planSidebarThreadDrop({
+        activeKey: "env-a:p1",
+        activeSection: "pinned",
+        activePinned: true,
+        target: pinnedToNewGroup!,
+        pinnedOrder: ["env-a:p1"],
+        pinnedKeysById: new Map(),
+        activeOrder: ["env-b:a1"],
+        activeKeysById: new Map(),
+        activeTimeOrdered: true,
+      }),
+    ).toEqual({
+      kind: "create-group-and-assign",
+      unpin: true,
+      unsettle: false,
+      unsnooze: false,
+    });
+
+    expect(resolveSidebarDropVerb("working", "new-custom-group")).toBe("group");
+    expect(resolveSidebarDropVerb("active", "new-custom-group")).toBe("group");
   });
 });

@@ -42,7 +42,9 @@ function layout(
           item.section.startsWith("custom-group:")
             ? cardHeight
             : 36) * scale
-        : item.marker === "pinned-header" || item.marker === "pinned-divider"
+        : item.marker === "pinned-header" ||
+            item.marker === "pinned-divider" ||
+            item.marker === "new-custom-group-drop"
           ? 0
           : (item.marker.endsWith("placeholder") ? 0 : 32) * scale;
     const rect = { top, height, bottom: top + height, left: 0, right: 260, width: 260 };
@@ -363,6 +365,80 @@ describe("sidebar collision detection", () => {
     expect(at(224)).toBe("custom-group:grp-only");
     expect(at(245)).toBe("active");
   });
+
+  it("targets the new-custom-group-drop zone by pointer position between custom groups and Active", () => {
+    const items = [
+      pinnedHeader,
+      marker("custom-group-header:grp-1"),
+      marker("new-custom-group-drop"),
+      divider,
+      thread("a1", "active"),
+      settledHeader,
+      marker("settled-placeholder"),
+    ];
+    const { rects, activeIndex } = layout(items, "a1", "a1");
+    const sourceRect = rects[activeIndex]!;
+    const liveTopById: Record<string, number> = {
+      [sidebarMarkerId("pinned-header")]: 0,
+      [sidebarMarkerId("custom-group-header:grp-1")]: 24,
+      [sidebarMarkerId("new-custom-group-drop")]: 58,
+      [sidebarMarkerId("pinned-divider")]: 95,
+      a1: 120,
+      [sidebarMarkerId("settled-header")]: 240,
+      [sidebarMarkerId("settled-placeholder")]: 272,
+    };
+    const droppableRects = new Map(
+      items.map((item, index) => [sidebarListItemId(item), rects[index]!]),
+    );
+    const droppableContainers = items.map((item, index) => {
+      const id = sidebarListItemId(item);
+      const top = liveTopById[id] ?? rects[index]!.top;
+      const height = rects[index]!.height;
+      return {
+        id,
+        data: { current: {} },
+        disabled: false,
+        rect: { current: { ...rects[index]!, top, bottom: top + height } },
+        node: {
+          current: {
+            getBoundingClientRect: () => ({
+              ...rects[index]!,
+              top,
+              bottom: top + height,
+              x: rects[index]!.left,
+              y: top,
+            }),
+          },
+        },
+      };
+    });
+    const detect = createSidebarCollisionDetection(() => true, { items, activationY: 160 });
+    const hitAt = (pointerY: number) => {
+      const clampedTop = Math.max(24, pointerY - sourceRect.height / 2);
+      const collisionRect = {
+        ...sourceRect,
+        top: clampedTop,
+        bottom: clampedTop + sourceRect.height,
+      };
+      return detect({
+        ...collisionArgs(),
+        active: {
+          id: "a1",
+          data: { current: {} },
+          rect: { current: { initial: sourceRect, translated: collisionRect } },
+        },
+        collisionRect,
+        droppableRects,
+        droppableContainers,
+        pointerCoordinates: { x: 100, y: pointerY },
+      } as unknown as Parameters<typeof detect>[0])[0]?.id;
+    };
+
+    expect(hitAt(10)).toBe(sidebarMarkerId("pinned-header"));
+    expect(hitAt(40)).toBe(sidebarMarkerId("custom-group-header:grp-1"));
+    expect(hitAt(72)).toBe(sidebarMarkerId("new-custom-group-drop"));
+    expect(hitAt(150)).toBe("a1");
+  });
 });
 
 describe("sidebar drag projection", () => {
@@ -564,5 +640,29 @@ describe("custom group drag projection", () => {
       sidebarMarkerId("custom-group-header:expanded"),
     );
     expect(overExpanded.get(sidebarMarkerId("pinned-divider"))?.y).toBe(83);
+  });
+
+  it("projects the new-custom-group-drop zone without shifting other sections", () => {
+    const items = [
+      pinnedHeader,
+      marker("custom-group-header:grp-1"),
+      marker("new-custom-group-drop"),
+      divider,
+      thread("a1", "active"),
+      settledHeader,
+      marker("settled-placeholder"),
+    ];
+    const overNewGroup = preview(
+      {
+        items,
+        settledOrder: [],
+        settledExpanded: false,
+        expandedCustomGroupIds: new Set(),
+      },
+      "a1",
+      sidebarMarkerId("new-custom-group-drop"),
+    );
+    expect(overNewGroup.get(sidebarMarkerId("custom-group-header:grp-1"))).toEqual(stationary);
+    expect(overNewGroup.get(sidebarMarkerId("pinned-divider"))?.y).toBe(36);
   });
 });

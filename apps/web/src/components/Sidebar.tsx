@@ -242,6 +242,7 @@ import {
   useSnoozeWakeClock,
   threadShortcutContext,
   useThreadJumpHintsVisible,
+  type SidebarDropTargetSection,
   type SidebarListItem,
   type SidebarSection,
 } from "./Sidebar.logic";
@@ -322,6 +323,7 @@ import {
 import { requestCustomGroupName } from "./sidebar/CustomGroupNameDialog";
 import {
   SidebarDragBoundary,
+  SidebarNewGroupDropTarget,
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
@@ -1236,7 +1238,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readonly activeSection: SidebarSection;
     readonly occurredAt: string;
     readonly activationY: number | null;
-    readonly targetSection: SidebarSection | null;
+    readonly targetSection: SidebarDropTargetSection | null;
     readonly contextDrag: boolean;
   } | null>(null);
   const [draggedGroupState, setDraggedGroupState] = useState<{
@@ -1628,6 +1630,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const cancelCustomGroupRename = useStableCallback(() => {
     setRenamingGroupId(null);
   });
+  const startThreadInCustomGroup = useStableCallback((group: SidebarThreadGroup) => {
+    if (isMobile) setOpenMobile(false);
+    const targetProjectRef =
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: boringSidebarEnabled ? [] : scopedProjectGroups,
+        scopedEnvironmentIds,
+        viewed: newThreadContext.activeThread ?? newThreadContext.activeDraftThread,
+      }) ??
+      resolveThreadActionProjectRef({
+        ...newThreadContext,
+        activeThread: newThreadContext.activeThread ?? undefined,
+      }) ??
+      newThreadContext.defaultProjectRef ??
+      (projects[0] ? scopeProjectRef(projects[0].environmentId, projects[0].id) : null);
+    if (!targetProjectRef) return;
+    void handleNewThread(targetProjectRef, { sidebarGroupId: group.id });
+  });
   const handleCustomGroupContextMenu = useStableCallback(
     (group: SidebarThreadGroup, position: { x: number; y: number }, source: ContextMenuSource) => {
       const api = readLocalApi();
@@ -1640,7 +1660,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             [
-              { id: "rename", label: gt`Rename group`, icon: "pencil" },
+              ...(projects.length > 0
+                ? [{ id: "new-thread", label: gt`New thread in group`, icon: "plus" as const }]
+                : []),
+              {
+                id: "rename",
+                label: gt`Rename group`,
+                icon: "pencil",
+                separatorBefore: projects.length > 0,
+              },
               {
                 id: "move-up",
                 label: gt`Move up`,
@@ -1674,6 +1702,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
         switch (clicked.value) {
+          case "new-thread":
+            startThreadInCustomGroup(group);
+            return;
           case "rename":
             startCustomGroupRename(group);
             return;
@@ -2226,11 +2257,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     };
   };
 
-  const hasVisibleCustomGroups = visibleCustomGroupSections.length > 0;
-  const isContextDrag =
-    (projectFolders !== null && !hasVisibleCustomGroups) ||
-    dragState?.contextDrag === true ||
-    (dragState?.activeSection === "working" && !hasVisibleCustomGroups);
+  const isContextDrag = dragState?.contextDrag === true;
   const dragTargetSection = isContextDrag ? null : (dragState?.targetSection ?? null);
   const finishThreadDrag = (started: boolean) => {
     dragSensorRef.current = null;
@@ -2484,6 +2511,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ...rowsOf(groupSection.visibleThreads, sidebarCustomGroupSection(groupSection.group.id)),
       );
     }
+    items.push({ kind: "marker", marker: "new-custom-group-drop" });
     items.push({ kind: "marker", marker: "pinned-divider" });
     const activeRows = rowsOf(activeThreads, "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
@@ -2635,7 +2663,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         });
         if (projectFolders !== null) {
           return (
-            plan.kind === "assign-group" || (plan.kind === "move-active" && plan.ungroup === true)
+            plan.kind === "assign-group" ||
+            plan.kind === "create-group-and-assign" ||
+            (plan.kind === "move-active" && plan.ungroup === true)
           );
         }
         return plan.kind !== "none";
@@ -2683,6 +2713,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (
       projectFolders !== null &&
       plan.kind !== "assign-group" &&
+      plan.kind !== "create-group-and-assign" &&
       !(plan.kind === "move-active" && plan.ungroup)
     ) {
       return;
@@ -2692,7 +2723,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const draggedKeys = isMultiDrag
       ? [...selectedThreadKeys].filter((key) => threadByKey.has(key))
       : [activeKey];
-    if (plan.kind === "assign-group") {
+    if (plan.kind === "assign-group" || plan.kind === "create-group-and-assign") {
       const draggedThreads = draggedKeys.flatMap((key) => {
         const candidate = threadByKey.get(key);
         return candidate ? [candidate] : [];
@@ -2703,29 +2734,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           candidate.settledOverride === "settled" ||
           sectionByThreadKey.get(threadShellKey(candidate)) === "snoozed",
       );
-      if (threadsNeedingOps.length === 0) {
-        customGroups.assignThreads(draggedKeys, plan.groupId);
-        if (isMultiDrag) useThreadSelectionStore.getState().clearSelection();
-        return;
-      }
-      if (!checkThreadOperations(threadsNeedingOps)) return;
-      customGroups.assignThreads(draggedKeys, plan.groupId);
-      if (isMultiDrag) useThreadSelectionStore.getState().clearSelection();
-      const drop: SidebarOptimisticDrop | null =
-        plan.unpin || plan.unsettle || plan.unsnooze
-          ? {
-              key: activeKey,
-              sourceSection: activeSection,
-              section: sidebarCustomGroupSection(plan.groupId),
-              occurredAt: new Date().toISOString(),
-              clearsSnooze: plan.unsnooze,
-              order: null,
-              keysAtDrop: new Map(),
-              assignedKeys: new Map(),
-            }
-          : null;
-      if (drop !== null) setOptimisticDrop(drop);
-      void (async () => {
+      if (threadsNeedingOps.length > 0 && !checkThreadOperations(threadsNeedingOps)) return;
+      const runUnparkOps = async (drop: SidebarOptimisticDrop | null) => {
+        if (drop !== null) setOptimisticDrop(drop);
         const run = async (
           operation: Promise<AtomCommandResult<unknown, unknown>>,
           title: string,
@@ -2764,7 +2775,49 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           )
             return;
         }
-      })();
+      };
+      if (plan.kind === "create-group-and-assign") {
+        void (async () => {
+          const name = await requestCustomGroupName({ mode: "create" });
+          if (!name) return;
+          const created = customGroups.createGroup(name, draggedKeys);
+          if (!created) return;
+          if (isMultiDrag) useThreadSelectionStore.getState().clearSelection();
+          if (threadsNeedingOps.length === 0) return;
+          const drop: SidebarOptimisticDrop | null =
+            plan.unpin || plan.unsettle || plan.unsnooze
+              ? {
+                  key: activeKey,
+                  sourceSection: activeSection,
+                  section: sidebarCustomGroupSection(created.id),
+                  occurredAt: new Date().toISOString(),
+                  clearsSnooze: plan.unsnooze,
+                  order: null,
+                  keysAtDrop: new Map(),
+                  assignedKeys: new Map(),
+                }
+              : null;
+          await runUnparkOps(drop);
+        })();
+        return;
+      }
+      customGroups.assignThreads(draggedKeys, plan.groupId);
+      if (isMultiDrag) useThreadSelectionStore.getState().clearSelection();
+      if (threadsNeedingOps.length === 0) return;
+      const drop: SidebarOptimisticDrop | null =
+        plan.unpin || plan.unsettle || plan.unsnooze
+          ? {
+              key: activeKey,
+              sourceSection: activeSection,
+              section: sidebarCustomGroupSection(plan.groupId),
+              occurredAt: new Date().toISOString(),
+              clearsSnooze: plan.unsnooze,
+              order: null,
+              keysAtDrop: new Map(),
+              assignedKeys: new Map(),
+            }
+          : null;
+      void runUnparkOps(drop);
       return;
     }
     if (
@@ -2800,6 +2853,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
     )
       return;
+    if (target.section === "new-custom-group") return;
     const drop = {
       key: activeKey,
       sourceSection: activeSection,
@@ -4475,6 +4529,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           (section) => section.group.id === markerCustomGroupId,
                         );
                         if (groupSection) {
+                          const groupSectionKey = sidebarCustomGroupSection(groupSection.group.id);
+                          const isSourceGroup = from === groupSectionKey;
                           items.push(
                             <SidebarCustomGroupHeader
                               key={`custom-group:${groupSection.group.id}`}
@@ -4483,14 +4539,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               threads={groupSection.threads}
                               now={snoozeNow}
                               dragging={from !== null}
+                              isSourceGroup={isSourceGroup}
                               reorderDisabled={
                                 renamingGroupId !== null ||
                                 visibleCustomGroupSections.length <= 1 ||
                                 dragState !== null
                               }
                               isDropTarget={
-                                dragTargetSection ===
-                                  sidebarCustomGroupSection(groupSection.group.id) ||
+                                (!isSourceGroup && dragTargetSection === groupSectionKey) ||
                                 (draggedGroupState !== null &&
                                   draggedGroupState.activeGroupId !== groupSection.group.id &&
                                   draggedGroupState.targetGroupId === groupSection.group.id)
@@ -4500,6 +4556,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 renamingGroupId === groupSection.group.id ? renamingGroupName : ""
                               }
                               onToggle={customGroups.toggleGroupExpanded}
+                              {...(projects.length > 0
+                                ? { onNewThread: startThreadInCustomGroup }
+                                : {})}
                               onRenameNameChange={setRenamingGroupName}
                               onCommitRename={commitCustomGroupRename}
                               onCancelRename={cancelCustomGroupRename}
@@ -4516,8 +4575,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               key="pinned-header"
                               marker="pinned-header"
                               label={gt({ context: "sidebar section" })`Pinned`}
-                              visible={from !== null && projectFolders === null}
+                              visible={
+                                from !== null && from !== "working" && projectFolders === null
+                              }
                               isDropTarget={dragTargetSection === "pinned"}
+                            />,
+                          );
+                          break;
+                        case "new-custom-group-drop":
+                          items.push(
+                            <SidebarNewGroupDropTarget
+                              key="new-custom-group-drop"
+                              label={gt`New group`}
+                              visible={from !== null}
+                              isDropTarget={dragTargetSection === "new-custom-group"}
+                              inFlow={projectFolders !== null}
                             />,
                           );
                           break;
@@ -4529,6 +4601,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               label={gt({ context: "sidebar section" })`Active`}
                               visible={
                                 from !== null &&
+                                from !== "working" &&
                                 (projectFolders === null || customGroupIdFromSection(from) !== null)
                               }
                               isDropTarget={dragTargetSection === "active"}
@@ -4543,6 +4616,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               label={gt({ context: "sidebar section" })`Active`}
                               showHint={
                                 from !== null &&
+                                from !== "working" &&
                                 (activeThreads.length === 0 ||
                                   (from === "active" &&
                                     activeThreads.length === 1 &&
@@ -4593,7 +4667,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               )}
                               label={gt({ context: "sidebar section" })`Settled`}
                               count={settledCount}
-                              dragging={from !== null}
+                              dragging={from !== null && from !== "working"}
                               isDropTarget={dragTargetSection === "settled"}
                               toggle={{
                                 expanded: settledShelfExpanded,
@@ -4610,6 +4684,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               label={gt({ context: "sidebar section" })`Settled`}
                               showHint={
                                 from !== null &&
+                                from !== "working" &&
                                 (renderedSettledThreads.length === 0 ||
                                   (from === "settled" &&
                                     renderedSettledThreads.length === 1 &&

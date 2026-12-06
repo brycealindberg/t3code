@@ -7,7 +7,7 @@ import {
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigate } from "@tanstack/react-router";
@@ -20,6 +20,7 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import type { ComposerHandleRef } from "../../composerHandleContext";
+import { useSidebarCustomGroups } from "../../hooks/useSidebarCustomGroups";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
 import type { buildMessageContext } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -81,6 +82,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     setThreadError,
   } = input;
   const navigate = useNavigate();
+  const customGroups = useSidebarCustomGroups();
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -158,8 +160,14 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
           clearedDraftSnapshot &&
         appAtomRegistry.get(fanoutSelectionsAtom) === submittedSelections;
       setThreadError(threadId, null);
+      const draftSidebarGroupId =
+        draftId === null
+          ? null
+          : (useComposerDraftStore.getState().getDraftSession(draftId)?.sidebarGroupId ?? null);
+      const startedThreadKeys: string[] = [];
       const starts = Promise.all(
         targets.map(async (target) => {
+          let launchedThreadId: ThreadId | null = null;
           const started = await startFanoutThread({
             retryKey: JSON.stringify([
               routeThreadKey,
@@ -172,6 +180,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
             start: (targetThreadId) => {
+              launchedThreadId = targetThreadId;
               return startThreadTurn({
                 environmentId,
                 input: {
@@ -219,14 +228,23 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
               }),
           });
-          if (started) startedCount += 1;
-          else failedSelections.push(target.selection);
+          if (started) {
+            startedCount += 1;
+            if (launchedThreadId !== null) {
+              startedThreadKeys.push(
+                scopedThreadKey(scopeThreadRef(environmentId, launchedThreadId)),
+              );
+            }
+          } else failedSelections.push(target.selection);
         }),
       );
       sendInFlightRef.current = false;
       resetLocalDispatch();
       releasedComposer = true;
       await starts;
+      if (draftSidebarGroupId && startedThreadKeys.length > 0) {
+        customGroups.assignThreads(startedThreadKeys, draftSidebarGroupId);
+      }
       if (startedCount > 0) {
         toastManager.add(
           stackedThreadToast({

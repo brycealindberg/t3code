@@ -1,8 +1,7 @@
 import { normalizeSidebarThreadGroupName } from "@t3tools/client-runtime/state/thread-groups";
 import { MAX_SIDEBAR_THREAD_GROUP_NAME_LENGTH } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { useId, useState } from "react";
-import { create } from "zustand";
+import { useId, useState, useSyncExternalStore } from "react";
 
 import { Button } from "../ui/button";
 import {
@@ -18,40 +17,65 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 
 interface CustomGroupNameRequest {
+  readonly id: number;
   readonly mode: "create" | "rename";
   readonly initialName: string;
   readonly resolve: (name: string | null) => void;
 }
 
-const useCustomGroupNameRequest = create<{ request: CustomGroupNameRequest | null }>(() => ({
-  request: null,
-}));
+let nextRequestId = 1;
+let currentRequest: CustomGroupNameRequest | null = null;
+const hostListeners = new Set<() => void>();
+
+function notifyHostListeners() {
+  for (const listener of hostListeners) listener();
+}
+
+function readCustomGroupNameRequest(): CustomGroupNameRequest | null {
+  return currentRequest;
+}
+
+function subscribeCustomGroupNameHost(listener: () => void): () => void {
+  hostListeners.add(listener);
+  return () => {
+    hostListeners.delete(listener);
+    if (hostListeners.size === 0) {
+      finishCustomGroupNameRequest(null);
+    }
+  };
+}
 
 export function requestCustomGroupName(options?: {
   readonly mode?: "create" | "rename";
   readonly initialName?: string;
 }): Promise<string | null> {
-  useCustomGroupNameRequest.getState().request?.resolve(null);
+  currentRequest?.resolve(null);
   return new Promise((resolve) => {
-    useCustomGroupNameRequest.setState({
-      request: {
-        mode: options?.mode ?? "create",
-        initialName: options?.initialName ?? "",
-        resolve,
-      },
-    });
+    currentRequest = {
+      id: nextRequestId++,
+      mode: options?.mode ?? "create",
+      initialName: options?.initialName ?? "",
+      resolve,
+    };
+    notifyHostListeners();
   });
 }
 
 function finishCustomGroupNameRequest(name: string | null) {
-  const request = useCustomGroupNameRequest.getState().request;
-  useCustomGroupNameRequest.setState({ request: null });
-  request?.resolve(name);
+  const request = currentRequest;
+  if (request === null) return;
+  currentRequest = null;
+  notifyHostListeners();
+  request.resolve(name);
 }
 
 export function CustomGroupNameDialogHost() {
-  const request = useCustomGroupNameRequest((state) => state.request);
-  return request ? <CustomGroupNameDialog request={request} /> : null;
+  const request = useSyncExternalStore(
+    subscribeCustomGroupNameHost,
+    readCustomGroupNameRequest,
+    readCustomGroupNameRequest,
+  );
+  return request ? <CustomGroupNameDialog key={request.id} request={request} /> : null;
 }
 
 function CustomGroupNameDialog({ request }: { request: CustomGroupNameRequest }) {
@@ -70,11 +94,6 @@ function CustomGroupNameDialog({ request }: { request: CustomGroupNameRequest })
     >
       <DialogPopup className="sm:max-w-sm">
         <form
-          ref={() => () => {
-            if (useCustomGroupNameRequest.getState().request === request) {
-              finishCustomGroupNameRequest(null);
-            }
-          }}
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();

@@ -143,6 +143,9 @@ export function SidebarThreadHeader({
         {hasEnvironments ? environmentScope : null}
         {statusFilter ?? null}
         {hasProjects ? projectScope : null}
+        {onNewGroup && (hasEnvironments || statusFilter || hasProjects) ? (
+          <span aria-hidden className="mx-1 h-3.5 w-px shrink-0 bg-sidebar-border" />
+        ) : null}
         {onNewGroup ? (
           <SidebarHeaderIconButton
             data-testid="sidebar-new-group-button"
