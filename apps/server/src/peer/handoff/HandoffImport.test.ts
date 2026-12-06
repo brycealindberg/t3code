@@ -24,7 +24,12 @@ const layerImportWith = (input: {
   readonly repositoryHere?: string;
 }) =>
   Layer.merge(HandoffImport.layer, PendingUploadOwners.layer).pipe(
-    Layer.provide(Layer.mock(HandoffGit.HandoffGit)(input.git ?? {})),
+    Layer.provide(
+      Layer.mock(HandoffGit.HandoffGit)({
+        insideWorkTree: () => Effect.succeed(false),
+        ...input.git,
+      }),
+    ),
     Layer.provide(Layer.mock(TaskFolders.TaskFolders)(input.taskFolders ?? {})),
     Layer.provide(
       Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
@@ -229,6 +234,39 @@ it.effect("takes an applied repository back out when a later one fails", () => {
     ),
   );
 });
+
+it.effect("does not take a folder of repositories into a project inside a checkout", () =>
+  Effect.gen(function* () {
+    const handoffs = yield* HandoffImport.HandoffImport;
+    const app = yield* uploadedBundle("client:sender");
+
+    const failure = yield* handoffs
+      .applyBundles({
+        projectId,
+        projectRoot: "/checkout/folder",
+        handoffId: "handoff",
+        uploadOwner: "client:sender",
+        fenced: false,
+        repositories: [{ path: "app", bundle: app }],
+      })
+      .pipe(Effect.flip);
+
+    expect(failure).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("inside a Git checkout here"),
+    });
+  }).pipe(
+    Effect.provide(
+      layerImportWith({
+        taskFolders: {
+          plan: () => Effect.succeed(folderPlan("/checkout/folder", ["app"])),
+          create: () => Effect.die("A task folder was made inside a checkout."),
+        },
+        git: { insideWorkTree: (cwd) => Effect.succeed(cwd === "/checkout/folder") },
+      }),
+    ),
+  ),
+);
 
 it.effect("gives each try of a move its own folder name, whatever handoff id it brings", () => {
   const folderNameSeeds: Array<string | undefined> = [];

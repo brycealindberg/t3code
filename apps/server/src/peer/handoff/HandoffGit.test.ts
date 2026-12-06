@@ -1389,6 +1389,28 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("finds the submodule a repository pins, whatever characters its name holds", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { laptop } = yield* repos;
+        const tip = yield* sh(laptop, ["rev-parse", "HEAD"]);
+        yield* sh(laptop, ["update-index", "--add", "--cacheinfo", `160000,${tip},:lib`]);
+        yield* fileSystem.makeDirectory(path.join(laptop, ":lib"));
+        yield* fileSystem.makeDirectory(path.join(laptop, "lib"));
+
+        assert.isTrue(yield* handoff.pinnedAsSubmodule(path.join(laptop, ":lib")));
+        assert.isFalse(yield* handoff.pinnedAsSubmodule(path.join(laptop, "lib")));
+        assert.equal(
+          yield* handoff.repositoryRoot(path.join(laptop, "lib")),
+          yield* fileSystem.realPath(laptop),
+        );
+      }),
+    ),
+  );
+
   it.effect("its undo keeps a branch that another checkout took since", () =>
     Effect.scoped(
       Effect.gen(function* () {

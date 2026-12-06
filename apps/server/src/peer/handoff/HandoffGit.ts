@@ -169,6 +169,8 @@ export class HandoffGit extends Context.Service<
     readonly insideWorkTree: (cwd: string) => Effect.Effect<boolean>;
     /** Whether the repository holding `folder` pins it as a submodule in its index. */
     readonly pinnedAsSubmodule: (folder: string) => Effect.Effect<boolean>;
+    /** The root of the checkout that holds `folder`, or null outside Git. */
+    readonly repositoryRoot: (folder: string) => Effect.Effect<string | null>;
   }
 >()("t3/peer/handoff/HandoffGit") {}
 
@@ -409,8 +411,9 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
 
-  const pinnedAsSubmodule = (folder: string) =>
-    git(path.dirname(folder), ["ls-files", "--stage", "-z", "--", path.basename(folder)], {
+  const pinnedAsSubmodule = (folder: string) => {
+    const name = path.basename(folder);
+    return git(path.dirname(folder), ["ls-files", "--stage", "-z", "--", `:(literal)${name}`], {
       allowNonZeroExit: true,
     }).pipe(
       Effect.map(
@@ -420,10 +423,17 @@ const make = Effect.gen(function* () {
             .split("\0")
             .some(
               (entry) =>
-                entry.startsWith("160000 ") && entry.endsWith(`\t${path.basename(folder)}`),
+                entry.startsWith("160000 ") && entry.slice(entry.indexOf("\t") + 1) === name,
             ),
       ),
       Effect.orElseSucceed(() => false),
+    );
+  };
+
+  const repositoryRoot = (folder: string) =>
+    git(folder, ["rev-parse", "--show-toplevel"], { allowNonZeroExit: true }).pipe(
+      Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() || null : null)),
+      Effect.orElseSucceed(() => null),
     );
 
   const streamNullRecords = (
@@ -1787,7 +1797,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return HandoffGit.of({ pack, apply, insideWorkTree, pinnedAsSubmodule });
+  return HandoffGit.of({ pack, apply, insideWorkTree, pinnedAsSubmodule, repositoryRoot });
 });
 
 export const layer = Layer.effect(HandoffGit, make);

@@ -286,6 +286,11 @@ const make = Effect.gen(function* () {
           "This project is a single repository, not a folder of them. Move the thread to this machine's copy of its folder.",
         );
       }
+      if (yield* git.insideWorkTree(projectRoot)) {
+        return yield* invalid(
+          "This project's folder is inside a Git checkout here, so a thread in it moves as that checkout, not as a folder of repositories. Move the thread to a project that is not inside a checkout.",
+        );
+      }
       if (plan.repositories.length !== byPlace.size) {
         return yield* invalid(
           "A repository in this project has no commit yet, so the moved work has nothing to land on.",

@@ -283,6 +283,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "linux")(
         assert.deepEqual(plan?.trackedRepositories, [app]);
         assert.deepEqual(yield* taskFolders.listFolders(projectId), [
           { path: app, submodule: false },
+          { path: path.join(shop, "App"), submodule: false },
         ]);
       }),
     ),

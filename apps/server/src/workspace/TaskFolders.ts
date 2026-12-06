@@ -652,18 +652,29 @@ const make = Effect.gen(function* () {
     );
   const classifyFolders = Effect.fnUntraced(function* (
     project: Parameters<typeof trackedFolders>[0],
+    sameFolderOnce: boolean,
   ) {
     const folders = yield* trackedFolders(project);
-    const seen = new Set<string>();
-    const unique: Array<(typeof folders)[number]> = [];
+    const kept = new Map<
+      string,
+      { readonly folder: (typeof folders)[number]; readonly link: boolean }
+    >();
     for (const folder of folders) {
-      const identity = yield* folderIdentity(path.resolve(folder.path));
-      if (seen.has(identity)) continue;
-      seen.add(identity);
-      unique.push(folder);
+      const folderPath = path.resolve(folder.path);
+      if (!sameFolderOnce) {
+        if (!kept.has(folderPath)) kept.set(folderPath, { folder, link: false });
+        continue;
+      }
+      const identity = yield* folderIdentity(folderPath);
+      const link = yield* fileSystem.readLink(folderPath).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      const earlier = kept.get(identity);
+      if (earlier === undefined || (earlier.link && !link)) kept.set(identity, { folder, link });
     }
     return yield* Effect.forEach(
-      unique,
+      [...kept.values()].map(({ folder }) => folder),
       (folder) => {
         const folderPath = path.resolve(folder.path);
         return Effect.all([isRepository(folderPath), isSubmodule(folderPath)]).pipe(
@@ -683,7 +694,7 @@ const make = Effect.gen(function* () {
     function* (projectId) {
       const project = yield* readProject("plan", projectId);
       const projectRoot = path.resolve(project.workspaceRoot);
-      return (yield* classifyFolders(project)).flatMap((folder) =>
+      return (yield* classifyFolders(project, false)).flatMap((folder) =>
         folder.path === projectRoot ? [] : [{ path: folder.path, submodule: folder.submodule }],
       );
     },
@@ -692,7 +703,7 @@ const make = Effect.gen(function* () {
   const plan: TaskFolders["Service"]["plan"] = Effect.fn("TaskFolders.plan")(function* (input) {
     const project = yield* readProject("plan", input.projectId);
     const projectRoot = path.resolve(project.workspaceRoot);
-    const classified = yield* classifyFolders(project);
+    const classified = yield* classifyFolders(project, true);
     const tracked = classified.filter(
       (folder) => folder.git && !folder.submodule && folder.path !== projectRoot,
     );

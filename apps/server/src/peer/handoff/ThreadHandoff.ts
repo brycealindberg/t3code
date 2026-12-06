@@ -226,6 +226,17 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const placeIdentity = (place: string) =>
+    fileSystem.stat(place).pipe(
+      Effect.map((info) =>
+        Option.match(info.ino, {
+          onNone: () => path.resolve(place),
+          onSome: (ino) => `${info.dev}:${ino}`,
+        }),
+      ),
+      Effect.orElseSucceed(() => path.resolve(place)),
+    );
+
   const checkedOutSince = Effect.fn("ThreadHandoff.checkedOutSince")(function* (
     worktreePath: string,
     taskFolder: TaskFolder,
@@ -235,24 +246,42 @@ const make = Effect.gen(function* () {
       taskFolder.repositories.map((repository) => path.resolve(repository.repositoryPath)),
     );
     const cwd = yield* fileSystem.realPath(worktreePath);
-    const found = yield* Effect.forEach(folders, ({ path: tracked, submodule }) =>
-      Effect.gen(function* () {
-        if (recorded.has(path.resolve(tracked)) || !isWithinRoot(path, tracked, taskFolder.anchor))
-          return [];
-        const checkout = path.join(taskFolder.root, path.relative(taskFolder.anchor, tracked));
-        if (!(yield* fileSystem.exists(path.join(checkout, ".git")))) return [];
-        const real = yield* fileSystem.realPath(checkout);
-        if (real === cwd || !isWithinRoot(path, real, cwd)) return [];
-        if (!submodule)
-          return [{ name: path.basename(tracked), repositoryPath: tracked, checkout }];
-        if (yield* git.pinnedAsSubmodule(checkout)) return [];
-        return yield* new ThreadHandoffError({
-          reason: "refused",
-          message: `${path.relative(taskFolder.root, checkout)} is a separate repository where the project keeps a submodule, so a move would leave its work behind. Make it the submodule again or move it out of the task folder, then move again.`,
-        });
-      }),
+    const moved = new Set(
+      yield* Effect.forEach(taskFolder.repositories, (repository) =>
+        placeIdentity(repository.worktreePath),
+      ),
     );
-    return found.flat();
+    const seen = new Set(moved);
+    const later: Array<{ name: string; repositoryPath: string; checkout: string }> = [];
+    const submodules: Array<string> = [];
+    for (const { path: tracked, submodule } of folders) {
+      if (recorded.has(path.resolve(tracked)) || !isWithinRoot(path, tracked, taskFolder.anchor))
+        continue;
+      const checkout = path.join(taskFolder.root, path.relative(taskFolder.anchor, tracked));
+      if (!(yield* fileSystem.exists(path.join(checkout, ".git")))) continue;
+      const real = yield* fileSystem.realPath(checkout);
+      if (real === cwd || !isWithinRoot(path, real, cwd)) continue;
+      const identity = yield* placeIdentity(checkout);
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      if (submodule) {
+        submodules.push(checkout);
+        continue;
+      }
+      moved.add(identity);
+      later.push({ name: path.basename(tracked), repositoryPath: tracked, checkout });
+    }
+    for (const checkout of submodules) {
+      const pinner = (yield* git.pinnedAsSubmodule(checkout))
+        ? yield* git.repositoryRoot(path.dirname(checkout))
+        : null;
+      if (pinner !== null && moved.has(yield* placeIdentity(pinner))) continue;
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: `${path.relative(taskFolder.root, checkout)} is where the project keeps a submodule, but no repository in this move pins it there, so a move would leave its work behind. Make it a submodule of the repository around it or move it out of the task folder, then move again.`,
+      });
+    }
+    return later;
   });
 
   const nestedRepositories = Effect.fn("ThreadHandoff.nestedRepositories")(function* (
@@ -339,6 +368,16 @@ const make = Effect.gen(function* () {
           return yield* new ThreadHandoffError({
             reason: "refused",
             message: `${repository.name} sits outside the project folder, so a move has nowhere to put it.`,
+          });
+        }
+        const root = yield* git.repositoryRoot(repository.checkout);
+        if (
+          root === null ||
+          (yield* placeIdentity(root)) !== (yield* placeIdentity(repository.checkout))
+        ) {
+          return yield* new ThreadHandoffError({
+            reason: "refused",
+            message: `${repository.checkout} is not a Git checkout of its own, so a move would send the repository around it in its place. Restore it or take it out of the folder, then move again.`,
           });
         }
         const identity = yield* repositoryIdentities.resolve(repository.checkout);
