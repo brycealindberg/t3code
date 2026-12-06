@@ -4,6 +4,7 @@ import { assert, it } from "@effect/vitest";
 import {
   type ManagedPolicyDocument,
   type ProjectTrackedFolder,
+  TaskFolderError,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
@@ -140,6 +141,42 @@ it.live("refuses a checkout that a link above it would send outside the task fol
       assert.isTrue(created._tag === "Failure");
       assert.deepEqual(checkedOut, ["outer"]);
       assert.deepEqual(yield* fileSystem.readDirectory(outside), []);
+    }),
+  ),
+);
+
+it.live("a failed custom checkout leaves the branches it made to its own undo", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const app = yield* repository("shop/app");
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(app, api);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const plan = yield* taskFolders.plan({ projectId });
+      assert.isNotNull(plan);
+
+      const created = yield* taskFolders
+        .create({
+          plan: plan!,
+          branch: "feature",
+          projectStart: { refName: "main", baseRefName: "main" },
+          startFromOrigin: false,
+          projectCommands: "permitted",
+          checkout: (moved, worktreePath) =>
+            moved.path === app
+              ? run(app, "worktree", "add", "--quiet", "-b", "feature", worktreePath).pipe(
+                  Effect.asVoid,
+                  Effect.orDie,
+                )
+              : Effect.fail(new TaskFolderError({ operation: "create", detail: "api failed" })),
+        })
+        .pipe(Effect.exit);
+
+      assert.isTrue(created._tag === "Failure");
+      assert.equal(yield* run(app, "rev-parse", "feature"), yield* run(app, "rev-parse", "main"));
     }),
   ),
 );

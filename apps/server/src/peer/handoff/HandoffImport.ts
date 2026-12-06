@@ -230,6 +230,7 @@ const make = Effect.gen(function* () {
           readonly bundle: OrchestratorMcpHandoffBundle;
           readonly bundlePath: string;
           readonly repositoryKey: string | undefined;
+          readonly handoffId: string;
         }
       >();
       for (const [index, repository] of input.repositories.entries()) {
@@ -246,6 +247,7 @@ const make = Effect.gen(function* () {
           bundle: repository.bundle,
           bundlePath: bundlePaths[index]!,
           repositoryKey: repository.repositoryKey,
+          handoffId: `${input.handoffId}-${index}`,
         });
       }
       const submodules = resolveProjectSettings(
@@ -315,7 +317,7 @@ const make = Effect.gen(function* () {
               .apply({
                 repoRoot: repository.path,
                 worktreePath,
-                handoffId: input.handoffId,
+                handoffId: moved.handoffId,
                 bundlePath: moved.bundlePath,
                 branch: moved.bundle.branch,
                 tip: moved.bundle.tip,

@@ -1442,7 +1442,7 @@ const make = Effect.gen(function* () {
                 {
                   force: true,
                   forget: true,
-                  deleteBranch: branch,
+                  deleteBranch: input.checkout === undefined ? branch : undefined,
                   projectCommands: input.projectCommands,
                 },
                 hadBranch,

@@ -4,7 +4,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EnvironmentId,
-  EventId,
   linkOriginIsFenced,
   MessageId,
   OrchestratorMcpFailure,
@@ -15,7 +14,6 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
-import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
@@ -415,7 +413,6 @@ const makeLaptop = (
     return {
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
-      events: Context.get(core, EventSink.EventSinkV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
       handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
     };
@@ -1196,49 +1193,6 @@ it.live(
         expect((yield* accept).state).toBe("pending");
         // Settling it while the turn still runs, as a restart's sweep does, leaves it waiting.
         yield* a.handoff.settle(threadId);
-        expect(yield* handoffState).toBe("pending");
-        const lastTurn = (yield* a.orchestrator.getThreadProjection(threadId)).runs.find(
-          (run) => run.status === "running",
-        );
-        if (lastTurn === undefined) return yield* Effect.die("no running turn");
-        const subagentResult = MessageId.make("message:subagent-result");
-        yield* a.events.write({
-          events: [
-            {
-              id: EventId.make("event:subagent-result:cohort"),
-              type: "run.updated",
-              threadId,
-              runId: lastTurn.id,
-              occurredAt: yield* DateTime.now,
-              payload: {
-                ...lastTurn,
-                delegatedCompletion: {
-                  disposition: "open",
-                  nextGeneration: 2,
-                  delivery: { generation: 1, messageId: subagentResult, taskIds: [] },
-                },
-              },
-            },
-          ],
-        });
-        yield* a.orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "agent",
-          creationSource: "server",
-          commandId: CommandId.make("command:send:subagent-result"),
-          threadId,
-          messageId: subagentResult,
-          text: "Delegated task completed",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" },
-          delegatedCompletion: { parentRunId: lastTurn.id, generation: 1, taskIds: [] },
-        });
-        yield* releaseTurn;
-        yield* until(a.orchestrator, threadId, (projection) =>
-          projection.runs.some(
-            (run) => run.userMessageId === "message:subagent-result" && run.status === "running",
-          ),
-        );
         expect(yield* handoffState).toBe("pending");
         yield* releaseTurn;
         yield* until(

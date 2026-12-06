@@ -122,6 +122,9 @@ export class ThreadHandoff extends Context.Service<
 const STILL_FENCED =
   "This thread arrived over a limited link. Its user here makes it a normal thread before it can move on.";
 
+const SUBAGENTS_STILL_WORK =
+  "Background subagents are still working in this thread. Move it once they finish, or stop them.";
+
 const fromRemote = (cause: OrchestratorMcpFailure) =>
   new ThreadHandoffError({ reason: "failed", message: cause.message, cause });
 
@@ -278,6 +281,12 @@ const make = Effect.gen(function* () {
           found.leftBehind.length > TASK_FOLDER_DEFAULT_REPOSITORIES_MAX
             ? `This folder holds ${found.leftBehind.length} repositories; a move carries at most ${TASK_FOLDER_DEFAULT_REPOSITORIES_MAX}.`
             : `${found.leftBehind.map((tracked) => path.basename(tracked)).join(", ")} ${found.leftBehind.length === 1 ? "has" : "have"} no commit yet, so a move would leave ${found.leftBehind.length === 1 ? "its" : "their"} files behind. Commit there, then move again.`,
+      });
+    }
+    if (found.repositories.length > TASK_FOLDER_DEFAULT_REPOSITORIES_MAX) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: `This folder holds ${found.repositories.length} repositories; a move carries at most ${TASK_FOLDER_DEFAULT_REPOSITORIES_MAX}.`,
       });
     }
     if (found.repositories.length === 0) return null;
@@ -497,7 +506,6 @@ const make = Effect.gen(function* () {
 
   /** The move itself, from `departing`: package, send, import, then mark departed. */
   const recovering = new Map<ThreadId, string>();
-  const waitingOnSubagents = new Set<ThreadId>();
   const departOnce = Effect.fn("ThreadHandoff.depart")(function* (
     thread: OrchestrationV2AppThread,
     handoff: Extract<OrchestrationV2ThreadHandoff, { state: "departing" }>,
@@ -559,7 +567,11 @@ const make = Effect.gen(function* () {
                   ),
                 );
                 const bundle = yield* git
-                  .pack({ cwd: repository.checkout, handoffId: handoff.handoffId, outDir })
+                  .pack({
+                    cwd: repository.checkout,
+                    handoffId: `${handoff.handoffId}-${index}`,
+                    outDir,
+                  })
                   .pipe(
                     Effect.mapError(
                       (error) =>
@@ -994,17 +1006,10 @@ const make = Effect.gen(function* () {
           return settled.thread.handoff;
         }
         if (yield* subagentsStillWork(input.threadId)) {
-          const waiting: OrchestrationV2ThreadHandoff = {
-            state: "pending",
-            ...base,
-            acceptedAt: DateTime.formatIso(yield* DateTime.now),
-          };
-          yield* setHandoff(input.threadId, current, waiting, "pending", undefined, request?.id);
-          if (request === undefined) {
-            yield* closeOpenRequests(input.threadId).pipe(Effect.ignoreCause({ log: true }));
-          }
-          waitingOnSubagents.add(input.threadId);
-          return waiting;
+          return yield* new ThreadHandoffError({
+            reason: "refused",
+            message: SUBAGENTS_STILL_WORK,
+          });
         }
         const moving: OrchestrationV2ThreadHandoff = { state: "departing", ...base };
         yield* setHandoff(input.threadId, current, moving, "departing", undefined, request?.id);
@@ -1075,7 +1080,6 @@ const make = Effect.gen(function* () {
     function* (threadId: ThreadId) {
       // Every ended turn settles its thread; read history only when a move is pending.
       const shell = yield* threads.getThreadRecords(threadId, []);
-      if (shell.thread.handoff?.state !== "pending") waitingOnSubagents.delete(threadId);
       if (shell.thread.handoff === undefined) return;
       if (shell.thread.handoff.state === "pending") {
         const records = yield* threads.getThreadRecords(threadId, ["runs", "messages"], {
@@ -1100,27 +1104,20 @@ const make = Effect.gen(function* () {
             : Option.getOrUndefined(DateTime.make(handoff.acceptedAt))) ??
           records.runs.at(-1)?.requestedAt;
         const writtenSince = records.messages.some(
-          (message) =>
-            message.notification === undefined &&
-            message.delegatedCompletion === undefined &&
-            asked !== undefined &&
-            DateTime.isGreaterThan(message.createdAt, asked),
+          (message) => asked !== undefined && DateTime.isGreaterThan(message.createdAt, asked),
         );
-        const subagentResults = new Set(
-          records.messages
-            .filter((message) => message.delegatedCompletion !== undefined)
-            .map((message) => message.id),
-        );
-        const queued = records.runs.filter((run) => run.status === "queued");
-        const instructed = queued.some(
-          (run) => run.queueHeld === true || !subagentResults.has(run.userMessageId),
-        );
-        if (writtenSince || instructed) {
+        if (writtenSince || records.runs.some((run) => run.status === "queued")) {
           yield* setHandoff(threadId, "pending", null, "cancel-by-user", handoff.handoffId);
           return;
         }
-        if (queued.length > 0 || (yield* subagentsStillWork(threadId))) {
-          waitingOnSubagents.add(threadId);
+        if (yield* subagentsStillWork(threadId)) {
+          const { acceptedAt: _a, projectId: _p, continuationPrompt: _c, ...failed } = handoff;
+          yield* setHandoff(
+            threadId,
+            "pending",
+            { ...failed, state: "failed", lastError: SUBAGENTS_STILL_WORK },
+            "failed",
+          );
           return;
         }
         const { acceptedAt: _accepted, ...moving } = handoff;
@@ -1160,9 +1157,7 @@ const make = Effect.gen(function* () {
           Stream.map((event) => event.threadId),
           Stream.merge(
             Stream.tick("30 seconds").pipe(
-              Stream.flatMap(() =>
-                Stream.fromIterable([...recovering.keys(), ...waitingOnSubagents]),
-              ),
+              Stream.flatMap(() => Stream.fromIterable([...recovering.keys()])),
             ),
           ),
           Stream.runForEach(settle),

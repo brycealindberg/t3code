@@ -1151,17 +1151,6 @@ function nextQueuedRun(
   return queuedRunsInDeliveryOrder(projection).find((run) => run.queueHeld !== true);
 }
 
-function bringsSubagentResult(
-  projection: Pick<OrchestrationV2ThreadProjection, "messages">,
-  run: OrchestrationV2Run | undefined,
-): boolean {
-  return (
-    run !== undefined &&
-    projection.messages.find((message) => message.id === run.userMessageId)?.delegatedCompletion !==
-      undefined
-  );
-}
-
 function pinnedDriverMismatch(
   pinned: OrchestrationV2Run["modelSelectionPinned"],
   instanceId: ProviderInstanceId,
@@ -2757,24 +2746,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       };
       let projection = yield* readCommandProjection(threadId, recentRuns);
-      const waitingToMove = projection.thread.handoff?.state === "pending";
       if (
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
         // A thread waiting to move, moving or moved starts nothing more here.
-        (projection.thread.handoff !== undefined &&
-          projection.thread.handoff.state !== "failed" &&
-          !(
-            waitingToMove &&
-            bringsSubagentResult(
-              projection,
-              options?.queuedRunId === undefined
-                ? nextQueuedRun(projection)
-                : projection.runs.find(
-                    (run) => run.id === options.queuedRunId && run.status === "queued",
-                  ),
-            )
-          )) ||
+        (projection.thread.handoff !== undefined && projection.thread.handoff.state !== "failed") ||
         projection.runs.some(isActiveRun)
       ) {
         return;
@@ -2824,7 +2800,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (storedQueuedRun === undefined) {
         return;
       }
-      if (waitingToMove && !bringsSubagentResult(projection, storedQueuedRun)) return;
       if (!matchesPinnedThread(storedQueuedRun, projection.thread)) {
         yield* failQueuedRunStart(
           threadId,

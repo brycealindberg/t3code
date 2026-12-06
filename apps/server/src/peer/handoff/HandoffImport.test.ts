@@ -169,6 +169,7 @@ it.effect("refuses a repository here that is not the one that moved", () => {
 
 it.effect("takes an applied repository back out when a later one fails", () => {
   const undone: Array<string> = [];
+  const handoffIds: Array<string> = [];
   return Effect.gen(function* () {
     const handoffs = yield* HandoffImport.HandoffImport;
     const app = yield* uploadedBundle("client:sender");
@@ -190,6 +191,7 @@ it.effect("takes an applied repository back out when a later one fails", () => {
 
     expect(failure).toMatchObject({ code: "invalid_request" });
     expect(undone).toEqual(["/folder/app"]);
+    expect(handoffIds.toSorted()).toEqual(["handoff-0", "handoff-1"]);
   }).pipe(
     Effect.provide(
       layerImportWith({
@@ -206,15 +208,19 @@ it.effect("takes an applied repository back out when a later one fails", () => {
             ).pipe(Effect.andThen(Effect.die("Every repository applied."))),
         },
         git: {
-          apply: ({ repoRoot }) =>
-            repoRoot.endsWith("api")
-              ? Effect.fail(new HandoffGit.HandoffGitStepError({ step: "fetch" }))
-              : Effect.succeed({
-                  branch: "feature",
-                  undo: Effect.sync(() => {
-                    undone.push(repoRoot);
-                  }),
-                }),
+          apply: ({ repoRoot, handoffId }) =>
+            Effect.sync(() => handoffIds.push(handoffId)).pipe(
+              Effect.andThen(() =>
+                repoRoot.endsWith("api")
+                  ? Effect.fail(new HandoffGit.HandoffGitStepError({ step: "fetch" }))
+                  : Effect.succeed({
+                      branch: "feature",
+                      undo: Effect.sync(() => {
+                        undone.push(repoRoot);
+                      }),
+                    }),
+              ),
+            ),
         },
       }),
     ),
