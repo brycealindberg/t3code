@@ -162,6 +162,7 @@ export class HandoffGit extends Context.Service<
       { readonly branch: string | null; readonly undo: Effect.Effect<void> },
       HandoffGitError
     >;
+    readonly insideWorkTree: (cwd: string) => Effect.Effect<boolean>;
   }
 >()("t3/peer/handoff/HandoffGit") {}
 
@@ -395,6 +396,12 @@ const make = Effect.gen(function* () {
 
   const ok = (cwd: string, args: ReadonlyArray<string>) =>
     git(cwd, args, { allowNonZeroExit: true }).pipe(Effect.map((result) => result.exitCode === 0));
+
+  const insideWorkTree = (cwd: string) =>
+    git(cwd, ["rev-parse", "--is-inside-work-tree"], { allowNonZeroExit: true }).pipe(
+      Effect.map((result) => result.exitCode === 0 && result.stdout.trim() === "true"),
+      Effect.orElseSucceed(() => false),
+    );
 
   const streamNullRecords = (
     cwd: string,
@@ -1420,6 +1427,15 @@ const make = Effect.gen(function* () {
         ],
         hostPlatform,
       );
+      const unlessCheckedOut = (ref: string, args: ReadonlyArray<string>) =>
+        git(repoRoot, ["worktree", "list", "--porcelain"]).pipe(
+          Effect.flatMap((worktrees) =>
+            worktrees.stdout.split("\n").some((line) => line === `branch ${ref}`)
+              ? Effect.void
+              : git(repoRoot, [...NO_HOOKS_ARGS, ...args], { env: noHooksEnv }),
+          ),
+          Effect.ignore,
+        );
       // The bundle builds on commits the remote has; fetch them if missing.
       if (!(yield* ok(repoRoot, ["bundle", "verify", input.bundlePath]))) {
         yield* git(
@@ -1602,11 +1618,7 @@ const make = Effect.gen(function* () {
                   }).pipe(
                     Effect.tap(() =>
                       Effect.sync(() => {
-                        undo.push(
-                          git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", ref, current, input.tip], {
-                            env: noHooksEnv,
-                          }).pipe(Effect.ignore),
-                        );
+                        undo.push(unlessCheckedOut(ref, ["update-ref", ref, current, input.tip]));
                       }),
                     ),
                   ),
@@ -1621,11 +1633,7 @@ const make = Effect.gen(function* () {
                 }).pipe(
                   Effect.tap(() =>
                     Effect.sync(() => {
-                      undo.push(
-                        git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", "-d", ref, input.tip], {
-                          env: noHooksEnv,
-                        }).pipe(Effect.ignore),
-                      );
+                      undo.push(unlessCheckedOut(ref, ["update-ref", "-d", ref, input.tip]));
                     }),
                   ),
                 ),
@@ -1746,7 +1754,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return HandoffGit.of({ pack, apply });
+  return HandoffGit.of({ pack, apply, insideWorkTree });
 });
 
 export const layer = Layer.effect(HandoffGit, make);

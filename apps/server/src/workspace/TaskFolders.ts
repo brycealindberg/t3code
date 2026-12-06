@@ -384,6 +384,7 @@ const make = Effect.gen(function* () {
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
   const onWindows = yield* HostProcess.isWindows;
+  const foldCase = (place: string) => (onWindows ? place.toLowerCase() : place);
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const approvals = yield* LayoutCommandApprovals.LayoutCommandApprovals;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
@@ -795,9 +796,17 @@ const make = Effect.gen(function* () {
       for (const name of yield* fileSystem.readDirectory(source)) {
         const entry = path.join(source, name);
         const link = path.join(target, name);
-        if (name === ".git" || trackedRepositories.includes(entry)) continue;
+        if (
+          name === ".git" ||
+          trackedRepositories.some((repository) => foldCase(repository) === foldCase(entry))
+        )
+          continue;
         if (yield* exists(link)) continue;
-        if (trackedRepositories.some((repository) => isWithinRoot(path, repository, entry))) {
+        if (
+          trackedRepositories.some((repository) =>
+            isWithinRoot(path, foldCase(repository), foldCase(entry)),
+          )
+        ) {
           yield* linkFolder(entry, link, trackedRepositories);
         } else {
           yield* fileSystem.symlink(entry, link);

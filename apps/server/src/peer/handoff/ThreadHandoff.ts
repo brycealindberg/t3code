@@ -11,6 +11,7 @@ import {
   type ProjectId,
   type RuntimeMode,
   TASK_FOLDER_DEFAULT_REPOSITORIES_MAX,
+  type TaskFolder,
   type ThreadHandoffOption,
   type ThreadHandoffProjectChoice,
   type ThreadId,
@@ -41,6 +42,7 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../../serverActivation.ts";
+import { isWithinRoot } from "../../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
@@ -224,11 +226,35 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const checkedOutSince = Effect.fn("ThreadHandoff.checkedOutSince")(function* (
+    worktreePath: string,
+    taskFolder: TaskFolder,
+  ) {
+    const plan = yield* taskFolders.plan({ projectId: taskFolder.projectId });
+    if (plan === null) return [];
+    const recorded = new Set(
+      taskFolder.repositories.map((repository) => path.resolve(repository.repositoryPath)),
+    );
+    const cwd = yield* fileSystem.realPath(worktreePath);
+    const found = yield* Effect.forEach(plan.trackedRepositories, (tracked) =>
+      Effect.gen(function* () {
+        if (recorded.has(path.resolve(tracked)) || !isWithinRoot(path, tracked, taskFolder.anchor))
+          return [];
+        const checkout = path.join(taskFolder.root, path.relative(taskFolder.anchor, tracked));
+        if (!(yield* fileSystem.exists(path.join(checkout, ".git")))) return [];
+        const real = yield* fileSystem.realPath(checkout);
+        if (real === cwd || !isWithinRoot(path, real, cwd)) return [];
+        return [{ name: path.basename(tracked), repositoryPath: tracked, checkout }];
+      }),
+    );
+    return found.flat();
+  });
+
   const nestedRepositories = Effect.fn("ThreadHandoff.nestedRepositories")(function* (
     thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">,
   ) {
     const worktreePath = thread.worktreePath;
-    const found = yield* (
+    const found = yield* Effect.mapError(
       worktreePath === null
         ? taskFolders.plan({ projectId: thread.projectId }).pipe(
             Effect.map((plan) =>
@@ -251,28 +277,30 @@ const make = Effect.gen(function* () {
             ),
           )
         : taskFolders.find(worktreePath).pipe(
-            Effect.map((taskFolder) =>
+            Effect.flatMap((taskFolder) =>
               taskFolder === null ||
               taskFolder.projectIsWorktree ||
               path.resolve(taskFolder.projectPath) !== path.resolve(worktreePath)
-                ? null
-                : {
-                    projectRoot: taskFolder.projectRoot,
-                    repositories: taskFolder.repositories.map((repository) => ({
-                      name: repository.name,
-                      repositoryPath: repository.repositoryPath,
-                      checkout: repository.worktreePath,
+                ? Effect.succeed(null)
+                : checkedOutSince(worktreePath, taskFolder).pipe(
+                    Effect.map((later) => ({
+                      projectRoot: taskFolder.projectRoot,
+                      repositories: [
+                        ...taskFolder.repositories.map((repository) => ({
+                          name: repository.name,
+                          repositoryPath: repository.repositoryPath,
+                          checkout: repository.worktreePath,
+                        })),
+                        ...later,
+                      ],
+                      leftBehind: [],
                     })),
-                    leftBehind: [],
-                  },
+                  ),
             ),
-          )
-    ).pipe(
-      Effect.mapError(
-        (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
-      ),
+          ),
+      (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
     );
-    if (found === null) return null;
+    if (found === null || (yield* git.insideWorkTree(found.projectRoot))) return null;
     if (found.leftBehind.length > 0) {
       return yield* new ThreadHandoffError({
         reason: "refused",

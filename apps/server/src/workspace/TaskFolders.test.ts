@@ -7,6 +7,7 @@ import {
   TaskFolderError,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -209,6 +210,57 @@ it.live("keeps a moved branch name's separators out of the task folder's path", 
       assert.match(path.basename(taskFolder.root), /^\.\.-\.\.-escape-[0-9a-f]{16}$/);
     }),
   ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "linux")(
+  "on Windows, links no tracked repository whatever the case of its name",
+  () => {
+    const state: TaskFoldersTestState = {
+      workspaceRoot: "/unset",
+      trackedFolders: [],
+      thread: null,
+    };
+    return Effect.gen(function* () {
+      const { path, tmp, run, repository, isLink } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      yield* repository("shop/deep/libs/app");
+      state.workspaceRoot = shop;
+      state.trackedFolders = [{ path: path.join(shop, "deep", "libs", "App"), name: "App" }];
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const plan = yield* taskFolders.plan({ projectId });
+      assert.isNotNull(plan);
+
+      const { taskFolder } = yield* taskFolders.create({
+        plan: plan!,
+        branch: "fix/case",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+        checkout: (moved, worktreePath) =>
+          run(moved.path, "worktree", "add", "--quiet", "--detach", worktreePath).pipe(
+            Effect.asVoid,
+            Effect.orDie,
+          ),
+      });
+
+      assert.isFalse(yield* isLink(path.join(taskFolder.root, "deep", "libs", "app")));
+    }).pipe(
+      Effect.provide(
+        layerTaskFoldersWithGit(state).pipe(
+          Layer.provide(Layer.succeed(HostProcess.Platform, "win32")),
+          Layer.provideMerge(
+            GitVcsDriver.layer.pipe(
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), { prefix: "t3-task-folders-" }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+        ),
+      ),
+      Effect.scoped,
+    );
+  },
 );
 
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>

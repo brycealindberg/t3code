@@ -1389,6 +1389,35 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("its undo keeps a branch that another checkout took since", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const path = yield* Path.Path;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h-taken", outDir });
+        const worktree = path.join(root, "box-worktree");
+        const applied = yield* handoff.apply({
+          repoRoot: box,
+          worktreePath: worktree,
+          handoffId: "h-taken",
+          bundlePath: packed.bundlePath,
+          branch: packed.branch,
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+
+        yield* sh(box, ["worktree", "remove", "--force", worktree]);
+        const other = path.join(root, "other-worktree");
+        yield* sh(box, ["worktree", "add", "--quiet", other, "fix/login"]);
+        yield* applied.undo;
+        assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), packed.tip);
+        assert.equal(yield* sh(other, ["branch", "--show-current"]), "fix/login");
+      }),
+    ),
+  );
+
   it.effect("carries commits only another remote has, and takes the whole apply back", () =>
     Effect.scoped(
       Effect.gen(function* () {
