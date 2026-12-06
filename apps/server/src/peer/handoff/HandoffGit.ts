@@ -159,7 +159,11 @@ export class HandoffGit extends Context.Service<
       readonly fenced?: boolean | undefined;
     }) => Effect.Effect<
       /** `undo` takes the checkout and the branch change back out, for a caller that fails later. */
-      { readonly branch: string | null; readonly undo: Effect.Effect<void> },
+      {
+        readonly branch: string | null;
+        readonly undo: Effect.Effect<void>;
+        readonly undoBranch: Effect.Effect<void>;
+      },
       HandoffGitError
     >;
     readonly insideWorkTree: (cwd: string) => Effect.Effect<boolean>;
@@ -1400,6 +1404,7 @@ const make = Effect.gen(function* () {
   const apply: HandoffGit["Service"]["apply"] = Effect.fn("HandoffGit.apply")(function* (input) {
     const fetched = handoffRef(input.handoffId, "snapshot");
     const undo: Array<Effect.Effect<void>> = [];
+    let branchUndo: Effect.Effect<void> = Effect.void;
     let rolledBack = false;
     let commonDir: string | null = null;
     // Read when it runs: the steps are pushed as the apply goes.
@@ -1618,7 +1623,8 @@ const make = Effect.gen(function* () {
                   }).pipe(
                     Effect.tap(() =>
                       Effect.sync(() => {
-                        undo.push(unlessCheckedOut(ref, ["update-ref", ref, current, input.tip]));
+                        branchUndo = unlessCheckedOut(ref, ["update-ref", ref, current, input.tip]);
+                        undo.push(branchUndo);
                       }),
                     ),
                   ),
@@ -1633,7 +1639,8 @@ const make = Effect.gen(function* () {
                 }).pipe(
                   Effect.tap(() =>
                     Effect.sync(() => {
-                      undo.push(unlessCheckedOut(ref, ["update-ref", "-d", ref, input.tip]));
+                      branchUndo = unlessCheckedOut(ref, ["update-ref", "-d", ref, input.tip]);
+                      undo.push(branchUndo);
                     }),
                   ),
                 ),
@@ -1741,7 +1748,14 @@ const make = Effect.gen(function* () {
       yield* git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", "-d", fetched], {
         env: noHooksEnv,
       }).pipe(Effect.ignore);
-      return { branch, undo: repoLocks.withLock(resolvedCommonDir, rollback) };
+      return {
+        branch,
+        undo: repoLocks.withLock(resolvedCommonDir, rollback),
+        undoBranch: repoLocks.withLock(
+          resolvedCommonDir,
+          Effect.suspend(() => (rolledBack ? Effect.void : branchUndo)),
+        ),
+      };
       // An interrupted apply is taken back like a failed one.
     }).pipe(
       Effect.onError(() =>

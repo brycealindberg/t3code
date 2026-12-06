@@ -74,6 +74,7 @@ export interface TaskFolderPlan {
   readonly repositories: ReadonlyArray<ProjectTrackedFolder>;
   /** Every tracked Git folder. None is linked into a plain project folder: a link is the original. */
   readonly trackedRepositories: ReadonlyArray<string>;
+  readonly projectFolders: ReadonlyArray<string>;
   /** The project's own `worktreeLayout.create` makes the checkouts, whichever were selected. */
   readonly laysOutFolder: boolean;
 }
@@ -713,6 +714,9 @@ const make = Effect.gen(function* () {
       anchor,
       repositories: repositories.map(({ name, path: folderPath }) => ({ name, path: folderPath })),
       trackedRepositories: reachable.map((folder) => folder.path),
+      projectFolders: classified.flatMap((folder) =>
+        folder.submodule || folder.path === projectRoot ? [] : [folder.path],
+      ),
       laysOutFolder: layout?.create !== undefined,
     };
   });
@@ -1242,7 +1246,11 @@ const make = Effect.gen(function* () {
       // A name the project folder already has is Git's to refuse, as for a single worktree.
       const branch = projectNames.some((existing) => collides(existing, requested))
         ? requested
-        : yield* freeBranchName("create", requested, [...names, projectNames]);
+        : yield* freeBranchName(
+            "create",
+            requested,
+            input.checkout === undefined ? [...names, projectNames] : [projectNames],
+          );
       const root = yield* allocateRoot(taskPlan, branch);
       const empty: TaskFolder = {
         root,

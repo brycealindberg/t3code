@@ -68,6 +68,7 @@ const folderPlan = (root: string, names: ReadonlyArray<string>): TaskFolders.Tas
   anchor: root,
   repositories: names.map((name) => ({ path: `${root}/${name}`, name })),
   trackedRepositories: names.map((name) => `${root}/${name}`),
+  projectFolders: names.map((name) => `${root}/${name}`),
   laysOutFolder: false,
 });
 
@@ -216,7 +217,8 @@ it.effect("takes an applied repository back out when a later one fails", () => {
                   ? Effect.fail(new HandoffGit.HandoffGitStepError({ step: "fetch" }))
                   : Effect.succeed({
                       branch: "feature",
-                      undo: Effect.sync(() => {
+                      undo: Effect.die("The task folder removes its own checkouts."),
+                      undoBranch: Effect.sync(() => {
                         undone.push(repoRoot);
                       }),
                     }),

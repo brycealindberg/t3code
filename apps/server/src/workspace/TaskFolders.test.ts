@@ -263,6 +263,40 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "linux")(
   },
 );
 
+it.live("makes the checkouts it is handed whatever branches the repositories hold", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const app = yield* repository("shop/app");
+      yield* run(app, "branch", "feature");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(app);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const plan = yield* taskFolders.plan({ projectId });
+      assert.isNotNull(plan);
+
+      const { taskFolder } = yield* taskFolders.create({
+        plan: plan!,
+        branch: "feature/login",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+        checkout: (moved, worktreePath) =>
+          run(moved.path, "worktree", "add", "--quiet", "--detach", worktreePath).pipe(
+            Effect.asVoid,
+            Effect.orDie,
+          ),
+      });
+
+      assert.deepEqual(
+        taskFolder.repositories.map((checkout) => checkout.repositoryPath),
+        [app],
+      );
+    }),
+  ),
+);
+
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>
   withState((state) =>
     Effect.gen(function* () {

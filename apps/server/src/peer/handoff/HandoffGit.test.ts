@@ -1418,6 +1418,39 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("its branch undo leaves whatever checkout now sits where the apply put one", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h-reused", outDir });
+        const worktree = path.join(root, "box-worktree");
+        const applied = yield* handoff.apply({
+          repoRoot: box,
+          worktreePath: worktree,
+          handoffId: "h-reused",
+          bundlePath: packed.bundlePath,
+          branch: packed.branch,
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+
+        yield* sh(box, ["worktree", "remove", "--force", worktree]);
+        yield* sh(box, ["worktree", "add", "--quiet", "--detach", worktree, "main"]);
+        yield* applied.undoBranch;
+        assert.isTrue(yield* fileSystem.exists(path.join(worktree, "app.ts")));
+        assert.equal(
+          yield* sh(worktree, ["rev-parse", "HEAD"]),
+          yield* sh(box, ["rev-parse", "main"]),
+        );
+        assert.equal(yield* sh(box, ["branch", "--list", "fix/login"]), "");
+      }),
+    ),
+  );
+
   it.effect("carries commits only another remote has, and takes the whole apply back", () =>
     Effect.scoped(
       Effect.gen(function* () {

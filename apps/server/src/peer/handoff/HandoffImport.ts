@@ -344,7 +344,7 @@ const make = Effect.gen(function* () {
               .pipe(
                 Effect.tap((applied) =>
                   Effect.sync(() => {
-                    undos.push(applied.undo);
+                    undos.push(applied.undoBranch);
                     branches.push(applied.branch);
                   }),
                 ),

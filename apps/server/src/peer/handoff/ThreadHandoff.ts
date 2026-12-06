@@ -236,7 +236,7 @@ const make = Effect.gen(function* () {
       taskFolder.repositories.map((repository) => path.resolve(repository.repositoryPath)),
     );
     const cwd = yield* fileSystem.realPath(worktreePath);
-    const found = yield* Effect.forEach(plan.trackedRepositories, (tracked) =>
+    const found = yield* Effect.forEach(plan.projectFolders, (tracked) =>
       Effect.gen(function* () {
         if (recorded.has(path.resolve(tracked)) || !isWithinRoot(path, tracked, taskFolder.anchor))
           return [];
@@ -327,7 +327,7 @@ const make = Effect.gen(function* () {
             message: `${repository.name} sits outside the project folder, so a move has nowhere to put it.`,
           });
         }
-        const identity = yield* repositoryIdentities.resolve(repository.repositoryPath);
+        const identity = yield* repositoryIdentities.resolve(repository.checkout);
         return {
           name: repository.name,
           checkout: repository.checkout,
