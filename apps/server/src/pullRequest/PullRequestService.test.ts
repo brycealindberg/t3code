@@ -1264,6 +1264,44 @@ it.effect("stops new reads after a rate limit while leaving manual actions avail
   }),
 );
 
+it.effect("a read paused after a host refusal still names the limit it hit", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(0);
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "cloud", workspaceRoot: "/cloud", repository: "acme/web" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestSummary: () =>
+            Effect.fail(
+              new PullRequestProviderError({
+                provider: SourceControlProviderKind.make("github"),
+                operation: "getChangeRequestSummary",
+                reason: "rate-limited",
+                detail: "GitHub refused the request on its secondary rate limit.",
+                retryAt: 60_000,
+                rateLimit: { limit: "secondary", resource: "core", remaining: 2950, quota: 5000 },
+              }),
+            ),
+        }),
+      ],
+    });
+    const read = service.summary(
+      { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 },
+      { recoverTransientFailure: false },
+    );
+
+    yield* Effect.flip(read);
+    const paused = yield* Effect.flip(read);
+
+    assert.include(
+      paused.message,
+      "paused until 1970-01-01T00:01:00.000Z: github refused a request on its secondary rate limit (2950 of 5000 core requests left)",
+    );
+  }),
+);
+
 it.effect("refuses a repository that does not belong to the requested project", () =>
   Effect.gen(function* () {
     const service = yield* makeService({

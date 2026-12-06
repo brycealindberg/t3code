@@ -46,3 +46,38 @@ it.effect("does not let an older success clear a concurrent pause", () =>
     assert.equal((yield* Effect.flip(limits.check(github))).retryAt, 30_000);
   }).pipe(Effect.provide(SourceControlRateLimit.layer)),
 );
+
+it.effect("says which limit a pause came from, its balance and when it ends", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(1_000);
+    const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
+    const lease = yield* limits.check(github);
+    yield* limits.recordRateLimit({
+      ...github,
+      lease,
+      retryAt: 61_000,
+      hit: { limit: "secondary", resource: "core", remaining: 2950, quota: 5000 },
+    });
+    assert.equal(
+      (yield* Effect.flip(limits.check(github))).detail,
+      "github requests to github.com are paused until 1970-01-01T00:01:01.000Z: github refused a request on its secondary rate limit (2950 of 5000 core requests left).",
+    );
+
+    // A later refusal that names nothing extends the pause without forgetting the cause.
+    yield* limits.recordRateLimit({ ...github, lease, retryAt: 121_000 });
+    const extended = yield* Effect.flip(limits.check(github));
+    assert.equal(extended.retryAt, 121_000);
+    assert.equal(extended.limit, "secondary");
+  }).pipe(Effect.provide(SourceControlRateLimit.layer)),
+);
+
+it.effect("still gives the end of a pause when the refusal named no limit", () =>
+  Effect.gen(function* () {
+    const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
+    yield* limits.recordRateLimit({ ...github, lease: yield* limits.check(github) });
+    assert.equal(
+      (yield* Effect.flip(limits.check(github))).detail,
+      "github requests to github.com are paused until 1970-01-01T00:00:30.000Z after a rate limit refusal.",
+    );
+  }).pipe(Effect.provide(SourceControlRateLimit.layer)),
+);

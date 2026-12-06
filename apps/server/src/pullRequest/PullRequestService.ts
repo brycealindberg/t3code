@@ -545,6 +545,7 @@ function withRateLimitBackoff(
                       ...key,
                       lease,
                       ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
+                      hit: error.rateLimit,
                     })
                   : Effect.void,
               ),

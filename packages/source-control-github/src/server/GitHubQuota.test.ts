@@ -19,6 +19,10 @@ describe("GitHubQuota", () => {
       yield* quota.observe("github.com", headers(499));
       const refused = yield* Effect.flip(quota.admit("github.com", "graphql"));
       assert.strictEqual(refused.retryAt, RESET);
+      assert.strictEqual(
+        refused.detail,
+        "T3 Code paused background github requests to github.com until 2099-08-13T14:00:00.000Z to keep its last graphql quota for direct calls (499 of 5000 graphql requests left). github has not refused a request.",
+      );
       yield* quota.admit("github.com", "core");
       yield* quota.admit("ghe.example", "graphql");
       yield* quota.admit("github.com", "graphql").pipe(Effect.provideService(CredentialScope, "b"));

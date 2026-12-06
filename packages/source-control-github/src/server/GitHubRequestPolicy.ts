@@ -3,6 +3,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -57,10 +58,19 @@ export class GitHubApiRateLimitError extends Schema.TaggedError<GitHubApiRateLim
     host: Schema.String,
     operation: Schema.String,
     retryAt: Schema.optionalKey(Schema.Finite),
+    ...SourceControlRateLimit.RateLimitHit.fields,
+    limit: Schema.optionalKey(Schema.String),
   },
 ) {
   override get message(): string {
-    return "GitHub API rate limit exceeded.";
+    const left = SourceControlRateLimit.quotaLeft(this);
+    const until =
+      this.retryAt === undefined
+        ? ""
+        : ` It resets at ${DateTime.formatIso(DateTime.makeUnsafe(this.retryAt))}.`;
+    return this.limit === undefined
+      ? `GitHub API rate limit exceeded.${until}`
+      : `GitHub refused the request on its ${this.limit} rate limit${left === undefined ? "" : ` (${left})`}.${until}`;
   }
 }
 
@@ -156,6 +166,24 @@ function retryAtFrom(
   if (fromRetryAfter !== undefined) return fromRetryAfter;
   const reset = Number(headers["x-ratelimit-reset"]) * 1_000;
   return Number.isFinite(reset) && reset > now ? reset : undefined;
+}
+
+/** A refusal with quota left is GitHub's secondary limit; otherwise it names the spent quota. */
+function limitHit(
+  headers: Readonly<Record<string, string | undefined>>,
+): SourceControlRateLimit.RateLimitHit | undefined {
+  const resource = headers["x-ratelimit-resource"]?.trim() || undefined;
+  const remaining = Number(headers["x-ratelimit-remaining"] ?? Number.NaN);
+  const quota = Number(headers["x-ratelimit-limit"] ?? Number.NaN);
+  if (!Number.isFinite(remaining)) return undefined;
+  const limit = remaining > 0 ? "secondary" : resource;
+  if (limit === undefined) return undefined;
+  return {
+    limit,
+    remaining,
+    ...(resource === undefined ? {} : { resource }),
+    ...(Number.isFinite(quota) && quota > 0 ? { quota } : {}),
+  };
 }
 
 /**
@@ -382,7 +410,8 @@ export const make = Effect.gen(function* () {
           return answer.value;
         case "RateLimited": {
           const retryAt = retryAtFrom(answer.headers, yield* Clock.currentTimeMillis);
-          yield* limits.recordRateLimit({ ...key, lease, retryAt });
+          const hit = limitHit(answer.headers);
+          yield* limits.recordRateLimit({ ...key, lease, retryAt, hit });
           yield* Effect.annotateCurrentSpan({
             "github.rate_limited": true,
             ...(retryAt === undefined ? {} : { "github.retry_at": retryAt }),
@@ -390,6 +419,7 @@ export const make = Effect.gen(function* () {
           return yield* new GitHubApiRateLimitError({
             ...context,
             ...(retryAt === undefined ? {} : { retryAt }),
+            ...hit,
           });
         }
         case "Unauthorized":

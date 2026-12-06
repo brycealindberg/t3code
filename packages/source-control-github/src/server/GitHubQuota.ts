@@ -70,6 +70,11 @@ const make = Effect.gen(function* () {
         provider: SourceControlProviderKind.make("github"),
         host: host.trim().toLowerCase(),
         retryAt: snapshot.resetAtMs,
+        limit: resource,
+        resource,
+        remaining: snapshot.remaining,
+        quota: snapshot.limit,
+        reserve: true,
       });
     },
   );
