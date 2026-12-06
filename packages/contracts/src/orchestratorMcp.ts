@@ -751,6 +751,8 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
       Schema.Struct({
         path: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
         bundle: OrchestratorMcpHandoffBundle,
+        /** The sender's repository identity; the repository here at `path` must have the same. */
+        repositoryKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
       }),
     ).check(Schema.isMinLength(1), Schema.isMaxLength(TASK_FOLDER_DEFAULT_REPOSITORIES_MAX)),
   ),

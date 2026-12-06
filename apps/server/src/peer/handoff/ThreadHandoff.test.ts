@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
   linkOriginIsFenced,
   MessageId,
   OrchestratorMcpFailure,
@@ -14,6 +15,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
@@ -413,6 +415,7 @@ const makeLaptop = (
     return {
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
+      events: Context.get(core, EventSink.EventSinkV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
       handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
     };
@@ -673,7 +676,7 @@ it.live("a thread outside git does not arrive without its files", () =>
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-const linkFoldersHoldingApp = (boxDescriptor: typeof box) =>
+const linkFoldersHoldingApp = (boxDescriptor: typeof box, unbornOnLaptop?: string) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -695,6 +698,14 @@ const linkFoldersHoldingApp = (boxDescriptor: typeof box) =>
       path.join(laptopApp, "app.ts"),
       "export const version = 2;\n",
     );
+    const laptopTracked = [{ path: laptopApp, name: "app" }];
+    if (unbornOnLaptop !== undefined) {
+      const unborn = path.join(laptopFolder, unbornOnLaptop);
+      yield* fileSystem.makeDirectory(unborn);
+      yield* git(unborn, ["init", "--quiet"]);
+      yield* fileSystem.writeFileString(path.join(unborn, "draft.md"), "# draft\n");
+      laptopTracked.push({ path: unborn, name: unbornOnLaptop });
+    }
 
     const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
     const b = yield* serveBox(
@@ -722,7 +733,7 @@ const linkFoldersHoldingApp = (boxDescriptor: typeof box) =>
       undefined,
       layerTaskFoldersFor({
         workspaceRoot: laptopFolder,
-        trackedFolders: [{ path: laptopApp, name: "app" }],
+        trackedFolders: laptopTracked,
         thread: null,
       }),
     );
@@ -784,6 +795,38 @@ it.live("a folder of repositories is not moved to a server that would drop them"
       expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a folder of repositories does not move without a repository that has no commit", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b } = yield* linkFoldersHoldingApp(box, "drafts");
+      const refusal =
+        "drafts has no commit yet, so a move would leave its files behind. Commit there, then move again.";
+
+      const failure = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({ reason: "refused", message: refusal });
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.each([
+  ["/srv/folder", "/srv/folder/app", "app", true],
+  ["/srv/folder", "/srv/folder/app/", "app", true],
+  ["/srv/folder", "/srv/folder/api", "app", false],
+  ["/srv/folder", "/srv/folder/App", "app", false],
+  ["C:\\work\\folder", "C:\\work\\folder\\App", "app", true],
+  ["C:\\work\\folder", "c:/work/folder/tools/app", "tools/app", true],
+  ["\\\\host\\share", "\\\\host\\share\\app", "app", true],
+  ["C:\\work\\folder", "C:\\work\\other\\app", "app", false],
+] as const)(
+  "a folder on the other machine at %s: %s is %s there: %s",
+  (root, folder, relative, at) => {
+    expect(ThreadHandoff.remoteFolderIsAt(root, folder, relative)).toBe(at);
+  },
 );
 
 it.live("a thread moved over a limited link stays fenced until its user there adopts it", () =>
@@ -1153,6 +1196,49 @@ it.live(
         expect((yield* accept).state).toBe("pending");
         // Settling it while the turn still runs, as a restart's sweep does, leaves it waiting.
         yield* a.handoff.settle(threadId);
+        expect(yield* handoffState).toBe("pending");
+        const lastTurn = (yield* a.orchestrator.getThreadProjection(threadId)).runs.find(
+          (run) => run.status === "running",
+        );
+        if (lastTurn === undefined) return yield* Effect.die("no running turn");
+        const subagentResult = MessageId.make("message:subagent-result");
+        yield* a.events.write({
+          events: [
+            {
+              id: EventId.make("event:subagent-result:cohort"),
+              type: "run.updated",
+              threadId,
+              runId: lastTurn.id,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...lastTurn,
+                delegatedCompletion: {
+                  disposition: "open",
+                  nextGeneration: 2,
+                  delivery: { generation: 1, messageId: subagentResult, taskIds: [] },
+                },
+              },
+            },
+          ],
+        });
+        yield* a.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "agent",
+          creationSource: "server",
+          commandId: CommandId.make("command:send:subagent-result"),
+          threadId,
+          messageId: subagentResult,
+          text: "Delegated task completed",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          delegatedCompletion: { parentRunId: lastTurn.id, generation: 1, taskIds: [] },
+        });
+        yield* releaseTurn;
+        yield* until(a.orchestrator, threadId, (projection) =>
+          projection.runs.some(
+            (run) => run.userMessageId === "message:subagent-result" && run.status === "running",
+          ),
+        );
         expect(yield* handoffState).toBe("pending");
         yield* releaseTurn;
         yield* until(

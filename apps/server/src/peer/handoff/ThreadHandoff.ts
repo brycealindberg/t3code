@@ -10,6 +10,7 @@ import {
   type OrchestratorMcpImportedMessage,
   type ProjectId,
   type RuntimeMode,
+  TASK_FOLDER_DEFAULT_REPOSITORIES_MAX,
   type ThreadHandoffOption,
   type ThreadHandoffProjectChoice,
   type ThreadId,
@@ -57,6 +58,15 @@ type HandoffState = OrchestrationV2ThreadHandoff["state"];
  * it. An agent can only ask, with a card in its thread: the user accepts it and picks the
  * machine. Accepted mid-turn, it waits for the turn to end, and a message before then cancels.
  */
+export const remoteFolderIsAt = (root: string, folder: string, relative: string) => {
+  const windows = /^[A-Za-z]:[\\/]/.test(root) || root.startsWith("\\\\");
+  const normal = (value: string) => {
+    const slashed = (windows ? value.replaceAll("\\", "/") : value).replace(/\/+$/, "");
+    return windows ? slashed.toLowerCase() : slashed;
+  };
+  return normal(folder) === `${normal(root)}/${normal(relative)}`;
+};
+
 export class ThreadHandoff extends Context.Service<
   ThreadHandoff,
   {
@@ -228,6 +238,12 @@ const make = Effect.gen(function* () {
                       repositoryPath: repository.path,
                       checkout: repository.path,
                     })),
+                    leftBehind: plan.trackedRepositories.filter(
+                      (tracked) =>
+                        !plan.repositories.some(
+                          (repository) => path.resolve(repository.path) === path.resolve(tracked),
+                        ),
+                    ),
                   },
             ),
           )
@@ -244,6 +260,7 @@ const make = Effect.gen(function* () {
                       repositoryPath: repository.repositoryPath,
                       checkout: repository.worktreePath,
                     })),
+                    leftBehind: [],
                   },
             ),
           )
@@ -252,22 +269,36 @@ const make = Effect.gen(function* () {
         (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
       ),
     );
-    if (found === null || found.repositories.length === 0) return null;
-    return yield* Effect.forEach(found.repositories, (repository) => {
-      const relative = path.relative(found.projectRoot, repository.repositoryPath);
-      return relative === "" || relative.startsWith("..") || path.isAbsolute(relative)
-        ? Effect.fail(
-            new ThreadHandoffError({
-              reason: "refused",
-              message: `${repository.name} sits outside the project folder, so a move has nowhere to put it.`,
-            }),
-          )
-        : Effect.succeed({
-            name: repository.name,
-            checkout: repository.checkout,
-            relative: relative.split(path.sep).join("/"),
+    if (found === null) return null;
+    if (found.leftBehind.length > 0) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message:
+          found.repositories.length === 0 &&
+          found.leftBehind.length > TASK_FOLDER_DEFAULT_REPOSITORIES_MAX
+            ? `This folder holds ${found.leftBehind.length} repositories; a move carries at most ${TASK_FOLDER_DEFAULT_REPOSITORIES_MAX}.`
+            : `${found.leftBehind.map((tracked) => path.basename(tracked)).join(", ")} ${found.leftBehind.length === 1 ? "has" : "have"} no commit yet, so a move would leave ${found.leftBehind.length === 1 ? "its" : "their"} files behind. Commit there, then move again.`,
+      });
+    }
+    if (found.repositories.length === 0) return null;
+    return yield* Effect.forEach(found.repositories, (repository) =>
+      Effect.gen(function* () {
+        const relative = path.relative(found.projectRoot, repository.repositoryPath);
+        if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+          return yield* new ThreadHandoffError({
+            reason: "refused",
+            message: `${repository.name} sits outside the project folder, so a move has nowhere to put it.`,
           });
-    });
+        }
+        const identity = yield* repositoryIdentities.resolve(repository.repositoryPath);
+        return {
+          name: repository.name,
+          checkout: repository.checkout,
+          relative: relative.split(path.sep).join("/"),
+          repositoryKey: identity?.canonicalKey,
+        };
+      }),
+    );
   });
 
   const inspectRemoteProject = Effect.fn("ThreadHandoff.inspectRemoteProject")(function* (
@@ -300,9 +331,8 @@ const make = Effect.gen(function* () {
     ) =>
       nested !== null &&
       nested.every(({ relative }) =>
-        (trackedFolders ?? []).some(
-          (folder) =>
-            path.relative(workspaceRoot, folder.path).split(path.sep).join("/") === relative,
+        (trackedFolders ?? []).some((folder) =>
+          remoteFolderIsAt(workspaceRoot, folder.path, relative),
         ),
       );
     const matchesById = new Map<ProjectId, ThreadHandoffProjectChoice>();
@@ -539,13 +569,17 @@ const make = Effect.gen(function* () {
                         }),
                     ),
                   );
-                return { path: repository.relative, bundle };
+                return {
+                  path: repository.relative,
+                  bundle,
+                  repositoryKey: repository.repositoryKey,
+                };
               }),
             );
       const repositories =
         packedNested === undefined
           ? undefined
-          : yield* Effect.forEach(packedNested, ({ path: place, bundle }) =>
+          : yield* Effect.forEach(packedNested, ({ path: place, bundle, repositoryKey }) =>
               upload(scope, handoff.environmentId, bundle).pipe(
                 Effect.map((uploaded) => ({
                   path: place,
@@ -555,6 +589,7 @@ const make = Effect.gen(function* () {
                     tip: bundle.tip,
                     snapshot: bundle.snapshot,
                   },
+                  ...(repositoryKey === undefined ? {} : { repositoryKey }),
                 })),
               ),
             );
@@ -1071,11 +1106,20 @@ const make = Effect.gen(function* () {
             asked !== undefined &&
             DateTime.isGreaterThan(message.createdAt, asked),
         );
-        if (writtenSince || records.runs.some((run) => run.status === "queued")) {
+        const subagentResults = new Set(
+          records.messages
+            .filter((message) => message.delegatedCompletion !== undefined)
+            .map((message) => message.id),
+        );
+        const queued = records.runs.filter((run) => run.status === "queued");
+        const instructed = queued.some(
+          (run) => run.queueHeld === true || !subagentResults.has(run.userMessageId),
+        );
+        if (writtenSince || instructed) {
           yield* setHandoff(threadId, "pending", null, "cancel-by-user", handoff.handoffId);
           return;
         }
-        if (yield* subagentsStillWork(threadId)) {
+        if (queued.length > 0 || (yield* subagentsStillWork(threadId))) {
           waitingOnSubagents.add(threadId);
           return;
         }

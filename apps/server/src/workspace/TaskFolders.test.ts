@@ -103,6 +103,47 @@ const withState = <A, E>(
   return test(state).pipe(Effect.provide(layerFor(state, policy)), Effect.scoped);
 };
 
+it.live("refuses a checkout that a link above it would send outside the task folder", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const outer = yield* repository("shop/outer");
+      const inner = yield* repository("shop/outer/lib/inner");
+      const outside = path.join(tmp, "outside");
+      yield* fileSystem.makeDirectory(outside);
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(outer, inner);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const plan = yield* taskFolders.plan({ projectId });
+      assert.isNotNull(plan);
+      const checkedOut: Array<string> = [];
+
+      const created = yield* taskFolders
+        .create({
+          plan: plan!,
+          branch: "feature",
+          projectStart: { refName: "main", baseRefName: "main" },
+          startFromOrigin: false,
+          projectCommands: "permitted",
+          checkout: (moved, worktreePath) =>
+            Effect.gen(function* () {
+              checkedOut.push(moved.name);
+              yield* fileSystem.makeDirectory(worktreePath, { recursive: true });
+              if (moved.path === outer) {
+                yield* fileSystem.symlink(outside, path.join(worktreePath, "lib"));
+              }
+            }).pipe(Effect.orDie),
+        })
+        .pipe(Effect.exit);
+
+      assert.isTrue(created._tag === "Failure");
+      assert.deepEqual(checkedOut, ["outer"]);
+      assert.deepEqual(yield* fileSystem.readDirectory(outside), []);
+    }),
+  ),
+);
+
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>
   withState((state) =>
     Effect.gen(function* () {

@@ -1116,6 +1116,26 @@ const make = Effect.gen(function* () {
   const locked = <A, E>(taskFolder: Pick<TaskFolder, "projectPath">, effect: Effect.Effect<A, E>) =>
     withWorkspaceLease(path.resolve(taskFolder.projectPath), effect);
 
+  const requireNoLinkAbove = Effect.fnUntraced(function* (root: string, worktreePath: string) {
+    const relative = path.relative(root, path.dirname(worktreePath));
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      return yield* new TaskFolderError({
+        operation: "create",
+        detail: `${worktreePath} is outside the task folder ${root}.`,
+      });
+    }
+    let current = root;
+    for (const part of relative.split(path.sep).filter((segment) => segment !== "")) {
+      current = path.join(current, part);
+      if (Option.isSome(yield* fileSystem.readLink(current).pipe(Effect.option))) {
+        return yield* new TaskFolderError({
+          operation: "create",
+          detail: `${current} is a link, so a checkout below it could land outside the task folder.`,
+        });
+      }
+    }
+  });
+
   const createRepositoryWorktree = Effect.fnUntraced(function* (
     taskFolder: TaskFolder,
     repository: ProjectTrackedFolder,
@@ -1133,6 +1153,7 @@ const make = Effect.gen(function* () {
       (yield* occupied(worktreePath))
     )
       return null;
+    if (checkout !== undefined) yield* requireNoLinkAbove(taskFolder.root, worktreePath);
     yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
     if (checkout !== undefined) {
       yield* checkout(repository, worktreePath);

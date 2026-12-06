@@ -19,6 +19,7 @@ import {
   resolveAttachmentPathById,
 } from "../../attachmentStore.ts";
 import * as ServerConfig from "../../config.ts";
+import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import type * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as TaskFolders from "../../workspace/TaskFolders.ts";
@@ -59,6 +60,7 @@ export class HandoffImport extends Context.Service<
       readonly repositories: ReadonlyArray<{
         readonly path: string;
         readonly bundle: OrchestratorMcpHandoffBundle;
+        readonly repositoryKey?: string | undefined;
       }>;
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
   }
@@ -75,6 +77,7 @@ const make = Effect.gen(function* () {
   const git = yield* HandoffGit.HandoffGit;
   const uploadOwners = yield* PendingUploadOwners.PendingUploadOwners;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
 
   const applyBundle: HandoffImport["Service"]["applyBundle"] = Effect.fn(
     "HandoffImport.applyBundle",
@@ -223,7 +226,11 @@ const make = Effect.gen(function* () {
       const projectRoot = path.resolve(input.projectRoot);
       const byPlace = new Map<
         string,
-        { readonly bundle: OrchestratorMcpHandoffBundle; readonly bundlePath: string }
+        {
+          readonly bundle: OrchestratorMcpHandoffBundle;
+          readonly bundlePath: string;
+          readonly repositoryKey: string | undefined;
+        }
       >();
       for (const [index, repository] of input.repositories.entries()) {
         const place = path.resolve(projectRoot, repository.path);
@@ -235,7 +242,11 @@ const make = Effect.gen(function* () {
         ) {
           return yield* invalid(`"${repository.path}" is not one folder inside the project.`);
         }
-        byPlace.set(place, { bundle: repository.bundle, bundlePath: bundlePaths[index]! });
+        byPlace.set(place, {
+          bundle: repository.bundle,
+          bundlePath: bundlePaths[index]!,
+          repositoryKey: repository.repositoryKey,
+        });
       }
       const submodules = resolveProjectSettings(
         yield* settings.getSettings.pipe(
@@ -261,10 +272,28 @@ const make = Effect.gen(function* () {
           "A repository in this project has no commit yet, so the moved work has nothing to land on.",
         );
       }
+      yield* Effect.forEach(
+        plan.repositories,
+        (repository) =>
+          Effect.gen(function* () {
+            const expected = byPlace.get(path.resolve(repository.path))?.repositoryKey;
+            if (expected === undefined) return;
+            const here = (yield* repositoryIdentities.resolve(repository.path))?.canonicalKey;
+            if (here === expected) return;
+            return yield* invalid(
+              here === undefined
+                ? `${repository.name} here has no remote that shows it is ${expected}, so the moved work was not put in it.`
+                : `${repository.name} here is ${here}, not ${expected}, so the moved work was not put in it.`,
+            );
+          }),
+        { discard: true },
+      );
       const projectCommands = "request-not-permitted" as const;
       const undos: Array<Effect.Effect<void>> = [];
       const branches: Array<string | null> = [];
-      const undoAll = Effect.forEach(undos.toReversed(), (undo) => undo, { discard: true });
+      const undoAll = Effect.suspend(() =>
+        Effect.forEach(undos.toReversed(), (undo) => undo, { discard: true }),
+      );
       const created = yield* taskFolders
         .create({
           plan,
@@ -308,13 +337,13 @@ const make = Effect.gen(function* () {
           },
         })
         .pipe(
-          Effect.onError(() => Effect.suspend(() => undoAll)),
+          Effect.onError(() => undoAll),
           Effect.mapError((error) => invalid(error.message)),
         );
       const taskFolder = created.taskFolder;
       const undo = taskFolders
         .remove({ root: taskFolder.root, force: true, forget: true, projectCommands })
-        .pipe(Effect.ignore, Effect.andThen(Effect.suspend(() => undoAll)));
+        .pipe(Effect.ignore, Effect.andThen(undoAll));
       if (taskFolder.repositories.length !== byPlace.size) {
         yield* undo;
         return yield* invalid("Something already sat where a moved repository belongs.");
