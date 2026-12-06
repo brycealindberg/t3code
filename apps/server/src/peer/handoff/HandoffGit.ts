@@ -167,6 +167,8 @@ export class HandoffGit extends Context.Service<
       HandoffGitError
     >;
     readonly insideWorkTree: (cwd: string) => Effect.Effect<boolean>;
+    /** Whether the repository holding `folder` pins it as a submodule in its index. */
+    readonly pinnedAsSubmodule: (folder: string) => Effect.Effect<boolean>;
   }
 >()("t3/peer/handoff/HandoffGit") {}
 
@@ -404,6 +406,23 @@ const make = Effect.gen(function* () {
   const insideWorkTree = (cwd: string) =>
     git(cwd, ["rev-parse", "--is-inside-work-tree"], { allowNonZeroExit: true }).pipe(
       Effect.map((result) => result.exitCode === 0 && result.stdout.trim() === "true"),
+      Effect.orElseSucceed(() => false),
+    );
+
+  const pinnedAsSubmodule = (folder: string) =>
+    git(path.dirname(folder), ["ls-files", "--stage", "-z", "--", path.basename(folder)], {
+      allowNonZeroExit: true,
+    }).pipe(
+      Effect.map(
+        (result) =>
+          result.exitCode === 0 &&
+          result.stdout
+            .split("\0")
+            .some(
+              (entry) =>
+                entry.startsWith("160000 ") && entry.endsWith(`\t${path.basename(folder)}`),
+            ),
+      ),
       Effect.orElseSucceed(() => false),
     );
 
@@ -1768,7 +1787,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return HandoffGit.of({ pack, apply, insideWorkTree });
+  return HandoffGit.of({ pack, apply, insideWorkTree, pinnedAsSubmodule });
 });
 
 export const layer = Layer.effect(HandoffGit, make);

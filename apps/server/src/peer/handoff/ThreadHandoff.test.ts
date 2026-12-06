@@ -927,6 +927,10 @@ it.live.each([
     "an unpushed commit",
     /Submodule lib is at commit \w+, which is not on any remote tracking branch/,
   ],
+  [
+    "an uncommitted change, where app ignores lib",
+    /app[\\/]lib is a separate repository where the project keeps a submodule/,
+  ],
 ] as const)(
   "a task folder with a separate clone where a submodule belongs does not move with %s in it",
   ([work, refusal]) =>
@@ -994,8 +998,16 @@ it.live.each([
           startFromOrigin: false,
           projectCommands: "permitted",
         });
-        const laterLib = path.join(taskFolder.root, "app", "lib");
+        const laterApp = path.join(taskFolder.root, "app");
+        const laterLib = path.join(laterApp, "lib");
         yield* fileSystem.remove(laterLib, { recursive: true, force: true });
+        if (work === "an uncommitted change, where app ignores lib") {
+          yield* git(laterApp, ["rm", "--quiet", "--cached", "lib", ".gitmodules"]);
+          yield* fileSystem.remove(path.join(laterApp, ".gitmodules"));
+          yield* fileSystem.writeFileString(path.join(laterApp, ".gitignore"), "/lib/\n");
+          yield* git(laterApp, ["add", ".gitignore"]);
+          yield* git(laterApp, ["commit", "--quiet", "-m", "Keep lib out"]);
+        }
         yield* git(root, ["clone", "--quiet", origin, laterLib]);
         yield* git(laterLib, ["checkout", "--quiet", "-b", "fix/login"]);
         yield* fileSystem.writeFileString(

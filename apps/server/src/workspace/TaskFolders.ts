@@ -138,7 +138,10 @@ export class TaskFolders extends Context.Service<
     }) => Effect.Effect<TaskFolderPlan | null, TaskFolderError>;
     readonly listFolders: (
       projectId: ProjectId,
-    ) => Effect.Effect<ReadonlyArray<string>, TaskFolderError>;
+    ) => Effect.Effect<
+      ReadonlyArray<{ readonly path: string; readonly submodule: boolean }>,
+      TaskFolderError
+    >;
     /**
      * Creates the folder and every worktree on one branch name, which is `branch` unless a
      * selected repository already has it. A failure removes what this call created.
@@ -681,7 +684,7 @@ const make = Effect.gen(function* () {
       const project = yield* readProject("plan", projectId);
       const projectRoot = path.resolve(project.workspaceRoot);
       return (yield* classifyFolders(project)).flatMap((folder) =>
-        folder.submodule || folder.path === projectRoot ? [] : [folder.path],
+        folder.path === projectRoot ? [] : [{ path: folder.path, submodule: folder.submodule }],
       );
     },
   );

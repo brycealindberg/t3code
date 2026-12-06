@@ -235,7 +235,7 @@ const make = Effect.gen(function* () {
       taskFolder.repositories.map((repository) => path.resolve(repository.repositoryPath)),
     );
     const cwd = yield* fileSystem.realPath(worktreePath);
-    const found = yield* Effect.forEach(folders, (tracked) =>
+    const found = yield* Effect.forEach(folders, ({ path: tracked, submodule }) =>
       Effect.gen(function* () {
         if (recorded.has(path.resolve(tracked)) || !isWithinRoot(path, tracked, taskFolder.anchor))
           return [];
@@ -243,7 +243,13 @@ const make = Effect.gen(function* () {
         if (!(yield* fileSystem.exists(path.join(checkout, ".git")))) return [];
         const real = yield* fileSystem.realPath(checkout);
         if (real === cwd || !isWithinRoot(path, real, cwd)) return [];
-        return [{ name: path.basename(tracked), repositoryPath: tracked, checkout }];
+        if (!submodule)
+          return [{ name: path.basename(tracked), repositoryPath: tracked, checkout }];
+        if (yield* git.pinnedAsSubmodule(checkout)) return [];
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: `${path.relative(taskFolder.root, checkout)} is a separate repository where the project keeps a submodule, so a move would leave its work behind. Make it the submodule again or move it out of the task folder, then move again.`,
+        });
       }),
     );
     return found.flat();
