@@ -297,6 +297,46 @@ it.live("makes the checkouts it is handed whatever branches the repositories hol
   ),
 );
 
+it.live(
+  "names a folder by its seed too, so another creation on its branch never gets its path",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { path, tmp, run, repository } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const app = yield* repository("shop/app");
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(app);
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const plan = yield* taskFolders.plan({ projectId });
+        assert.isNotNull(plan);
+        const createSeeded = (folderNameSeed: string) =>
+          taskFolders.create({
+            plan: plan!,
+            branch: "fix/login",
+            projectStart: { refName: "main", baseRefName: "main" },
+            startFromOrigin: false,
+            projectCommands: "permitted",
+            folderNameSeed,
+            checkout: (moved, worktreePath) =>
+              run(moved.path, "worktree", "add", "--quiet", "--detach", worktreePath).pipe(
+                Effect.asVoid,
+                Effect.orDie,
+              ),
+          });
+
+        const first = yield* createSeeded("handoff-one");
+        const second = yield* createSeeded("handoff-two");
+
+        assert.notEqual(second.taskFolder.root, `${first.taskFolder.root}-2`);
+        assert.notEqual(
+          path.basename(second.taskFolder.root),
+          path.basename(first.taskFolder.root),
+        );
+      }),
+    ),
+);
+
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>
   withState((state) =>
     Effect.gen(function* () {

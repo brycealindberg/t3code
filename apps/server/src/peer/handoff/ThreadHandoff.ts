@@ -230,13 +230,12 @@ const make = Effect.gen(function* () {
     worktreePath: string,
     taskFolder: TaskFolder,
   ) {
-    const plan = yield* taskFolders.plan({ projectId: taskFolder.projectId });
-    if (plan === null) return [];
+    const folders = yield* taskFolders.listFolders(taskFolder.projectId);
     const recorded = new Set(
       taskFolder.repositories.map((repository) => path.resolve(repository.repositoryPath)),
     );
     const cwd = yield* fileSystem.realPath(worktreePath);
-    const found = yield* Effect.forEach(plan.projectFolders, (tracked) =>
+    const found = yield* Effect.forEach(folders, (tracked) =>
       Effect.gen(function* () {
         if (recorded.has(path.resolve(tracked)) || !isWithinRoot(path, tracked, taskFolder.anchor))
           return [];
@@ -273,6 +272,7 @@ const make = Effect.gen(function* () {
                           (repository) => path.resolve(repository.path) === path.resolve(tracked),
                         ),
                     ),
+                    elsewhere: plan.unreachableRepositories,
                   },
             ),
           )
@@ -294,6 +294,7 @@ const make = Effect.gen(function* () {
                         ...later,
                       ],
                       leftBehind: [],
+                      elsewhere: [],
                     })),
                   ),
             ),
@@ -301,6 +302,13 @@ const make = Effect.gen(function* () {
       (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
     );
     if (found === null || (yield* git.insideWorkTree(found.projectRoot))) return null;
+    if (found.elsewhere.length > 0) {
+      const one = found.elsewhere.length === 1;
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: `${found.elsewhere.join(", ")} ${one ? "is" : "are"} on another drive than the project folder, so a move would leave ${one ? "it" : "them"} behind.`,
+      });
+    }
     if (found.leftBehind.length > 0) {
       return yield* new ThreadHandoffError({
         reason: "refused",

@@ -319,6 +319,7 @@ const make = Effect.gen(function* () {
           projectStart: { refName: "HEAD", baseRefName: "HEAD" },
           startFromOrigin: false,
           projectCommands,
+          folderNameSeed: input.handoffId,
           checkout: (repository, worktreePath) => {
             const moved = byPlace.get(path.resolve(repository.path));
             if (moved === undefined) {

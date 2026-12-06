@@ -686,6 +686,7 @@ const linkFoldersHoldingApp = (
   boxDescriptor: typeof box,
   unbornOnLaptop?: string,
   unknownThere?: string,
+  onAnotherDrive?: string,
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -735,17 +736,37 @@ const linkFoldersHoldingApp = (
       }),
       boxDescriptor,
     );
+    const laptopFolders = layerTaskFoldersFor({
+      workspaceRoot: laptopFolder,
+      trackedFolders: laptopTracked,
+      thread: null,
+    });
     const a = yield* makeLaptop(
       laptopFolder,
       turns,
       undefined,
       undefined,
       undefined,
-      layerTaskFoldersFor({
-        workspaceRoot: laptopFolder,
-        trackedFolders: laptopTracked,
-        thread: null,
-      }),
+      onAnotherDrive === undefined
+        ? laptopFolders
+        : Layer.effect(
+            TaskFolders.TaskFolders,
+            Effect.map(TaskFolders.TaskFolders, (folders) =>
+              TaskFolders.TaskFolders.of({
+                ...folders,
+                plan: (input) =>
+                  folders
+                    .plan(input)
+                    .pipe(
+                      Effect.map((plan) =>
+                        plan === null
+                          ? null
+                          : { ...plan, unreachableRepositories: [onAnotherDrive] },
+                      ),
+                    ),
+              }),
+            ),
+          ).pipe(Layer.provide(laptopFolders)),
       unknownThere,
     );
     yield* linkTo(a.links, b, "full-access");
@@ -783,7 +804,11 @@ it.live("a thread in a folder of repositories moves with each repository's work"
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live.each(["a worktree of the original", "a clone whose original is gone"] as const)(
+it.live.each([
+  "a worktree of the original",
+  "a clone whose original is gone",
+  "a clone while every original is gone",
+] as const)(
   "a task folder moves with a repository checked out in it after it was made, as %s",
   (laterCheckout) =>
     Effect.scoped(
@@ -832,9 +857,18 @@ it.live.each(["a worktree of the original", "a clone whose original is gone"] as
           ),
           TaskFolders.TaskFolders,
         );
+        const laptopApp = path.join(laptopFolder, "app");
+        if (laterCheckout === "a clone while every original is gone") {
+          yield* git(laptopApp, [
+            "init",
+            "--quiet",
+            "--separate-git-dir",
+            path.join(root, "laptop-app.git"),
+          ]);
+        }
         const plan = yield* taskFolders.plan({
           projectId: taskFoldersTestProjectId,
-          repositories: [{ path: path.join(laptopFolder, "app") }],
+          repositories: [{ path: laptopApp }],
         });
         if (plan === null) return yield* Effect.die("The laptop folder has no plan.");
         const { taskFolder } = yield* taskFolders.create({
@@ -854,6 +888,9 @@ it.live.each(["a worktree of the original", "a clone whose original is gone"] as
           yield* git(laterLib, ["config", `url.${origin}.insteadOf`, forgeUrl]);
           yield* git(laterLib, ["checkout", "--quiet", "-b", "fix/login"]);
           yield* fileSystem.remove(laptopLib, { recursive: true });
+          if (laterCheckout === "a clone while every original is gone") {
+            yield* fileSystem.remove(laptopApp, { recursive: true });
+          }
         }
         yield* fileSystem.writeFileString(
           path.join(laterLib, "app.ts"),
@@ -984,6 +1021,22 @@ it.live("a folder of repositories does not move without a repository that has no
       const { a, b } = yield* linkFoldersHoldingApp(box, "drafts");
       const refusal =
         "drafts has no commit yet, so a move would leave its files behind. Commit there, then move again.";
+
+      const failure = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({ reason: "refused", message: refusal });
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a folder of repositories does not move without a repository on another drive", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b } = yield* linkFoldersHoldingApp(box, undefined, undefined, "D:\\work\\api");
+      const refusal =
+        "D:\\work\\api is on another drive than the project folder, so a move would leave it behind.";
 
       const failure = yield* a.handoff
         .start({ threadId, environmentId: box.environmentId })

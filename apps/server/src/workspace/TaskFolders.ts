@@ -74,7 +74,7 @@ export interface TaskFolderPlan {
   readonly repositories: ReadonlyArray<ProjectTrackedFolder>;
   /** Every tracked Git folder. None is linked into a plain project folder: a link is the original. */
   readonly trackedRepositories: ReadonlyArray<string>;
-  readonly projectFolders: ReadonlyArray<string>;
+  readonly unreachableRepositories: ReadonlyArray<string>;
   /** The project's own `worktreeLayout.create` makes the checkouts, whichever were selected. */
   readonly laysOutFolder: boolean;
 }
@@ -136,6 +136,9 @@ export class TaskFolders extends Context.Service<
       readonly projectId: ProjectId;
       readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
     }) => Effect.Effect<TaskFolderPlan | null, TaskFolderError>;
+    readonly listFolders: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ReadonlyArray<string>, TaskFolderError>;
     /**
      * Creates the folder and every worktree on one branch name, which is `branch` unless a
      * selected repository already has it. A failure removes what this call created.
@@ -169,6 +172,7 @@ export class TaskFolders extends Context.Service<
        * thread's work arrives this way. The project's layout command is then not run.
        */
       readonly checkout?: RepositoryCheckout | undefined;
+      readonly folderNameSeed?: string | undefined;
     }) => Effect.Effect<
       {
         readonly taskFolder: TaskFolder;
@@ -633,10 +637,10 @@ const make = Effect.gen(function* () {
     return row.value;
   });
 
-  const plan: TaskFolders["Service"]["plan"] = Effect.fn("TaskFolders.plan")(function* (input) {
-    const project = yield* readProject("plan", input.projectId);
-    const projectRoot = path.resolve(project.workspaceRoot);
-    const classified = yield* Effect.forEach(
+  const classifyFolders = Effect.fnUntraced(function* (
+    project: Parameters<typeof trackedFolders>[0],
+  ) {
+    return yield* Effect.forEach(
       yield* trackedFolders(project),
       (folder) => {
         const folderPath = path.resolve(folder.path);
@@ -651,6 +655,22 @@ const make = Effect.gen(function* () {
       },
       { concurrency: 8 },
     );
+  });
+
+  const listFolders: TaskFolders["Service"]["listFolders"] = Effect.fn("TaskFolders.listFolders")(
+    function* (projectId) {
+      const project = yield* readProject("plan", projectId);
+      const projectRoot = path.resolve(project.workspaceRoot);
+      return (yield* classifyFolders(project)).flatMap((folder) =>
+        folder.submodule || folder.path === projectRoot ? [] : [folder.path],
+      );
+    },
+  );
+
+  const plan: TaskFolders["Service"]["plan"] = Effect.fn("TaskFolders.plan")(function* (input) {
+    const project = yield* readProject("plan", input.projectId);
+    const projectRoot = path.resolve(project.workspaceRoot);
+    const classified = yield* classifyFolders(project);
     const tracked = classified.filter(
       (folder) => folder.git && !folder.submodule && folder.path !== projectRoot,
     );
@@ -714,9 +734,7 @@ const make = Effect.gen(function* () {
       anchor,
       repositories: repositories.map(({ name, path: folderPath }) => ({ name, path: folderPath })),
       trackedRepositories: reachable.map((folder) => folder.path),
-      projectFolders: classified.flatMap((folder) =>
-        folder.submodule || folder.path === projectRoot ? [] : [folder.path],
-      ),
+      unreachableRepositories: unreachable,
       laysOutFolder: layout?.create !== undefined,
     };
   });
@@ -881,6 +899,7 @@ const make = Effect.gen(function* () {
   const allocateRoot = Effect.fn("TaskFolders.allocateRoot")(function* (
     taskPlan: TaskFolderPlan,
     branch: string,
+    folderNameSeed: string | undefined,
   ) {
     const parent = resolveWorktreesDirectory(
       (yield* settings.getSettings.pipe(Effect.orElseSucceed(() => ({ worktreesDirectory: "" }))))
@@ -898,7 +917,9 @@ const make = Effect.gen(function* () {
     }
     const hash = yield* digest.digest(
       Digest.sha256,
-      new TextEncoder().encode(`${taskPlan.projectId}\0${taskPlan.anchor}\0${branch}`),
+      new TextEncoder().encode(
+        `${taskPlan.projectId}\0${taskPlan.anchor}\0${branch}${folderNameSeed === undefined ? "" : `\0${folderNameSeed}`}`,
+      ),
     );
     // UTF-8 bytes bound UTF-16 length too, leaving room for files on Windows.
     let prefix = "";
@@ -1251,7 +1272,7 @@ const make = Effect.gen(function* () {
             requested,
             input.checkout === undefined ? [...names, projectNames] : [projectNames],
           );
-      const root = yield* allocateRoot(taskPlan, branch);
+      const root = yield* allocateRoot(taskPlan, branch, input.folderNameSeed);
       const empty: TaskFolder = {
         root,
         projectId: taskPlan.projectId,
@@ -1889,6 +1910,7 @@ const make = Effect.gen(function* () {
 
   return TaskFolders.of({
     plan,
+    listFolders,
     create,
     createForProjectFolder,
     addRepository,

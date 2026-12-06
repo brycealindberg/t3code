@@ -68,7 +68,7 @@ const folderPlan = (root: string, names: ReadonlyArray<string>): TaskFolders.Tas
   anchor: root,
   repositories: names.map((name) => ({ path: `${root}/${name}`, name })),
   trackedRepositories: names.map((name) => `${root}/${name}`),
-  projectFolders: names.map((name) => `${root}/${name}`),
+  unreachableRepositories: [],
   laysOutFolder: false,
 });
 
@@ -172,6 +172,7 @@ it.effect("refuses a repository here that is not the one that moved", () => {
 it.effect("takes an applied repository back out when a later one fails", () => {
   const undone: Array<string> = [];
   const handoffIds: Array<string> = [];
+  const folderNameSeeds: Array<string | undefined> = [];
   return Effect.gen(function* () {
     const handoffs = yield* HandoffImport.HandoffImport;
     const app = yield* uploadedBundle("client:sender");
@@ -194,20 +195,25 @@ it.effect("takes an applied repository back out when a later one fails", () => {
     expect(failure).toMatchObject({ code: "invalid_request" });
     expect(undone).toEqual(["/folder/app"]);
     expect(handoffIds.toSorted()).toEqual(["handoff-0", "handoff-1"]);
+    expect(folderNameSeeds).toEqual(["handoff"]);
   }).pipe(
     Effect.provide(
       layerImportWith({
         taskFolders: {
           plan: () => Effect.succeed(folderPlan("/folder", ["app", "api"])),
-          create: ({ plan, checkout }) =>
-            Effect.forEach(
-              plan.repositories,
-              (repository) =>
-                checkout === undefined
-                  ? Effect.die("No checkout hook.")
-                  : checkout(repository, `/tasks/${repository.name}`),
-              { discard: true },
-            ).pipe(Effect.andThen(Effect.die("Every repository applied."))),
+          create: ({ plan, checkout, folderNameSeed }) =>
+            Effect.sync(() => folderNameSeeds.push(folderNameSeed)).pipe(
+              Effect.andThen(
+                Effect.forEach(
+                  plan.repositories,
+                  (repository) =>
+                    checkout === undefined
+                      ? Effect.die("No checkout hook.")
+                      : checkout(repository, `/tasks/${repository.name}`),
+                  { discard: true },
+                ).pipe(Effect.andThen(Effect.die("Every repository applied."))),
+              ),
+            ),
         },
         git: {
           apply: ({ repoRoot, handoffId }) =>
