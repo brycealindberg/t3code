@@ -637,11 +637,30 @@ const make = Effect.gen(function* () {
     return row.value;
   });
 
+  const folderIdentity = (folderPath: string) =>
+    fileSystem.stat(folderPath).pipe(
+      Effect.map((info) =>
+        Option.match(info.ino, {
+          onNone: () => foldCase(folderPath),
+          onSome: (ino) => `${info.dev}:${ino}`,
+        }),
+      ),
+      Effect.orElseSucceed(() => foldCase(folderPath)),
+    );
   const classifyFolders = Effect.fnUntraced(function* (
     project: Parameters<typeof trackedFolders>[0],
   ) {
+    const folders = yield* trackedFolders(project);
+    const seen = new Set<string>();
+    const unique: Array<(typeof folders)[number]> = [];
+    for (const folder of folders) {
+      const identity = yield* folderIdentity(path.resolve(folder.path));
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      unique.push(folder);
+    }
     return yield* Effect.forEach(
-      yield* trackedFolders(project),
+      unique,
       (folder) => {
         const folderPath = path.resolve(folder.path);
         return Effect.all([isRepository(folderPath), isSubmodule(folderPath)]).pipe(

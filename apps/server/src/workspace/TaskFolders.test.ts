@@ -263,6 +263,29 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "linux")(
   },
 );
 
+it.live.skipIf(HostProcess.Platform.defaultValue() === "linux")(
+  "plans a repository once when the project also names it in another case",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { path, tmp, repository } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const app = yield* repository("shop/app");
+        state.workspaceRoot = shop;
+        state.trackedFolders = [{ path: path.join(shop, "App"), name: "App" }];
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const plan = yield* taskFolders.plan({ projectId });
+
+        assert.deepEqual(
+          plan?.repositories.map((repository) => repository.path),
+          [app],
+        );
+        assert.deepEqual(plan?.trackedRepositories, [app]);
+        assert.deepEqual(yield* taskFolders.listFolders(projectId), [app]);
+      }),
+    ),
+);
+
 it.live("makes the checkouts it is handed whatever branches the repositories hold", () =>
   withState((state) =>
     Effect.gen(function* () {
