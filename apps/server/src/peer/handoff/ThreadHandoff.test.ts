@@ -59,6 +59,11 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as SourceControlRepositoryService from "../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import * as TaskFolders from "../../workspace/TaskFolders.ts";
+import {
+  layerTaskFoldersWithGit,
+  type TaskFoldersTestState,
+} from "../../workspace/TaskFolders.testkit.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "../PeerLinks.testkit.ts";
@@ -74,7 +79,7 @@ import * as PeerLinkRequests from "../PeerLinkRequests.ts";
 // its conversation and its git work, and only one copy stays live.
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
-const box = descriptorOf("environment-box", "Box");
+const box = descriptorOf("environment-box", "Box", { threadImportRepositories: true });
 const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
@@ -161,6 +166,22 @@ const layerProjects = (projects: ReadonlyArray<Project>) =>
     }),
   );
 
+const layerNoTaskFolders = Layer.mock(TaskFolders.TaskFolders)({
+  find: () => Effect.succeed(null),
+  plan: () => Effect.succeed(null),
+});
+
+const layerTaskFoldersFor = (state: TaskFoldersTestState) =>
+  layerTaskFoldersWithGit(state).pipe(
+    Layer.provide(
+      GitVcsDriver.layer.pipe(
+        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-tf-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+    Layer.orDie,
+  );
+
 /** What each test runs on: a test HTTP server, git, and Node. */
 const layerTestHost = Layer.mergeAll(NodeHttpServer.layerTest, VcsProcess.layer).pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -227,6 +248,8 @@ const serveBox = (
   stateDir: string,
   captured: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   projects: ReadonlyArray<Project> = [projectAt("project:box", boxRepo)],
+  layerTaskFolders: Layer.Layer<TaskFolders.TaskFolders> = layerNoTaskFolders,
+  descriptor = box,
 ) =>
   Effect.gen(function* () {
     const core = yield* Layer.mergeAll(
@@ -263,7 +286,9 @@ const serveBox = (
       McpHttpServer.layerProjectRegistration,
       McpHttpServer.layerAttachmentToolkit,
     ).pipe(
-      Layer.provide(HandoffImport.layer.pipe(Layer.provide(HandoffGit.layer))),
+      Layer.provide(
+        HandoffImport.layer.pipe(Layer.provide(HandoffGit.layer), Layer.provide(layerTaskFolders)),
+      ),
       Layer.provide(
         layerProjects(projects).pipe(Layer.provideMerge(RepositoryIdentityResolver.layer)),
       ),
@@ -277,7 +302,7 @@ const serveBox = (
       Layer.provide(layerUploads),
       Layer.provide(NodeCrypto.layer),
     );
-    const served = yield* servePeer(box, tools, ServerHttp.layerAttachmentUploadRoute).pipe(
+    const served = yield* servePeer(descriptor, tools, ServerHttp.layerAttachmentUploadRoute).pipe(
       Effect.provide(Layer.merge(layerCore, layerUploads)),
     );
     return {
@@ -294,6 +319,7 @@ const makeLaptop = (
   holdTurn?: Effect.Effect<void>,
   lostImportReplies?: Ref.Ref<number>,
   pauseFirstPack?: Effect.Effect<void>,
+  layerTaskFolders: Layer.Layer<TaskFolders.TaskFolders> = layerNoTaskFolders,
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -362,6 +388,7 @@ const makeLaptop = (
     const layerHere = ThreadHandoff.layer.pipe(
       Layer.provideMerge(forwarding),
       Layer.provide(handoffGit),
+      Layer.provide(layerTaskFolders),
       Layer.provide(
         layerProjects([projectAt("project:laptop", laptopRepo)]).pipe(
           Layer.provideMerge(RepositoryIdentityResolver.layer),
@@ -413,7 +440,10 @@ const createThread = (
     worktreePath: laptopRepo,
   });
 
-const seedThread = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, laptopRepo: string) =>
+const seedThread = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  laptopRepo: string | null,
+) =>
   Effect.gen(function* () {
     yield* laptopEnv.orchestrator.dispatch({
       type: "thread.create",
@@ -639,6 +669,119 @@ it.live("a thread outside git does not arrive without its files", () =>
       const there = yield* idle(b.orchestrator, moved.threadId);
       const cwd = there.thread.worktreePath ?? boxFolder;
       expect(yield* fileSystem.exists(path.join(cwd, "notes.md"))).toBe(true);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+const linkFoldersHoldingApp = (boxDescriptor: typeof box) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { root, laptopRepo, boxRepo } = yield* makeRepos;
+    const laptopFolder = path.join(root, "laptop-folder");
+    const boxFolder = path.join(root, "box-folder");
+    const laptopApp = path.join(laptopFolder, "app");
+    const boxApp = path.join(boxFolder, "app");
+    for (const [folder, repo, app] of [
+      [laptopFolder, laptopRepo, laptopApp],
+      [boxFolder, boxRepo, boxApp],
+    ] as const) {
+      yield* fileSystem.makeDirectory(folder);
+      yield* fileSystem.rename(repo, app);
+      yield* fileSystem.writeFileString(path.join(folder, "notes.md"), "# shared notes\n");
+    }
+    yield* git(laptopApp, ["checkout", "--quiet", "-b", "fix/login"]);
+    yield* fileSystem.writeFileString(
+      path.join(laptopApp, "app.ts"),
+      "export const version = 2;\n",
+    );
+
+    const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const b = yield* serveBox(
+      boxFolder,
+      path.join(root, "box-state"),
+      turns,
+      [
+        {
+          ...projectAt("project:box", boxFolder),
+          trackedFolders: [{ path: boxApp, name: "app" }],
+        },
+      ],
+      layerTaskFoldersFor({
+        workspaceRoot: boxFolder,
+        trackedFolders: [{ path: boxApp, name: "app" }],
+        thread: null,
+      }),
+      boxDescriptor,
+    );
+    const a = yield* makeLaptop(
+      laptopFolder,
+      turns,
+      undefined,
+      undefined,
+      undefined,
+      layerTaskFoldersFor({
+        workspaceRoot: laptopFolder,
+        trackedFolders: [{ path: laptopApp, name: "app" }],
+        thread: null,
+      }),
+    );
+    yield* linkTo(a.links, b, "full-access");
+    yield* seedThread(a, null);
+    return { a, b, boxFolder, boxApp };
+  });
+
+it.live("a thread in a folder of repositories moves with each repository's work", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { a, b, boxFolder, boxApp } = yield* linkFoldersHoldingApp(box);
+
+      expect(yield* a.handoff.options(threadId)).toEqual([
+        { environmentId: box.environmentId, label: "Box", projectId: "project:box", reason: null },
+      ]);
+      const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      if (moved.state !== "departed") return yield* Effect.die(`not departed: ${moved.state}`);
+
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      const cwd = there.thread.worktreePath!;
+      expect(cwd).not.toBe(boxFolder);
+      expect(yield* fileSystem.readFileString(path.join(cwd, "notes.md"))).toBe("# shared notes\n");
+      expect(yield* fileSystem.readFileString(path.join(cwd, "app", "app.ts"))).toBe(
+        "export const version = 2;\n",
+      );
+      expect((yield* git(path.join(cwd, "app"), ["branch", "--show-current"])).trim()).toBe(
+        "fix/login",
+      );
+      expect(yield* fileSystem.readFileString(path.join(boxApp, "app.ts"))).toBe(
+        "export const version = 1;\n",
+      );
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a folder of repositories is not moved to a server that would drop them", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b } = yield* linkFoldersHoldingApp(descriptorOf("environment-box", "Box"));
+      const refusal =
+        "Box runs a T3 Code version that cannot receive a folder of repositories. Update it there, then move again.";
+
+      expect(yield* a.handoff.options(threadId)).toEqual([
+        { environmentId: box.environmentId, label: "Box", projectId: null, reason: refusal },
+      ]);
+      for (const projectId of [undefined, ProjectId.make("project:box")]) {
+        const failure = yield* a.handoff
+          .start({ threadId, environmentId: box.environmentId, projectId })
+          .pipe(Effect.flip);
+        expect(failure).toMatchObject({ reason: "refused", message: refusal });
+      }
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
+        state: "failed",
+        lastError: refusal,
+      });
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

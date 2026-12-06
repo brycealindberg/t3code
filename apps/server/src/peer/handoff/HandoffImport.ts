@@ -1,4 +1,9 @@
-import { OrchestratorMcpFailure, type ProjectId } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpHandoffBundle,
+  type ProjectId,
+  TaskFolderError,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
@@ -16,6 +21,7 @@ import {
 import * as ServerConfig from "../../config.ts";
 import type * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 
@@ -40,8 +46,26 @@ export class HandoffImport extends Context.Service<
         readonly snapshot: string;
       };
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
+    /**
+     * The same for a folder that is not a repository: a new task folder of the project, each
+     * repository in it checked out from its bundle and the folder's other files linked.
+     */
+    readonly applyBundles: (input: {
+      readonly projectId: ProjectId;
+      readonly projectRoot: string;
+      readonly handoffId: string;
+      readonly uploadOwner: string;
+      readonly fenced: boolean;
+      readonly repositories: ReadonlyArray<{
+        readonly path: string;
+        readonly bundle: OrchestratorMcpHandoffBundle;
+      }>;
+    }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
   }
 >()("t3/peer/handoff/HandoffImport") {}
+
+const invalid = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
@@ -50,6 +74,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const git = yield* HandoffGit.HandoffGit;
   const uploadOwners = yield* PendingUploadOwners.PendingUploadOwners;
+  const taskFolders = yield* TaskFolders.TaskFolders;
 
   const applyBundle: HandoffImport["Service"]["applyBundle"] = Effect.fn(
     "HandoffImport.applyBundle",
@@ -150,7 +175,159 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.ensuring(cleanupPendingUpload));
   });
 
-  return HandoffImport.of({ applyBundle });
+  const requireOwnedUpload = (attachmentId: string, uploadOwner: string) =>
+    parseThreadSegmentFromAttachmentId(attachmentId) !== "pending"
+      ? Effect.fail(
+          invalid("The bundle must be a pending upload from t3_attachment_prepare_upload."),
+        )
+      : !uploadOwners.owns(attachmentId, uploadOwner)
+        ? Effect.fail(invalid("Only the caller that prepared a pending upload can import it."))
+        : Effect.void;
+
+  const uploadedBundlePath = Effect.fnUntraced(function* (attachmentId: string) {
+    const bundlePath = resolveAttachmentPathById({
+      attachmentsDir: config.attachmentsDir,
+      attachmentId,
+    });
+    if (bundlePath === null) {
+      return yield* invalid("The bundle upload was not found. Upload it again.");
+    }
+    return bundlePath;
+  });
+
+  const cleanupPendingUpload = (attachmentId: string) =>
+    deletePendingAttachment(attachmentId).pipe(
+      Effect.provideService(ServerConfig.ServerConfig, config),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.ignore,
+      Effect.andThen(uploadOwners.forget(attachmentId)),
+    );
+
+  const applyBundles: HandoffImport["Service"]["applyBundles"] = Effect.fn(
+    "HandoffImport.applyBundles",
+  )(function* (input) {
+    yield* Effect.forEach(
+      input.repositories,
+      (repository) => requireOwnedUpload(repository.bundle.attachmentId, input.uploadOwner),
+      { discard: true },
+    );
+    const cleanup = Effect.forEach(
+      input.repositories,
+      (repository) => cleanupPendingUpload(repository.bundle.attachmentId),
+      { discard: true },
+    );
+    return yield* Effect.gen(function* () {
+      const bundlePaths = yield* Effect.forEach(input.repositories, (repository) =>
+        uploadedBundlePath(repository.bundle.attachmentId),
+      );
+      const projectRoot = path.resolve(input.projectRoot);
+      const byPlace = new Map<
+        string,
+        { readonly bundle: OrchestratorMcpHandoffBundle; readonly bundlePath: string }
+      >();
+      for (const [index, repository] of input.repositories.entries()) {
+        const place = path.resolve(projectRoot, repository.path);
+        if (
+          path.isAbsolute(repository.path) ||
+          repository.path.split(/[\\/]/).includes("..") ||
+          place === projectRoot ||
+          byPlace.has(place)
+        ) {
+          return yield* invalid(`"${repository.path}" is not one folder inside the project.`);
+        }
+        byPlace.set(place, { bundle: repository.bundle, bundlePath: bundlePaths[index]! });
+      }
+      const submodules = resolveProjectSettings(
+        yield* settings.getSettings.pipe(
+          Effect.mapError(() =>
+            invalid("Could not read server settings for this project. Try moving again."),
+          ),
+        ),
+        input.projectId,
+      ).settings.worktreeSubmodules;
+      const plan = yield* taskFolders
+        .plan({
+          projectId: input.projectId,
+          repositories: [...byPlace.keys()].map((place) => ({ path: place })),
+        })
+        .pipe(Effect.mapError((error) => invalid(error.message)));
+      if (plan === null || plan.projectIsRepository) {
+        return yield* invalid(
+          "This project is a single repository, not a folder of them. Move the thread to this machine's copy of its folder.",
+        );
+      }
+      if (plan.repositories.length !== byPlace.size) {
+        return yield* invalid(
+          "A repository in this project has no commit yet, so the moved work has nothing to land on.",
+        );
+      }
+      const projectCommands = "request-not-permitted" as const;
+      const undos: Array<Effect.Effect<void>> = [];
+      const branches: Array<string | null> = [];
+      const undoAll = Effect.forEach(undos.toReversed(), (undo) => undo, { discard: true });
+      const created = yield* taskFolders
+        .create({
+          plan,
+          branch: input.repositories[0]!.bundle.branch ?? `handoff-${input.handoffId}`,
+          projectStart: { refName: "HEAD", baseRefName: "HEAD" },
+          startFromOrigin: false,
+          projectCommands,
+          checkout: (repository, worktreePath) => {
+            const moved = byPlace.get(path.resolve(repository.path));
+            if (moved === undefined) {
+              return Effect.fail(
+                new TaskFolderError({
+                  operation: "create",
+                  detail: `Nothing was moved for ${repository.name}.`,
+                }),
+              );
+            }
+            return git
+              .apply({
+                repoRoot: repository.path,
+                worktreePath,
+                handoffId: input.handoffId,
+                bundlePath: moved.bundlePath,
+                branch: moved.bundle.branch,
+                tip: moved.bundle.tip,
+                snapshot: moved.bundle.snapshot,
+                submodules,
+                fenced: input.fenced,
+              })
+              .pipe(
+                Effect.tap((applied) =>
+                  Effect.sync(() => {
+                    undos.push(applied.undo);
+                    branches.push(applied.branch);
+                  }),
+                ),
+                Effect.mapError(
+                  (error) => new TaskFolderError({ operation: "create", detail: error.message }),
+                ),
+              );
+          },
+        })
+        .pipe(
+          Effect.onError(() => Effect.suspend(() => undoAll)),
+          Effect.mapError((error) => invalid(error.message)),
+        );
+      const taskFolder = created.taskFolder;
+      const undo = taskFolders
+        .remove({ root: taskFolder.root, force: true, forget: true, projectCommands })
+        .pipe(Effect.ignore, Effect.andThen(Effect.suspend(() => undoAll)));
+      if (taskFolder.repositories.length !== byPlace.size) {
+        yield* undo;
+        return yield* invalid("Something already sat where a moved repository belongs.");
+      }
+      return {
+        worktreePath: taskFolder.projectPath,
+        branch: branches.every((branch) => branch === branches[0]) ? (branches[0] ?? null) : null,
+        undo,
+      } satisfies ThreadImportService.ImportedWorkspace;
+    }).pipe(Effect.ensuring(cleanup));
+  });
+
+  return HandoffImport.of({ applyBundle, applyBundles });
 });
 
 export const layer = Layer.effect(HandoffImport, make).pipe(

@@ -118,6 +118,11 @@ interface TaskFolderCheckout {
   readonly repositoryPath: string;
 }
 
+type RepositoryCheckout = (
+  repository: ProjectTrackedFolder,
+  worktreePath: string,
+) => Effect.Effect<void, TaskFolderError>;
+
 export class TaskFolders extends Context.Service<
   TaskFolders,
   {
@@ -158,6 +163,11 @@ export class TaskFolders extends Context.Service<
         readonly done: number;
         readonly total: number;
       }) => Effect.Effect<void>;
+      /**
+       * Checks each repository out at its place instead of starting `branch` there: a moved
+       * thread's work arrives this way. The project's layout command is then not run.
+       */
+      readonly checkout?: RepositoryCheckout | undefined;
     }) => Effect.Effect<
       {
         readonly taskFolder: TaskFolder;
@@ -1113,6 +1123,7 @@ const make = Effect.gen(function* () {
     startFromOrigin: boolean,
     baseBranch: string | undefined,
     recordBranch: <A, E>(exit: Exit.Exit<A, E>) => Effect.Effect<void>,
+    checkout: RepositoryCheckout | undefined,
   ) {
     const worktreePath = mapped(taskFolder, repository.path);
     // The project's own checkout (a post-checkout hook, say) already provided this repository.
@@ -1123,6 +1134,17 @@ const make = Effect.gen(function* () {
     )
       return null;
     yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
+    if (checkout !== undefined) {
+      yield* checkout(repository, worktreePath);
+      return {
+        repository: {
+          repositoryPath: repository.path,
+          worktreePath,
+          name: repository.name,
+        } satisfies TaskFolderRepository,
+        fromOrigin: false,
+      };
+    }
     const start = yield* repositoryStart(repository.path, startFromOrigin, baseBranch);
     yield* git
       .createWorktree({
@@ -1230,7 +1252,10 @@ const make = Effect.gen(function* () {
         // Recorded before any checkout, so an interrupted creation is still found and removed.
         yield* store.put(empty);
         if (input.onClaimed !== undefined) yield* input.onClaimed(empty, branch);
-        const layout = yield* layoutCommand(taskPlan, "create", input.projectCommands);
+        const layout =
+          input.checkout === undefined
+            ? yield* layoutCommand(taskPlan, "create", input.projectCommands)
+            : null;
         if (layout !== null && "refusal" in layout) {
           return yield* new TaskFolderError({
             operation: "create",
@@ -1350,6 +1375,7 @@ const make = Effect.gen(function* () {
                     input.startFromOrigin,
                     input.baseBranch,
                     recordBranch(repository.path),
+                    input.checkout,
                   )
               ).pipe(
                 Effect.tap((worktree) =>

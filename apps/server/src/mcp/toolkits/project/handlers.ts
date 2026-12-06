@@ -586,6 +586,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "A bundle lands in a new worktree; omit worktreePath.",
           });
+        if (
+          input.repositories !== undefined &&
+          (input.worktreePath !== undefined || input.bundle !== undefined)
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Repositories land in a new task folder; omit worktreePath and bundle.",
+          });
         const worktreePath =
           input.worktreePath === undefined
             ? undefined
@@ -618,17 +626,27 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const imports = yield* ThreadImportService.ThreadImportService;
         const handoffs = yield* HandoffImport.HandoffImport;
         const bundle = input.bundle;
+        const fenced = linkOrigin !== undefined && linkOriginIsFenced(linkOrigin);
         const workspace =
-          bundle === undefined
-            ? undefined
-            : handoffs.applyBundle({
+          input.repositories !== undefined
+            ? handoffs.applyBundles({
                 projectId: input.projectId,
-                repoRoot: project.workspaceRoot,
+                projectRoot: project.workspaceRoot,
                 handoffId: input.source.handoffId,
-                fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
-                bundle,
+                fenced,
+                repositories: input.repositories,
                 uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-              });
+              })
+            : bundle === undefined
+              ? undefined
+              : handoffs.applyBundle({
+                  projectId: input.projectId,
+                  repoRoot: project.workspaceRoot,
+                  handoffId: input.source.handoffId,
+                  fenced,
+                  bundle,
+                  uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
+                });
         return yield* imports
           .importThread({
             ...input,

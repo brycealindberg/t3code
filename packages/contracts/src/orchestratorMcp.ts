@@ -36,6 +36,7 @@ import {
 import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
+import { TASK_FOLDER_DEFAULT_REPOSITORIES_MAX } from "./workspaceFolders.ts";
 import {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
@@ -710,6 +711,15 @@ export const OrchestratorMcpImportedMessage = Schema.Struct({
 });
 export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessage.Type;
 
+/** One repository's handed-off work: its branch and working tree as an uploaded git bundle. */
+export const OrchestratorMcpHandoffBundle = Schema.Struct({
+  attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  branch: Schema.NullOr(GitRefName),
+  tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+});
+export type OrchestratorMcpHandoffBundle = typeof OrchestratorMcpHandoffBundle.Type;
+
 export const OrchestratorMcpThreadImportInput = Schema.Struct({
   /** Where the conversation comes from; with `handoffId`, this names the import. */
   source: Schema.Struct({
@@ -730,13 +740,19 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
    * bundle of its branch and working tree. It lands in a new worktree here,
    * which the thread then works in; worktreePath must then be omitted.
    */
-  bundle: Schema.optional(
-    Schema.Struct({
-      attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
-      branch: Schema.NullOr(GitRefName),
-      tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
-      snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
-    }),
+  bundle: Schema.optional(OrchestratorMcpHandoffBundle),
+  /**
+   * The work of a folder that is not a repository: one bundle per repository inside it, each at
+   * its path below the project folder. They land in a new task folder here that links the
+   * folder's other files from this project; bundle and worktreePath must then be omitted.
+   */
+  repositories: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        path: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+        bundle: OrchestratorMcpHandoffBundle,
+      }),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(TASK_FOLDER_DEFAULT_REPOSITORIES_MAX)),
   ),
   messages: Schema.Array(OrchestratorMcpImportedMessage).check(Schema.isMaxLength(2_000)),
   /** Sent as the thread's first message here, so its agent picks up where it left off. */
