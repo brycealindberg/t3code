@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId, TaskFolderError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -172,7 +172,6 @@ it.effect("refuses a repository here that is not the one that moved", () => {
 it.effect("takes an applied repository back out when a later one fails", () => {
   const undone: Array<string> = [];
   const handoffIds: Array<string> = [];
-  const folderNameSeeds: Array<string | undefined> = [];
   return Effect.gen(function* () {
     const handoffs = yield* HandoffImport.HandoffImport;
     const app = yield* uploadedBundle("client:sender");
@@ -195,25 +194,20 @@ it.effect("takes an applied repository back out when a later one fails", () => {
     expect(failure).toMatchObject({ code: "invalid_request" });
     expect(undone).toEqual(["/folder/app"]);
     expect(handoffIds.toSorted()).toEqual(["handoff-0", "handoff-1"]);
-    expect(folderNameSeeds).toEqual(["handoff"]);
   }).pipe(
     Effect.provide(
       layerImportWith({
         taskFolders: {
           plan: () => Effect.succeed(folderPlan("/folder", ["app", "api"])),
-          create: ({ plan, checkout, folderNameSeed }) =>
-            Effect.sync(() => folderNameSeeds.push(folderNameSeed)).pipe(
-              Effect.andThen(
-                Effect.forEach(
-                  plan.repositories,
-                  (repository) =>
-                    checkout === undefined
-                      ? Effect.die("No checkout hook.")
-                      : checkout(repository, `/tasks/${repository.name}`),
-                  { discard: true },
-                ).pipe(Effect.andThen(Effect.die("Every repository applied."))),
-              ),
-            ),
+          create: ({ plan, checkout }) =>
+            Effect.forEach(
+              plan.repositories,
+              (repository) =>
+                checkout === undefined
+                  ? Effect.die("No checkout hook.")
+                  : checkout(repository, `/tasks/${repository.name}`),
+              { discard: true },
+            ).pipe(Effect.andThen(Effect.die("Every repository applied."))),
         },
         git: {
           apply: ({ repoRoot, handoffId }) =>
@@ -228,6 +222,44 @@ it.effect("takes an applied repository back out when a later one fails", () => {
                         undone.push(repoRoot);
                       }),
                     }),
+              ),
+            ),
+        },
+      }),
+    ),
+  );
+});
+
+it.effect("gives each try of a move its own folder name, whatever handoff id it brings", () => {
+  const folderNameSeeds: Array<string | undefined> = [];
+  return Effect.gen(function* () {
+    const handoffs = yield* HandoffImport.HandoffImport;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const app = yield* uploadedBundle("client:sender");
+      yield* handoffs
+        .applyBundles({
+          projectId,
+          projectRoot: "/folder",
+          handoffId: "handoff",
+          uploadOwner: "client:sender",
+          fenced: false,
+          repositories: [{ path: "app", bundle: app }],
+        })
+        .pipe(Effect.flip);
+    }
+
+    expect(folderNameSeeds).toHaveLength(2);
+    expect(new Set(folderNameSeeds).size).toBe(2);
+    expect(folderNameSeeds).not.toContain("handoff");
+  }).pipe(
+    Effect.provide(
+      layerImportWith({
+        taskFolders: {
+          plan: () => Effect.succeed(folderPlan("/folder", ["app"])),
+          create: ({ folderNameSeed }) =>
+            Effect.sync(() => folderNameSeeds.push(folderNameSeed)).pipe(
+              Effect.andThen(
+                Effect.fail(new TaskFolderError({ operation: "create", detail: "Stopped here." })),
               ),
             ),
         },

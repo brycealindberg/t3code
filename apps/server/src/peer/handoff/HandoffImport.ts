@@ -7,6 +7,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -312,6 +313,7 @@ const make = Effect.gen(function* () {
       const undoAll = Effect.suspend(() =>
         Effect.forEach(undos.toReversed(), (undo) => undo, { discard: true }),
       );
+      const folderNameSeed = yield* Effect.sync(() => SecureRandom.uuidV4Unsafe());
       const created = yield* taskFolders
         .create({
           plan,
@@ -319,7 +321,7 @@ const make = Effect.gen(function* () {
           projectStart: { refName: "HEAD", baseRefName: "HEAD" },
           startFromOrigin: false,
           projectCommands,
-          folderNameSeed: input.handoffId,
+          folderNameSeed,
           checkout: (repository, worktreePath) => {
             const moved = byPlace.get(path.resolve(repository.path));
             if (moved === undefined) {

@@ -11,6 +11,7 @@ import {
   IsoDateTime,
   MessageId,
   NodeId,
+  NonBlankString,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -758,7 +759,7 @@ export const OrchestratorMcpThreadFolderImportInput = OrchestratorMcpThreadImpor
     ...Struct.omit(fields, ["worktreePath", "branch", "bundle"]),
     repositories: Schema.Array(
       Schema.Struct({
-        path: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+        path: NonBlankString.check(Schema.isMaxLength(1024)),
         bundle: OrchestratorMcpHandoffBundle,
         repositoryKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
       }),
