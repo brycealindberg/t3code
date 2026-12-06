@@ -48,7 +48,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as PullRequestsHandlers from "./handlers.ts";
-import { PullRequestsToolkit } from "./tools.ts";
+import { PullRequestForgeError, PullRequestsToolkit } from "./tools.ts";
 
 const PROJECT_ID = ProjectId.make("project-1");
 const THREAD_ID = ThreadId.make("thread-1");
@@ -262,6 +262,14 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.provide(layerDependencies),
     );
   return { commands, guideRequests, call };
+});
+
+it("points an agent at the host's CLI only when the host is rate limiting", () => {
+  const detail = "github requests to github.com are paused until 2026-11-30T06:00:00.000Z.";
+  expect(new PullRequestForgeError({ detail, reason: "rate-limited" }).message).toBe(
+    `${detail} If this cannot wait, make the call with the host's own CLI instead (\`gh\` for GitHub); it spends the same account's quota.`,
+  );
+  expect(new PullRequestForgeError({ detail, reason: "forbidden" }).message).toBe(detail);
 });
 
 describe("pull request toolkit handlers", () => {

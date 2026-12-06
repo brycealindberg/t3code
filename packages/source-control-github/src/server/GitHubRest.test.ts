@@ -515,6 +515,64 @@ describe("GitHubRest", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("names GitHub's secondary limit and the quota still left when it refuses", () => {
+    const { layer } = harness(() =>
+      json(
+        { message: "You have exceeded a secondary rate limit." },
+        {
+          status: 403,
+          headers: {
+            "retry-after": "60",
+            "x-ratelimit-resource": "core",
+            "x-ratelimit-limit": "5000",
+            "x-ratelimit-remaining": "2950",
+          },
+        },
+      ),
+    );
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const api = yield* GitHubRest.GitHubRest;
+      const read = { host: "github.com", operation: "checks", path: "repos/acme/web/pulls/7" };
+      const refused = yield* Effect.flip(api.rest(read));
+      expect(refused.message).toBe(
+        "GitHub refused the request on its secondary rate limit (2950 of 5000 core requests left). It resets at 2026-10-05T12:01:00.000Z.",
+      );
+      const paused = yield* Effect.flip(api.rest(read));
+      expect(paused).toMatchObject({
+        _tag: "SourceControlRateLimitPausedError",
+        limit: "secondary",
+        remaining: 2950,
+      });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("names the spent quota when GraphQL runs out", () => {
+    const reset = Math.floor(NOW / 1000) + 600;
+    const { layer } = harness(() =>
+      json(
+        { message: "API rate limit exceeded" },
+        {
+          status: 403,
+          headers: {
+            "x-ratelimit-resource": "graphql",
+            "x-ratelimit-limit": "5000",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(reset),
+          },
+        },
+      ),
+    );
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const api = yield* GitHubRest.GitHubRest;
+      const refused = yield* Effect.flip(
+        api.rest({ host: "github.com", operation: "checks", path: "repos/acme/web/pulls/7" }),
+      );
+      expect(refused).toMatchObject({ limit: "graphql", remaining: 0, retryAt: reset * 1000 });
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("drops a refused token so the next request asks the source again", () => {
     const { layer, requests, invalidations } = harness((request) =>
       request.headers.authorization === "Bearer first"

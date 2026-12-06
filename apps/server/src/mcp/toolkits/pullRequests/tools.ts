@@ -148,6 +148,9 @@ const FORGE_FAILURE_CODES = {
   invalid: "PullRequestForgeInvalid",
 } as const satisfies Record<SourceControlFailureReason, string>;
 
+const RATE_LIMITED_FALLBACK =
+  "If this cannot wait, make the call with the host's own CLI instead (`gh` for GitHub); it spends the same account's quota.";
+
 export class PullRequestForgeError extends Schema.TaggedError<PullRequestForgeError>()(
   "PullRequestForgeError",
   {
@@ -157,7 +160,8 @@ export class PullRequestForgeError extends Schema.TaggedError<PullRequestForgeEr
   },
 ) {
   override get message(): string {
-    return this.detail ?? "Could not read this thread's project.";
+    const message = this.detail ?? "Could not read this thread's project.";
+    return this.reason === "rate-limited" ? `${message} ${RATE_LIMITED_FALLBACK}` : message;
   }
 
   get [ToolFailures.FailureCode](): string {
