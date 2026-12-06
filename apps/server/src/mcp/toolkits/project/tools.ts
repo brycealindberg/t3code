@@ -21,6 +21,7 @@ import {
   OrchestratorMcpFailure,
   SourceControlCloneRepositoryInput,
   SourceControlCloneRepositoryResult,
+  OrchestratorMcpThreadFolderImportInput,
   OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadImportResult,
 } from "@t3tools/contracts";
@@ -197,29 +198,44 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
+const threadImportDependencies = [
+  ...shared.dependencies,
+  ThreadImportService.ThreadImportService,
+  ProviderRegistry.ProviderRegistry,
+  HandoffImport.HandoffImport,
+  GitVcsDriver.GitVcsDriver,
+  FileSystem.FileSystem,
+];
+
 const ThreadImportTool = Tool.make("t3_thread_import", {
   ...shared,
   description:
     "Create a thread here that continues a conversation handed off from another T3 Code environment. `messages` become its history; `continuationPrompt` starts its first run. A retry with the same `source` returns the same thread.",
   parameters: OrchestratorMcpThreadImportInput,
   success: OrchestratorMcpThreadImportResult,
-  dependencies: [
-    ...shared.dependencies,
-    ThreadImportService.ThreadImportService,
-    ProviderRegistry.ProviderRegistry,
-    HandoffImport.HandoffImport,
-    GitVcsDriver.GitVcsDriver,
-    FileSystem.FileSystem,
-  ],
+  dependencies: threadImportDependencies,
 })
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true)
   // A linked environment's handoff calls this; nothing else is offered it.
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
+const ThreadFolderImportTool = Tool.make("t3_thread_import_folder", {
+  ...shared,
+  description:
+    "Create a thread here that continues a conversation handed off from another T3 Code environment whose project is a folder of repositories. Each of `repositories` lands in a new task folder here, which the thread then works in; `messages` become its history; `continuationPrompt` starts its first run. A retry with the same `source` returns the same thread.",
+  parameters: OrchestratorMcpThreadFolderImportInput,
+  success: OrchestratorMcpThreadImportResult,
+  dependencies: threadImportDependencies,
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
   ThreadImportTool,
+  ThreadFolderImportTool,
   ProjectListTool,
   ProjectReadTool,
   ProjectCreateTool,

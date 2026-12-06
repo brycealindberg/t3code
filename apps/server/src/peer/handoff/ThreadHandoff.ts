@@ -290,7 +290,7 @@ const make = Effect.gen(function* () {
       });
     }
     if (found.repositories.length === 0) return null;
-    return yield* Effect.forEach(found.repositories, (repository) =>
+    const listed = yield* Effect.forEach(found.repositories, (repository) =>
       Effect.gen(function* () {
         const relative = path.relative(found.projectRoot, repository.repositoryPath);
         if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
@@ -308,6 +308,14 @@ const make = Effect.gen(function* () {
         };
       }),
     );
+    return listed.map((repository) => ({
+      ...repository,
+      leaveOut: listed.flatMap((other) =>
+        other.relative.startsWith(`${repository.relative}/`)
+          ? [other.relative.slice(repository.relative.length + 1)]
+          : [],
+      ),
+    }));
   });
 
   const inspectRemoteProject = Effect.fn("ThreadHandoff.inspectRemoteProject")(function* (
@@ -571,6 +579,7 @@ const make = Effect.gen(function* () {
                     cwd: repository.checkout,
                     handoffId: `${handoff.handoffId}-${index}`,
                     outDir,
+                    leaveOut: repository.leaveOut,
                   })
                   .pipe(
                     Effect.mapError(
@@ -605,40 +614,45 @@ const make = Effect.gen(function* () {
                 })),
               ),
             );
-      const importThere = forwarding.call(
-        scope,
-        ProjectToolkit.tools.t3_thread_import,
-        handoff.environmentId,
-        {
-          source: {
-            environmentId: hereId,
-            threadId,
-            handoffId: handoff.handoffId,
-          },
-          projectId,
-          title: thread.title,
-          modelSelection: thread.modelSelection,
-          runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
-          interactionMode: thread.interactionMode,
-          messages: yield* conversation(threadId),
-          continuationPrompt:
-            handoff.continuationPrompt ??
-            (packed === undefined && repositories === undefined
-              ? "This thread was moved here with its conversation. Continue where it left off."
-              : DEFAULT_CONTINUATION),
-          ...(packed === undefined || attachmentId === undefined
-            ? {}
-            : {
-                bundle: {
-                  attachmentId,
-                  branch: packed.branch,
-                  tip: packed.tip,
-                  snapshot: packed.snapshot,
-                },
-              }),
-          ...(repositories === undefined ? {} : { repositories }),
+      const moved = {
+        source: {
+          environmentId: hereId,
+          threadId,
+          handoffId: handoff.handoffId,
         },
-      );
+        projectId,
+        title: thread.title,
+        modelSelection: thread.modelSelection,
+        runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
+        interactionMode: thread.interactionMode,
+        messages: yield* conversation(threadId),
+        continuationPrompt:
+          handoff.continuationPrompt ??
+          (packed === undefined && repositories === undefined
+            ? "This thread was moved here with its conversation. Continue where it left off."
+            : DEFAULT_CONTINUATION),
+      };
+      const importThere =
+        repositories === undefined
+          ? forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, {
+              ...moved,
+              ...(packed === undefined || attachmentId === undefined
+                ? {}
+                : {
+                    bundle: {
+                      attachmentId,
+                      branch: packed.branch,
+                      tip: packed.tip,
+                      snapshot: packed.snapshot,
+                    },
+                  }),
+            })
+          : forwarding.call(
+              scope,
+              ProjectToolkit.tools.t3_thread_import_folder,
+              handoff.environmentId,
+              { ...moved, repositories },
+            );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* setHandoff(

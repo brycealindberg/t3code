@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProjectId } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -221,6 +222,40 @@ it.effect("takes an applied repository back out when a later one fails", () => {
                     }),
               ),
             ),
+        },
+      }),
+    ),
+  );
+});
+
+it.effect("a Windows receiver puts a repository in the folder it tracks, whatever the case", () => {
+  const planned: Array<ReadonlyArray<string>> = [];
+  return Effect.gen(function* () {
+    const handoffs = yield* HandoffImport.HandoffImport;
+    const bundle = yield* uploadedBundle("client:sender");
+
+    yield* handoffs
+      .applyBundles({
+        projectId,
+        projectRoot: "/folder",
+        handoffId: "handoff",
+        uploadOwner: "client:sender",
+        fenced: false,
+        repositories: [{ path: "app", bundle }],
+      })
+      .pipe(Effect.exit);
+
+    expect(planned.at(-1)).toEqual(["/folder/App"]);
+  }).pipe(
+    Effect.provideService(HostProcess.Platform, "win32"),
+    Effect.provide(
+      layerImportWith({
+        taskFolders: {
+          plan: (input) => {
+            planned.push((input.repositories ?? []).map((repository) => repository.path));
+            return Effect.succeed(folderPlan("/folder", ["App"]));
+          },
+          create: () => Effect.die("The task folder was created."),
         },
       }),
     ),

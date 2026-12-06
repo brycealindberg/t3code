@@ -181,6 +181,36 @@ it.live("a failed custom checkout leaves the branches it made to its own undo", 
   ),
 );
 
+it.live("keeps a moved branch name's separators out of the task folder's path", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const app = yield* repository("shop/app");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(app);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const plan = yield* taskFolders.plan({ projectId });
+      assert.isNotNull(plan);
+
+      const { taskFolder } = yield* taskFolders.create({
+        plan: plan!,
+        branch: "..\\..\\escape",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+        checkout: (moved, worktreePath) =>
+          run(moved.path, "worktree", "add", "--quiet", "--detach", worktreePath).pipe(
+            Effect.asVoid,
+            Effect.orDie,
+          ),
+      });
+
+      assert.match(path.basename(taskFolder.root), /^\.\.-\.\.-escape-[0-9a-f]{16}$/);
+    }),
+  ),
+);
+
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>
   withState((state) =>
     Effect.gen(function* () {

@@ -1169,6 +1169,46 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("leaves a repository that moves on its own out of the one around it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const inner = path.join(laptop, "packages", "inner");
+        yield* fileSystem.makeDirectory(inner, { recursive: true });
+        yield* sh(inner, ["init", "--quiet", "--initial-branch=main"]);
+        yield* fileSystem.writeFileString(
+          path.join(inner, "inner.ts"),
+          "export const inner = 1;\n",
+        );
+        yield* sh(inner, ["add", "inner.ts"]);
+        yield* sh(inner, ["commit", "--quiet", "-m", "inner"]);
+
+        const packed = yield* handoff.pack({
+          cwd: laptop,
+          handoffId: "h1",
+          outDir,
+          leaveOut: ["packages/inner"],
+        });
+        assert.deepEqual(
+          (yield* sh(laptop, ["ls-tree", "-r", "--name-only", packed.snapshot])).split("\n"),
+          [".gitignore", "app.ts", "new.ts"],
+        );
+
+        const refused = yield* handoff
+          .pack({ cwd: laptop, handoffId: "h2", outDir, leaveOut: ["app.ts"] })
+          .pipe(Effect.flip);
+        assert.include(
+          refused.message,
+          "app.ts is tracked here and is also a repository of its own.",
+        );
+      }),
+    ),
+  );
+
   it.effect("refuses a branch that moved on here, and leaves everything as it was", () =>
     Effect.scoped(
       Effect.gen(function* () {

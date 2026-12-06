@@ -69,6 +69,12 @@ export class HandoffImport extends Context.Service<
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
+const trackedSpelling = (tracked: ReadonlyArray<string>, place: string, foldCase: boolean) => {
+  if (!foldCase || tracked.includes(place)) return place;
+  const matches = tracked.filter((candidate) => candidate.toLowerCase() === place.toLowerCase());
+  return matches.length === 1 ? matches[0]! : place;
+};
+
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -224,6 +230,12 @@ const make = Effect.gen(function* () {
         uploadedBundlePath(repository.bundle.attachmentId),
       );
       const projectRoot = path.resolve(input.projectRoot);
+      const tracked = (
+        (yield* taskFolders
+          .plan({ projectId: input.projectId })
+          .pipe(Effect.mapError((error) => invalid(error.message))))?.trackedRepositories ?? []
+      ).map((repository) => path.resolve(repository));
+      const foldCase = (yield* HostProcess.Platform) === "win32";
       const byPlace = new Map<
         string,
         {
@@ -234,7 +246,11 @@ const make = Effect.gen(function* () {
         }
       >();
       for (const [index, repository] of input.repositories.entries()) {
-        const place = path.resolve(projectRoot, repository.path);
+        const place = trackedSpelling(
+          tracked,
+          path.resolve(projectRoot, repository.path),
+          foldCase,
+        );
         if (
           path.isAbsolute(repository.path) ||
           repository.path.split(/[\\/]/).includes("..") ||

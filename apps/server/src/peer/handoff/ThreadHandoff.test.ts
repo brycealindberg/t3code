@@ -320,6 +320,7 @@ const makeLaptop = (
   lostImportReplies?: Ref.Ref<number>,
   pauseFirstPack?: Effect.Effect<void>,
   layerTaskFolders: Layer.Layer<TaskFolders.TaskFolders> = layerNoTaskFolders,
+  unknownThere?: string,
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -335,7 +336,7 @@ const makeLaptop = (
       Layer.build,
     );
     const forwarding =
-      lostImportReplies === undefined
+      lostImportReplies === undefined && unknownThere === undefined
         ? PeerForwarding.layer
         : Layer.effect(
             PeerForwarding.PeerForwarding,
@@ -344,26 +345,33 @@ const makeLaptop = (
               return PeerForwarding.PeerForwarding.of({
                 ...peer,
                 call: (scope, tool, environmentId, input) =>
-                  peer.call(scope, tool, environmentId, input).pipe(
-                    Effect.tap(() =>
-                      tool.name === "t3_thread_import"
-                        ? Ref.getAndUpdate(lostImportReplies, (count) =>
-                            Math.max(0, count - 1),
-                          ).pipe(
-                            Effect.flatMap((count) =>
-                              count > 0
-                                ? Effect.fail(
-                                    new OrchestratorMcpFailure({
-                                      code: "orchestration_error",
-                                      message: "The linked environment stopped answering.",
-                                    }),
-                                  )
-                                : Effect.void,
-                            ),
-                          )
-                        : Effect.void,
+                  peer
+                    .call(
+                      scope,
+                      tool.name === unknownThere ? { ...tool, name: `${tool.name}-unknown` } : tool,
+                      environmentId,
+                      input,
+                    )
+                    .pipe(
+                      Effect.tap(() =>
+                        lostImportReplies !== undefined && tool.name === "t3_thread_import"
+                          ? Ref.getAndUpdate(lostImportReplies, (count) =>
+                              Math.max(0, count - 1),
+                            ).pipe(
+                              Effect.flatMap((count) =>
+                                count > 0
+                                  ? Effect.fail(
+                                      new OrchestratorMcpFailure({
+                                        code: "orchestration_error",
+                                        message: "The linked environment stopped answering.",
+                                      }),
+                                    )
+                                  : Effect.void,
+                              ),
+                            )
+                          : Effect.void,
+                      ),
                     ),
-                  ),
               });
             }),
           ).pipe(Layer.provide(PeerForwarding.layer));
@@ -673,7 +681,11 @@ it.live("a thread outside git does not arrive without its files", () =>
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-const linkFoldersHoldingApp = (boxDescriptor: typeof box, unbornOnLaptop?: string) =>
+const linkFoldersHoldingApp = (
+  boxDescriptor: typeof box,
+  unbornOnLaptop?: string,
+  unknownThere?: string,
+) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -733,6 +745,7 @@ const linkFoldersHoldingApp = (boxDescriptor: typeof box, unbornOnLaptop?: strin
         trackedFolders: laptopTracked,
         thread: null,
       }),
+      unknownThere,
     );
     yield* linkTo(a.links, b, "full-access");
     yield* seedThread(a, null);
@@ -788,6 +801,23 @@ it.live("a folder of repositories is not moved to a server that would drop them"
       expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
         state: "failed",
         lastError: refusal,
+      });
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a folder of repositories stays here when the server there has no folder import", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b } = yield* linkFoldersHoldingApp(box, undefined, "t3_thread_import_folder");
+
+      const failure = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({ reason: "failed" });
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
+        state: "failed",
       });
       expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
     }),

@@ -138,6 +138,8 @@ export class HandoffGit extends Context.Service<
       readonly cwd: string;
       readonly handoffId: string;
       readonly outDir: string;
+      /** Repositories below this one, relative to its root, that move in their own bundles. */
+      readonly leaveOut?: ReadonlyArray<string>;
     }) => Effect.Effect<HandoffPackage, HandoffGitError>;
     /**
      * Applies a package in `repoRoot`: a new worktree at `worktreePath` on its
@@ -850,6 +852,15 @@ const make = Effect.gen(function* () {
     // Resolve the repository root first so every whole-tree check covers sibling directories too.
     const topLevel = yield* outPath(input.cwd, ["rev-parse", "--show-toplevel"]);
     const tip = yield* out(topLevel, ["rev-parse", "HEAD"]);
+    const leaveOut = input.leaveOut ?? [];
+    for (const place of leaveOut) {
+      if (yield* ok(topLevel, ["rev-parse", "--verify", "--quiet", `${tip}:${place}`])) {
+        return yield* new HandoffGitStepError({
+          step: "status",
+          detail: `${place} is tracked here and is also a repository of its own. Stop tracking it here, then move again.`,
+        });
+      }
+    }
     yield* requireNoLfsPointers(topLevel, tip);
     const indexGitlinks = yield* listIndexGitlinks(topLevel);
     if (indexGitlinks.unmerged.length > 0) {
@@ -876,7 +887,18 @@ const make = Effect.gen(function* () {
       const env = { ...packNoHooksEnv, GIT_INDEX_FILE: indexPath, ...IDENTITY };
       yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", "HEAD"], { env });
       // `:/` is the whole working tree, wherever in it the thread's checkout sits.
-      yield* git(topLevel, [...NO_HOOKS_ARGS, "add", "--all", "--", ":/"], { env });
+      yield* git(
+        topLevel,
+        [
+          ...NO_HOOKS_ARGS,
+          "add",
+          "--all",
+          "--",
+          ":/",
+          ...leaveOut.map((place) => `:(top,exclude,literal)${place}`),
+        ],
+        { env },
+      );
       const tree = (yield* git(topLevel, [...NO_HOOKS_ARGS, "write-tree"], { env })).stdout.trim();
       yield* requireNoLfsPointers(topLevel, tree);
       const snapshotGitlinks = yield* listTreeGitlinks(topLevel, tree);

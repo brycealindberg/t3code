@@ -235,7 +235,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */
   issueTrackerAccounts: Schema.optionalKey(Schema.Boolean),
-  /** Imports a moved folder of repositories (`repositories` on `t3_thread_import`); older servers drop it. */
+  /** Accepts `t3_thread_import_folder`, for a moved folder of repositories. */
   threadImportRepositories: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
