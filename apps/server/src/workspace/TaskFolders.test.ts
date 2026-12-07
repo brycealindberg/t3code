@@ -577,6 +577,79 @@ it.live("does not restore a moved checkout below a link that leads out of the ta
   ),
 );
 
+it.live("does not restore a moved checkout once the task folder itself is a link", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      const plan = yield* taskFolders.plan({ projectId });
+      assert.isNotNull(plan);
+      const { taskFolder } = yield* taskFolders.create({
+        plan: plan!,
+        branch: "feature",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+        checkout: onOwnBranch(run),
+      });
+      const elsewhere = path.join(tmp, "elsewhere");
+      yield* fileSystem.rename(taskFolder.root, elsewhere);
+      yield* fileSystem.remove(path.join(elsewhere, "web"), { recursive: true });
+      yield* fileSystem.symlink(elsewhere, taskFolder.root);
+      const recreated: Array<string> = [];
+
+      const restored = yield* taskFolders
+        .restore({
+          taskFolder: (yield* taskFolders.find(taskFolder.root))!,
+          branch: null,
+          projectCommands: "permitted",
+          recreate: (checkout) =>
+            Effect.sync(() => {
+              recreated.push(checkout.worktreePath);
+            }),
+        })
+        .pipe(Effect.exit);
+
+      assert.isTrue(restored._tag === "Failure");
+      assert.deepEqual(recreated, []);
+    }),
+  ),
+);
+
+it.live("links a tracked link to a repository again when its task folder is restored", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const app = yield* repository("shop/app");
+      yield* fileSystem.symlink(app, path.join(shop, "alias"));
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(path.join(shop, "alias"), app);
+      const { taskFolder } = yield* create("feature");
+      yield* fileSystem.remove(taskFolder.root, { recursive: true });
+
+      yield* taskFolders.restore({
+        taskFolder: (yield* taskFolders.find(taskFolder.root))!,
+        branch: "feature",
+        projectCommands: "permitted",
+        recreate: (checkout) =>
+          fileSystem.makeDirectory(checkout.worktreePath, { recursive: true }).pipe(Effect.orDie),
+      });
+
+      assert.equal(
+        yield* fileSystem.realPath(path.join(taskFolder.root, "alias")),
+        yield* fileSystem.realPath(path.join(taskFolder.root, "app")),
+      );
+    }),
+  ),
+);
+
 it.live("restores a moved folder without the project's layout command", () =>
   withState((state) =>
     Effect.gen(function* () {

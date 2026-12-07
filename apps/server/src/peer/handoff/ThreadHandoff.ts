@@ -127,6 +127,9 @@ const STILL_FENCED =
 const SUBAGENTS_STILL_WORK =
   "Background subagents are still working in this thread. Move it once they finish, or stop them.";
 
+const LOOSE_FILES_SHOWN = 5;
+const FOLDER_METADATA_FILES = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
+
 const fromRemote = (cause: OrchestratorMcpFailure) =>
   new ThreadHandoffError({ reason: "failed", message: cause.message, cause });
 
@@ -283,6 +286,29 @@ const make = Effect.gen(function* () {
     return { later, submodules };
   });
 
+  const looseFiles = Effect.fn("ThreadHandoff.looseFiles")(function* (
+    folder: string,
+    carried: ReadonlySet<string>,
+  ) {
+    const loose: Array<string> = [];
+    const pending = [folder];
+    while (pending.length > 0 && loose.length <= LOOSE_FILES_SHOWN) {
+      const directory = pending.pop()!;
+      for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
+        if (loose.length > LOOSE_FILES_SHOWN) break;
+        const entry = path.join(directory, name);
+        const info = yield* fileSystem.lstat(entry);
+        if (info.type === "SymbolicLink" || FOLDER_METADATA_FILES.has(name)) continue;
+        if (info.type !== "Directory") loose.push(path.relative(folder, entry));
+        else if (carried.has(yield* placeIdentity(entry))) continue;
+        else if (yield* fileSystem.exists(path.join(entry, ".git")))
+          loose.push(path.relative(folder, entry));
+        else pending.push(entry);
+      }
+    }
+    return loose;
+  });
+
   const nestedRepositories = Effect.fn("ThreadHandoff.nestedRepositories")(function* (
     thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">,
   ) {
@@ -378,6 +404,29 @@ const make = Effect.gen(function* () {
         reason: "refused",
         message: `${path.relative(found.place, submodule)} is where the project keeps a submodule, but no repository in this move pins it there, so a move would leave its work behind. Make it a submodule of the repository around it or move it out of the ${found.place === found.projectRoot ? "project" : "task"} folder, then move again.`,
       });
+    }
+    if (worktreePath !== null) {
+      const carried = new Set([
+        ...moved,
+        ...(yield* Effect.forEach(found.submodules, placeIdentity)),
+      ]);
+      const loose = yield* looseFiles(worktreePath, carried).pipe(
+        Effect.mapError(
+          () =>
+            new ThreadHandoffError({
+              reason: "failed",
+              message: `Could not read ${worktreePath} to find files outside its repositories.`,
+            }),
+        ),
+      );
+      if (loose.length > 0) {
+        const one = loose.length === 1;
+        const shown = loose.slice(0, LOOSE_FILES_SHOWN).join(", ");
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: `${shown}${loose.length > LOOSE_FILES_SHOWN ? " and more" : ""} ${one ? "is" : "are"} in the task folder outside every repository, so a move would leave ${one ? "it" : "them"} behind. Move ${one ? "it" : "them"} into a repository or delete ${one ? "it" : "them"}, then move again.`,
+        });
+      }
     }
     const listed = yield* Effect.forEach(found.repositories, (repository) =>
       Effect.gen(function* () {

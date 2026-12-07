@@ -1123,6 +1123,81 @@ it.live(
     ).pipe(Effect.provide(layerTestHost)),
 );
 
+it.live("a task folder does not move while it holds a file outside its repositories", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const laptopFolder = path.join(root, "laptop-folder");
+      const boxFolder = path.join(root, "box-folder");
+      for (const [folder, repo] of [
+        [laptopFolder, laptopRepo],
+        [boxFolder, boxRepo],
+      ] as const) {
+        yield* fileSystem.makeDirectory(folder);
+        yield* fileSystem.rename(repo, path.join(folder, "app"));
+      }
+      const trackedIn = (folder: string) => [{ path: path.join(folder, "app"), name: "app" }];
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(
+        boxFolder,
+        path.join(root, "box-state"),
+        turns,
+        [{ ...projectAt("project:box", boxFolder), trackedFolders: trackedIn(boxFolder) }],
+        layerTaskFoldersFor({
+          workspaceRoot: boxFolder,
+          trackedFolders: trackedIn(boxFolder),
+          thread: null,
+        }),
+      );
+      const taskFolders = Context.get(
+        yield* Layer.build(
+          layerTaskFoldersFor({
+            workspaceRoot: laptopFolder,
+            trackedFolders: trackedIn(laptopFolder),
+            thread: null,
+          }),
+        ),
+        TaskFolders.TaskFolders,
+      );
+      const plan = yield* taskFolders.plan({ projectId: taskFoldersTestProjectId });
+      if (plan === null) return yield* Effect.die("The laptop folder has no plan.");
+      const { taskFolder } = yield* taskFolders.create({
+        plan,
+        branch: "fix/login",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+      });
+      yield* fileSystem.writeFileString(path.join(taskFolder.projectPath, ".DS_Store"), "");
+      yield* fileSystem.writeFileString(
+        path.join(taskFolder.projectPath, "notes.md"),
+        "# only here\n",
+      );
+      const a = yield* makeLaptop(
+        laptopFolder,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        Layer.succeed(TaskFolders.TaskFolders, taskFolders),
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, taskFolder.projectPath);
+
+      const failure = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({ reason: "refused" });
+      expect(failure.message).toMatch(
+        /^notes\.md is in the task folder outside every repository, so a move would leave it behind/,
+      );
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
 const notPinned = (place: string) =>
   new RegExp(
     `^app[\\\\/]${place}[\\\\/]?lib is where the project keeps a submodule, but no repository in this move pins it there`,

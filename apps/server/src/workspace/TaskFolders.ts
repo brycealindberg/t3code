@@ -1235,15 +1235,40 @@ const make = Effect.gen(function* () {
         detail: `${worktreePath} is outside the task folder ${root}.`,
       });
     }
-    let current = root;
-    for (const part of relative.split(path.sep).filter((segment) => segment !== "")) {
-      current = path.join(current, part);
+    const parts = relative.split(path.sep).filter((segment) => segment !== "");
+    const places = [
+      root,
+      ...parts.map((_, index) => path.join(root, ...parts.slice(0, index + 1))),
+    ];
+    for (const current of places) {
       if (Option.isSome(yield* fileSystem.readLink(current).pipe(Effect.option))) {
         return yield* new TaskFolderError({
           operation: "create",
           detail: `${current} is a link, so a checkout below it could land outside the task folder.`,
         });
       }
+    }
+  });
+
+  const linkAliases = Effect.fnUntraced(function* (
+    taskFolder: Pick<TaskFolder, "root" | "anchor">,
+    aliases: ReadonlyArray<{ readonly path: string; readonly of: string }>,
+    checkouts: ReadonlyArray<Pick<TaskFolderRepository, "repositoryPath" | "worktreePath">>,
+  ) {
+    for (const alias of aliases) {
+      const checkout = checkouts.find((repository) => repository.repositoryPath === alias.of);
+      const place = mapped(taskFolder, alias.path);
+      if (
+        checkout === undefined ||
+        alias.path === taskFolder.anchor ||
+        !isWithinRoot(path, alias.path, taskFolder.anchor) ||
+        Option.isSome(yield* fileSystem.readLink(place).pipe(Effect.option)) ||
+        (yield* occupied(place)) ||
+        Exit.isFailure(yield* Effect.exit(requireNoLinkAbove(taskFolder.root, place)))
+      )
+        continue;
+      yield* fileSystem.makeDirectory(path.dirname(place), { recursive: true });
+      yield* fileSystem.symlink(checkout.worktreePath, place);
     }
   });
 
@@ -1545,19 +1570,7 @@ const make = Effect.gen(function* () {
           const failed = exits.find(Exit.isFailure);
           if (failed !== undefined) return yield* Effect.failCause(failed.cause);
         }
-        for (const alias of taskPlan.aliases) {
-          const checkout = created.find((repository) => repository.repositoryPath === alias.of);
-          const place = mapped(empty, alias.path);
-          if (
-            checkout === undefined ||
-            Option.isSome(yield* fileSystem.readLink(place).pipe(Effect.option)) ||
-            (yield* occupied(place)) ||
-            Exit.isFailure(yield* Effect.exit(requireNoLinkAbove(empty.root, place)))
-          )
-            continue;
-          yield* fileSystem.makeDirectory(path.dirname(place), { recursive: true });
-          yield* fileSystem.symlink(checkout.worktreePath, place);
-        }
+        yield* linkAliases(empty, taskPlan.aliases, created);
         const taskFolder = current();
         yield* store.put(taskFolder);
         return { taskFolder, branch, laidOutByProject: false, repositoriesStartedFromOrigin };
@@ -1975,6 +1988,7 @@ const make = Effect.gen(function* () {
         .pipe(Effect.ignore);
       yield* recreate(checkout);
     });
+    let aliases: ReadonlyArray<{ readonly path: string; readonly of: string }> = [];
     if (taskFolder.projectIsWorktree) {
       yield* recreateMissing({
         worktreePath: taskFolder.projectPath,
@@ -1991,12 +2005,14 @@ const make = Effect.gen(function* () {
         ...tracked,
         ...repositories.map((repository) => repository.repositoryPath),
       ]).pipe(Effect.mapError(restoreFailed));
+      aliases = (yield* classifyFolders(project, true)).aliases;
     }
     for (const repository of repositories.toSorted(
       (left, right) => depth(left.worktreePath) - depth(right.worktreePath),
     )) {
       yield* recreateMissing(repository);
     }
+    yield* linkAliases(taskFolder, aliases, repositories).pipe(Effect.mapError(restoreFailed));
   });
 
   const layoutCommands: TaskFolders["Service"]["layoutCommands"] = Effect.fn(
