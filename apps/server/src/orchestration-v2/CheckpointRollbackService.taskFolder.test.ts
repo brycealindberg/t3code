@@ -7,6 +7,7 @@ import {
   MessageId,
   NodeId,
   type OrchestrationV2DomainEvent,
+  type ProjectTrackedFolder,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -61,6 +62,7 @@ interface Options {
   readonly projectIsRepository: boolean;
   /** The worktrees directory is reached through a symlink. */
   readonly symlinkedWorktrees?: boolean;
+  readonly movedOnOwnBranches?: boolean;
 }
 
 /** What the test supplies before the layer is built; the last commit's events land in `committed`. */
@@ -143,6 +145,7 @@ const layerFor = (state: State, options: Options) => {
       return Layer.mock(GitWorkflow.GitWorkflowService)({
         createWorktree: git.createWorktree,
         pruneWorktrees: git.pruneWorktrees,
+        listLocalBranchNames: git.listLocalBranchNames,
       });
     }),
   ).pipe(Layer.provide(layerGit));
@@ -250,6 +253,20 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
       projectStart: { refName: "main", baseRefName: "main" },
       startFromOrigin: false,
       projectCommands: "permitted",
+      ...(options.movedOnOwnBranches === true
+        ? {
+            checkout: (moved: ProjectTrackedFolder, checkoutPath: string) =>
+              run(
+                moved.path,
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                `${moved.name}-work`,
+                checkoutPath,
+              ).pipe(Effect.as({ branch: `${moved.name}-work` })),
+          }
+        : {}),
     })
     .pipe(Effect.provide(TestClock.layer()));
   const worktreePath = taskFolder.projectPath;
@@ -292,7 +309,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
-      branch,
+      branch: options.movedOnOwnBranches === true ? null : branch,
       worktreePath,
       activeProviderThreadId: providerThreadId,
       lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
@@ -709,4 +726,31 @@ it.live.each([{ projectIsRepository: true }])(
         assert.equal(yield* thread.run(folders.web, "rev-parse", "--abbrev-ref", "HEAD"), branch);
       }),
     ),
+);
+
+it.live("restores a moved folder's checkouts on their own branches before rewinding it", () =>
+  withThread({ projectIsRepository: false, movedOnOwnBranches: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, read, fileSystem } = thread;
+      const edit = (contents: string) =>
+        Effect.all([
+          write(path.join(folders.api, "a.txt"), contents),
+          write(path.join(folders.web, "a.txt"), contents),
+        ]);
+      yield* thread.turn(1, edit("1"));
+      yield* thread.turn(2, edit("2"));
+      yield* fileSystem.remove(folders.web, { recursive: true });
+
+      yield* thread.rewind(1);
+
+      assert.deepEqual(
+        yield* Effect.all([
+          read(path.join(folders.api, "a.txt")),
+          read(path.join(folders.web, "a.txt")),
+        ]),
+        ["1", "1"],
+      );
+      assert.equal(yield* thread.run(folders.web, "rev-parse", "--abbrev-ref", "HEAD"), "web-work");
+    }),
+  ),
 );

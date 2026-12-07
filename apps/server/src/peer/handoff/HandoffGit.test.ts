@@ -1169,6 +1169,46 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("leaves a repository that moves on its own out of the one around it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const inner = path.join(laptop, "packages", "inner");
+        yield* fileSystem.makeDirectory(inner, { recursive: true });
+        yield* sh(inner, ["init", "--quiet", "--initial-branch=main"]);
+        yield* fileSystem.writeFileString(
+          path.join(inner, "inner.ts"),
+          "export const inner = 1;\n",
+        );
+        yield* sh(inner, ["add", "inner.ts"]);
+        yield* sh(inner, ["commit", "--quiet", "-m", "inner"]);
+
+        const packed = yield* handoff.pack({
+          cwd: laptop,
+          handoffId: "h1",
+          outDir,
+          leaveOut: ["packages/inner"],
+        });
+        assert.deepEqual(
+          (yield* sh(laptop, ["ls-tree", "-r", "--name-only", packed.snapshot])).split("\n"),
+          [".gitignore", "app.ts", "new.ts"],
+        );
+
+        const refused = yield* handoff
+          .pack({ cwd: laptop, handoffId: "h2", outDir, leaveOut: ["app.ts"] })
+          .pipe(Effect.flip);
+        assert.include(
+          refused.message,
+          "app.ts is tracked here and is also a repository of its own.",
+        );
+      }),
+    ),
+  );
+
   it.effect("refuses a branch that moved on here, and leaves everything as it was", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1345,6 +1385,106 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         yield* applied.undo;
         assert.isFalse(yield* fileSystem.exists(ran));
         assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), moved);
+      }),
+    ),
+  );
+
+  it.effect("finds the submodule a repository pins, whatever characters its name holds", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { laptop } = yield* repos;
+        const tip = yield* sh(laptop, ["rev-parse", "HEAD"]);
+        yield* sh(laptop, ["update-index", "--add", "--cacheinfo", `160000,${tip},:lib`]);
+        yield* fileSystem.makeDirectory(path.join(laptop, ":lib"));
+        yield* fileSystem.makeDirectory(path.join(laptop, "lib"));
+
+        assert.isTrue(yield* handoff.pinnedAsSubmodule(path.join(laptop, ":lib")));
+        assert.isFalse(yield* handoff.pinnedAsSubmodule(path.join(laptop, "lib")));
+        assert.equal(
+          yield* handoff.repositoryRoot(path.join(laptop, "lib")),
+          yield* fileSystem.realPath(laptop),
+        );
+      }),
+    ),
+  );
+
+  it.effect("finds the root of a repository whose folder name ends in a space", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { root } = yield* repos;
+        const spaced = path.join(yield* fileSystem.realPath(root), "app ");
+        yield* fileSystem.makeDirectory(path.join(spaced, "src"), { recursive: true });
+        yield* sh(spaced, ["init", "--quiet"]);
+
+        assert.equal(yield* handoff.repositoryRoot(path.join(spaced, "src")), spaced);
+      }),
+    ),
+  );
+
+  it.effect("its undo keeps a branch that another checkout took since", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const path = yield* Path.Path;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h-taken", outDir });
+        const worktree = path.join(root, "box-worktree");
+        const applied = yield* handoff.apply({
+          repoRoot: box,
+          worktreePath: worktree,
+          handoffId: "h-taken",
+          bundlePath: packed.bundlePath,
+          branch: packed.branch,
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+
+        yield* sh(box, ["worktree", "remove", "--force", worktree]);
+        const other = path.join(root, "other-worktree");
+        yield* sh(box, ["worktree", "add", "--quiet", other, "fix/login"]);
+        yield* applied.undo;
+        assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), packed.tip);
+        assert.equal(yield* sh(other, ["branch", "--show-current"]), "fix/login");
+      }),
+    ),
+  );
+
+  it.effect("its branch undo leaves whatever checkout now sits where the apply put one", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h-reused", outDir });
+        const worktree = path.join(root, "box-worktree");
+        const applied = yield* handoff.apply({
+          repoRoot: box,
+          worktreePath: worktree,
+          handoffId: "h-reused",
+          bundlePath: packed.bundlePath,
+          branch: packed.branch,
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+
+        yield* sh(box, ["worktree", "remove", "--force", worktree]);
+        yield* sh(box, ["worktree", "add", "--quiet", "--detach", worktree, "main"]);
+        yield* applied.undoBranch;
+        assert.isTrue(yield* fileSystem.exists(path.join(worktree, "app.ts")));
+        assert.equal(
+          yield* sh(worktree, ["rev-parse", "HEAD"]),
+          yield* sh(box, ["rev-parse", "main"]),
+        );
+        assert.equal(yield* sh(box, ["branch", "--list", "fix/login"]), "");
       }),
     ),
   );

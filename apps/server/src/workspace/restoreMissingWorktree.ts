@@ -32,12 +32,14 @@ export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateEr
   "WorktreeRecreateError",
   {
     worktreePath: Schema.String,
-    branch: Schema.String,
+    branch: Schema.NullOr(Schema.String),
     cause: Schema.Defect(),
   },
 ) {
   override get message(): string {
-    return `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.`;
+    return this.branch === null
+      ? `Could not recreate the worktrees at ${this.worktreePath}.`
+      : `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.`;
   }
 }
 
@@ -47,6 +49,24 @@ class WorktreeRecreateNoBaseError extends Schema.TaggedError<WorktreeRecreateNoB
 ) {
   override get message(): string {
     return `Could not recreate branch '${this.branch}' at ${this.worktreePath}: the project workspace has no commit to start it from.`;
+  }
+}
+
+class WorktreeRecreateGoneError extends Schema.TaggedError<WorktreeRecreateGoneError>()(
+  "WorktreeRecreateGoneError",
+  {
+    worktreePath: Schema.String,
+    repositoryPath: Schema.String,
+    branch: Schema.NullOr(Schema.String),
+    commit: Schema.NullOr(Schema.String),
+  },
+) {
+  override get message(): string {
+    if (this.branch !== null)
+      return `Could not recreate ${this.worktreePath}: branch '${this.branch}' is no longer in ${this.repositoryPath} or on its remote. If it was renamed, check the new name out at ${this.worktreePath}, then resume.`;
+    if (this.commit !== null)
+      return `Could not recreate ${this.worktreePath}: commit ${this.commit} is no longer in ${this.repositoryPath}.`;
+    return `Could not recreate ${this.worktreePath}: it was on no branch, and no commit was kept to check it out at again.`;
   }
 }
 
@@ -201,12 +221,54 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     return null;
   });
 
+  const publishedUnderItsName = Effect.fnUntraced(function* (
+    cwd: string,
+    branch: string,
+    remoteName: string | null,
+  ) {
+    const published = yield* gitWorkflow.resolvePublishedBranchRef(cwd, branch);
+    const remotePrefix = "refs/remotes/";
+    if (
+      published !== null &&
+      published.startsWith(remotePrefix) &&
+      published.endsWith(`/${branch}`) &&
+      published.length > remotePrefix.length + branch.length + 1
+    )
+      return published;
+    if (remoteName === null) return null;
+    const exact = `${remotePrefix}${remoteName}/${branch}`;
+    return (yield* gitWorkflow.hasCommit({ cwd, refName: exact })) ? exact : null;
+  });
+
   const addCheckout = Effect.fn("restoreMissingWorktree.addCheckout")(function* (
-    input: { readonly cwd: string; readonly worktreePath: string; readonly branch: string },
+    input:
+      | {
+          readonly cwd: string;
+          readonly worktreePath: string;
+          readonly branch: string;
+          readonly existingOnly?: boolean;
+        }
+      | { readonly cwd: string; readonly worktreePath: string; readonly commit: string },
     createWorktreeOptions: GitVcsDriver.CreateWorktreeOptions,
   ) {
-    const { cwd, worktreePath, branch } = input;
+    const { cwd, worktreePath } = input;
     yield* gitWorkflow.pruneWorktrees({ cwd });
+    if ("commit" in input) {
+      if (!(yield* gitWorkflow.hasCommit({ cwd, refName: input.commit }))) {
+        return yield* new WorktreeRecreateGoneError({
+          worktreePath,
+          repositoryPath: cwd,
+          branch: null,
+          commit: input.commit,
+        });
+      }
+      yield* gitWorkflow.createWorktree(
+        { cwd, refName: input.commit, path: worktreePath },
+        createWorktreeOptions,
+      );
+      return;
+    }
+    const { branch } = input;
     const localBranchNames = yield* gitWorkflow.listLocalBranchNames(cwd);
     if (localBranchNames.includes(branch)) {
       yield* gitWorkflow.createWorktree(
@@ -219,13 +281,24 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
       .resolvePrimaryRemoteName(cwd)
       .pipe(Effect.orElseSucceed(() => null));
     // Push keeps the tracking ref current, so recovery reads it without fetching.
-    const pushedRef = yield* gitWorkflow.resolvePublishedBranchRef(cwd, branch);
+    const pushedRef =
+      input.existingOnly === true
+        ? yield* publishedUnderItsName(cwd, branch, remoteName)
+        : yield* gitWorkflow.resolvePublishedBranchRef(cwd, branch);
     if (pushedRef !== null) {
       yield* gitWorkflow.createWorktree(
         { cwd, refName: pushedRef, newRefName: branch, path: worktreePath },
         createWorktreeOptions,
       );
       return;
+    }
+    if (input.existingOnly === true) {
+      return yield* new WorktreeRecreateGoneError({
+        worktreePath,
+        repositoryPath: cwd,
+        branch,
+        commit: null,
+      });
     }
     const base = yield* resolveRecreateBase(cwd, remoteName);
     if (base === null) {
@@ -270,42 +343,58 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
   return Effect.fn("restoreMissingWorktree")(function* (thread: WorktreeThread) {
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return;
-    if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
     // A task folder can miss one repository's worktree while the thread's own folder is there.
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
-    if (taskFolder !== null) {
+    if (taskFolder !== null && (branch !== null || TaskFolders.recordsOwnCheckouts(taskFolder))) {
       return yield* taskFolders
         .restore({
           taskFolder,
           branch,
           projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
-          recreate: (checkout) =>
-            Effect.logWarning("recreating missing worktree", {
+          recreate: (checkout) => {
+            const where = { cwd: checkout.repositoryPath, worktreePath: checkout.worktreePath };
+            const target =
+              checkout.branch !== undefined
+                ? { ...where, branch: checkout.branch, existingOnly: true }
+                : checkout.commit !== undefined
+                  ? { ...where, commit: checkout.commit }
+                  : branch !== null
+                    ? { ...where, branch }
+                    : null;
+            if (target === null) {
+              return Effect.fail(
+                new WorktreeRecreateGoneError({
+                  worktreePath: checkout.worktreePath,
+                  repositoryPath: checkout.repositoryPath,
+                  branch: null,
+                  commit: null,
+                }),
+              );
+            }
+            const checkoutBranch = "branch" in target ? target.branch : null;
+            return Effect.logWarning("recreating missing worktree", {
               threadId: thread.id,
               worktreePath: checkout.worktreePath,
-              branch,
+              branch: checkoutBranch,
+              commit: "commit" in target ? target.commit : null,
             }).pipe(
               Effect.andThen(isLeftoverFolder(checkout.worktreePath)),
               Effect.flatMap((leftover) =>
                 leftover ? clearLeftovers(checkout.worktreePath) : Effect.void,
               ),
-              Effect.andThen(
-                recreateMissingWorktree({
-                  cwd: checkout.repositoryPath,
-                  worktreePath: checkout.worktreePath,
-                  branch,
-                }),
-              ),
+              Effect.andThen(recreateMissingWorktree(target)),
               Effect.mapError((cause) =>
-                cause._tag === "WorktreeRecreateNoBaseError"
+                cause._tag === "WorktreeRecreateNoBaseError" ||
+                cause._tag === "WorktreeRecreateGoneError"
                   ? cause
                   : new WorktreeRecreateError({
                       worktreePath: checkout.worktreePath,
-                      branch,
+                      branch: checkoutBranch,
                       cause,
                     }),
               ),
-            ),
+            );
+          },
         })
         .pipe(
           Effect.andThen(
@@ -326,12 +415,14 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
           Effect.mapError((cause) =>
             cause._tag === "WorktreeRecreateError" ||
             cause._tag === "WorktreeRecreateNoBaseError" ||
+            cause._tag === "WorktreeRecreateGoneError" ||
             cause._tag === "TaskFolderCheckoutBlockedError"
               ? cause
               : new WorktreeRecreateError({ worktreePath, branch, cause }),
           ),
         );
     }
+    if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
     const exists = yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
     const leftover = exists && (yield* isLeftoverFolder(worktreePath));
     const pending = exists && !leftover && (yield* findPendingSubmodules(worktreePath)) !== null;
@@ -383,6 +474,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
 type RestoreError =
   | WorktreeRecreateError
   | WorktreeRecreateNoBaseError
+  | WorktreeRecreateGoneError
   | TaskFolders.TaskFolderCheckoutBlockedError;
 
 export class ThreadWorktreeRestore extends Context.Service<

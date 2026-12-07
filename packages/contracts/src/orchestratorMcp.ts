@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import * as Struct from "effect/Struct";
 
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
@@ -10,6 +11,7 @@ import {
   IsoDateTime,
   MessageId,
   NodeId,
+  NonBlankString,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -36,6 +38,7 @@ import {
 import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
+import { TASK_FOLDER_DEFAULT_REPOSITORIES_MAX } from "./workspaceFolders.ts";
 import {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
@@ -710,6 +713,15 @@ export const OrchestratorMcpImportedMessage = Schema.Struct({
 });
 export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessage.Type;
 
+/** One repository's handed-off work: its branch and working tree as an uploaded git bundle. */
+export const OrchestratorMcpHandoffBundle = Schema.Struct({
+  attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  branch: Schema.NullOr(GitRefName),
+  tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+});
+export type OrchestratorMcpHandoffBundle = typeof OrchestratorMcpHandoffBundle.Type;
+
 export const OrchestratorMcpThreadImportInput = Schema.Struct({
   /** Where the conversation comes from; with `handoffId`, this names the import. */
   source: Schema.Struct({
@@ -730,19 +742,32 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
    * bundle of its branch and working tree. It lands in a new worktree here,
    * which the thread then works in; worktreePath must then be omitted.
    */
-  bundle: Schema.optional(
-    Schema.Struct({
-      attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
-      branch: Schema.NullOr(GitRefName),
-      tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
-      snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
-    }),
-  ),
+  bundle: Schema.optional(OrchestratorMcpHandoffBundle),
   messages: Schema.Array(OrchestratorMcpImportedMessage).check(Schema.isMaxLength(2_000)),
   /** Sent as the thread's first message here, so its agent picks up where it left off. */
   continuationPrompt: Schema.optional(OrchestratorMcpPrompt),
 });
 export type OrchestratorMcpThreadImportInput = typeof OrchestratorMcpThreadImportInput.Type;
+
+/**
+ * A moved thread whose project is a folder that is not a repository: one bundle per repository
+ * inside it, each at its path below the project folder. They land in a new task folder here that
+ * links the folder's other files from this project.
+ */
+export const OrchestratorMcpThreadFolderImportInput = OrchestratorMcpThreadImportInput.mapFields(
+  (fields) => ({
+    ...Struct.omit(fields, ["worktreePath", "branch", "bundle"]),
+    repositories: Schema.Array(
+      Schema.Struct({
+        path: NonBlankString.check(Schema.isMaxLength(1024)),
+        bundle: OrchestratorMcpHandoffBundle,
+        repositoryKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(1024))),
+      }),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(TASK_FOLDER_DEFAULT_REPOSITORIES_MAX)),
+  }),
+);
+export type OrchestratorMcpThreadFolderImportInput =
+  typeof OrchestratorMcpThreadFolderImportInput.Type;
 
 /** The message that starts a moved thread's first turn where it landed. */
 export const threadMoveMessageId = (threadId: ThreadId) => MessageId.make(`${threadId}:continue`);

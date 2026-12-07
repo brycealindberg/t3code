@@ -138,6 +138,8 @@ export class HandoffGit extends Context.Service<
       readonly cwd: string;
       readonly handoffId: string;
       readonly outDir: string;
+      /** Repositories below this one, relative to its root, that move in their own bundles. */
+      readonly leaveOut?: ReadonlyArray<string>;
     }) => Effect.Effect<HandoffPackage, HandoffGitError>;
     /**
      * Applies a package in `repoRoot`: a new worktree at `worktreePath` on its
@@ -157,9 +159,18 @@ export class HandoffGit extends Context.Service<
       readonly fenced?: boolean | undefined;
     }) => Effect.Effect<
       /** `undo` takes the checkout and the branch change back out, for a caller that fails later. */
-      { readonly branch: string | null; readonly undo: Effect.Effect<void> },
+      {
+        readonly branch: string | null;
+        readonly undo: Effect.Effect<void>;
+        readonly undoBranch: Effect.Effect<void>;
+      },
       HandoffGitError
     >;
+    readonly insideWorkTree: (cwd: string) => Effect.Effect<boolean>;
+    /** Whether the repository holding `folder` pins it as a submodule in its index. */
+    readonly pinnedAsSubmodule: (folder: string) => Effect.Effect<boolean>;
+    /** The root of the checkout that holds `folder`, or null outside Git. */
+    readonly repositoryRoot: (folder: string) => Effect.Effect<string | null>;
   }
 >()("t3/peer/handoff/HandoffGit") {}
 
@@ -393,6 +404,40 @@ const make = Effect.gen(function* () {
 
   const ok = (cwd: string, args: ReadonlyArray<string>) =>
     git(cwd, args, { allowNonZeroExit: true }).pipe(Effect.map((result) => result.exitCode === 0));
+
+  const insideWorkTree = (cwd: string) =>
+    git(cwd, ["rev-parse", "--is-inside-work-tree"], { allowNonZeroExit: true }).pipe(
+      Effect.map((result) => result.exitCode === 0 && result.stdout.trim() === "true"),
+      Effect.orElseSucceed(() => false),
+    );
+
+  const pinnedAsSubmodule = (folder: string) => {
+    const name = path.basename(folder);
+    return git(path.dirname(folder), ["ls-files", "--stage", "-z", "--", `:(literal)${name}`], {
+      allowNonZeroExit: true,
+    }).pipe(
+      Effect.map(
+        (result) =>
+          result.exitCode === 0 &&
+          result.stdout
+            .split("\0")
+            .some(
+              (entry) =>
+                entry.startsWith("160000 ") && entry.slice(entry.indexOf("\t") + 1) === name,
+            ),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+  };
+
+  const repositoryRoot = (folder: string) =>
+    git(folder, ["rev-parse", "--show-toplevel"], { allowNonZeroExit: true }).pipe(
+      Effect.map((result) => {
+        const root = result.stdout.replace(/\r?\n$/, "");
+        return result.exitCode === 0 && root !== "" ? root : null;
+      }),
+      Effect.orElseSucceed(() => null),
+    );
 
   const streamNullRecords = (
     cwd: string,
@@ -850,6 +895,15 @@ const make = Effect.gen(function* () {
     // Resolve the repository root first so every whole-tree check covers sibling directories too.
     const topLevel = yield* outPath(input.cwd, ["rev-parse", "--show-toplevel"]);
     const tip = yield* out(topLevel, ["rev-parse", "HEAD"]);
+    const leaveOut = input.leaveOut ?? [];
+    for (const place of leaveOut) {
+      if (yield* ok(topLevel, ["rev-parse", "--verify", "--quiet", `${tip}:${place}`])) {
+        return yield* new HandoffGitStepError({
+          step: "status",
+          detail: `${place} is tracked here and is also a repository of its own. Stop tracking it here, then move again.`,
+        });
+      }
+    }
     yield* requireNoLfsPointers(topLevel, tip);
     const indexGitlinks = yield* listIndexGitlinks(topLevel);
     if (indexGitlinks.unmerged.length > 0) {
@@ -876,7 +930,18 @@ const make = Effect.gen(function* () {
       const env = { ...packNoHooksEnv, GIT_INDEX_FILE: indexPath, ...IDENTITY };
       yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", "HEAD"], { env });
       // `:/` is the whole working tree, wherever in it the thread's checkout sits.
-      yield* git(topLevel, [...NO_HOOKS_ARGS, "add", "--all", "--", ":/"], { env });
+      yield* git(
+        topLevel,
+        [
+          ...NO_HOOKS_ARGS,
+          "add",
+          "--all",
+          "--",
+          ":/",
+          ...leaveOut.map((place) => `:(top,exclude,literal)${place}`),
+        ],
+        { env },
+      );
       const tree = (yield* git(topLevel, [...NO_HOOKS_ARGS, "write-tree"], { env })).stdout.trim();
       yield* requireNoLfsPointers(topLevel, tree);
       const snapshotGitlinks = yield* listTreeGitlinks(topLevel, tree);
@@ -1371,6 +1436,7 @@ const make = Effect.gen(function* () {
   const apply: HandoffGit["Service"]["apply"] = Effect.fn("HandoffGit.apply")(function* (input) {
     const fetched = handoffRef(input.handoffId, "snapshot");
     const undo: Array<Effect.Effect<void>> = [];
+    let branchUndo: Effect.Effect<void> = Effect.void;
     let rolledBack = false;
     let commonDir: string | null = null;
     // Read when it runs: the steps are pushed as the apply goes.
@@ -1398,6 +1464,15 @@ const make = Effect.gen(function* () {
         ],
         hostPlatform,
       );
+      const unlessCheckedOut = (ref: string, args: ReadonlyArray<string>) =>
+        git(repoRoot, ["worktree", "list", "--porcelain"]).pipe(
+          Effect.flatMap((worktrees) =>
+            worktrees.stdout.split("\n").some((line) => line === `branch ${ref}`)
+              ? Effect.void
+              : git(repoRoot, [...NO_HOOKS_ARGS, ...args], { env: noHooksEnv }),
+          ),
+          Effect.ignore,
+        );
       // The bundle builds on commits the remote has; fetch them if missing.
       if (!(yield* ok(repoRoot, ["bundle", "verify", input.bundlePath]))) {
         yield* git(
@@ -1580,11 +1655,8 @@ const make = Effect.gen(function* () {
                   }).pipe(
                     Effect.tap(() =>
                       Effect.sync(() => {
-                        undo.push(
-                          git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", ref, current, input.tip], {
-                            env: noHooksEnv,
-                          }).pipe(Effect.ignore),
-                        );
+                        branchUndo = unlessCheckedOut(ref, ["update-ref", ref, current, input.tip]);
+                        undo.push(branchUndo);
                       }),
                     ),
                   ),
@@ -1599,11 +1671,8 @@ const make = Effect.gen(function* () {
                 }).pipe(
                   Effect.tap(() =>
                     Effect.sync(() => {
-                      undo.push(
-                        git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", "-d", ref, input.tip], {
-                          env: noHooksEnv,
-                        }).pipe(Effect.ignore),
-                      );
+                      branchUndo = unlessCheckedOut(ref, ["update-ref", "-d", ref, input.tip]);
+                      undo.push(branchUndo);
                     }),
                   ),
                 ),
@@ -1711,7 +1780,14 @@ const make = Effect.gen(function* () {
       yield* git(repoRoot, [...NO_HOOKS_ARGS, "update-ref", "-d", fetched], {
         env: noHooksEnv,
       }).pipe(Effect.ignore);
-      return { branch, undo: repoLocks.withLock(resolvedCommonDir, rollback) };
+      return {
+        branch,
+        undo: repoLocks.withLock(resolvedCommonDir, rollback),
+        undoBranch: repoLocks.withLock(
+          resolvedCommonDir,
+          Effect.suspend(() => (rolledBack ? Effect.void : branchUndo)),
+        ),
+      };
       // An interrupted apply is taken back like a failed one.
     }).pipe(
       Effect.onError(() =>
@@ -1724,7 +1800,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return HandoffGit.of({ pack, apply });
+  return HandoffGit.of({ pack, apply, insideWorkTree, pinnedAsSubmodule, repositoryRoot });
 });
 
 export const layer = Layer.effect(HandoffGit, make);

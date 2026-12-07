@@ -10,6 +10,8 @@ import {
   type OrchestratorMcpImportedMessage,
   type ProjectId,
   type RuntimeMode,
+  TASK_FOLDER_DEFAULT_REPOSITORIES_MAX,
+  type TaskFolder,
   type ThreadHandoffOption,
   type ThreadHandoffProjectChoice,
   type ThreadId,
@@ -23,6 +25,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as HttpBody from "effect/http/HttpBody";
@@ -39,6 +42,8 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../../serverActivation.ts";
+import { isWithinRoot } from "../../workspace/KnownWorkspaces.ts";
+import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import * as HandoffGit from "./HandoffGit.ts";
@@ -55,6 +60,15 @@ type HandoffState = OrchestrationV2ThreadHandoff["state"];
  * it. An agent can only ask, with a card in its thread: the user accepts it and picks the
  * machine. Accepted mid-turn, it waits for the turn to end, and a message before then cancels.
  */
+export const remoteFolderIsAt = (root: string, folder: string, relative: string) => {
+  const windows = /^[A-Za-z]:[\\/]/.test(root) || root.startsWith("\\\\");
+  const normal = (value: string) => {
+    const slashed = (windows ? value.replaceAll("\\", "/") : value).replace(/\/+$/, "");
+    return windows ? slashed.toLowerCase() : slashed;
+  };
+  return normal(folder) === `${normal(root)}/${normal(relative)}`;
+};
+
 export class ThreadHandoff extends Context.Service<
   ThreadHandoff,
   {
@@ -113,6 +127,9 @@ const STILL_FENCED =
 const SUBAGENTS_STILL_WORK =
   "Background subagents are still working in this thread. Move it once they finish, or stop them.";
 
+const LOOSE_FILES_SHOWN = 5;
+const FOLDER_METADATA_FILES = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
+
 const fromRemote = (cause: OrchestratorMcpFailure) =>
   new ThreadHandoffError({ reason: "failed", message: cause.message, cause });
 
@@ -125,8 +142,10 @@ const make = Effect.gen(function* () {
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const git = yield* HandoffGit.HandoffGit;
+  const taskFolders = yield* TaskFolders.TaskFolders;
   const httpClient = yield* HttpClient.HttpClient;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
@@ -193,12 +212,280 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const requireFolderImport = Effect.fn("ThreadHandoff.requireFolderImport")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    const resolved = yield* links
+      .resolve(environmentId)
+      .pipe(
+        Effect.mapError(
+          (error) => new ThreadHandoffError({ reason: "failed", message: error.message }),
+        ),
+      );
+    if (resolved.capabilities.threadImportRepositories === true) return;
+    return yield* new ThreadHandoffError({
+      reason: "refused",
+      message: `${resolved.link.label} runs a T3 Code version that cannot receive a folder of repositories. Update it there, then move again.`,
+    });
+  });
+
+  const placeIdentity = (place: string) =>
+    fileSystem.stat(place).pipe(
+      Effect.map((info) =>
+        Option.match(info.ino, {
+          onNone: () => path.resolve(place),
+          onSome: (ino) => `${info.dev}:${ino}`,
+        }),
+      ),
+      Effect.orElseSucceed(() => path.resolve(place)),
+    );
+
+  const carriedAsSubmodule = Effect.fnUntraced(function* (
+    place: string,
+    moved: ReadonlySet<string>,
+  ) {
+    let current = place;
+    while (yield* git.pinnedAsSubmodule(current)) {
+      const pinner = yield* git.repositoryRoot(path.dirname(current));
+      if (pinner === null || pinner === current) return false;
+      if (moved.has(yield* placeIdentity(pinner))) return true;
+      current = pinner;
+    }
+    return false;
+  });
+
+  const checkedOutSince = Effect.fn("ThreadHandoff.checkedOutSince")(function* (
+    worktreePath: string,
+    taskFolder: TaskFolder,
+  ) {
+    const folders = yield* taskFolders.listFolders(taskFolder.projectId);
+    const recorded = new Set(
+      taskFolder.repositories.map((repository) => path.resolve(repository.repositoryPath)),
+    );
+    const cwd = yield* fileSystem.realPath(worktreePath);
+    const seen = new Set(
+      yield* Effect.forEach(taskFolder.repositories, (repository) =>
+        placeIdentity(repository.worktreePath),
+      ),
+    );
+    const later: Array<{ name: string; repositoryPath: string; checkout: string }> = [];
+    const submodules: Array<string> = [];
+    for (const { path: tracked, submodule } of folders) {
+      if (recorded.has(path.resolve(tracked)) || !isWithinRoot(path, tracked, taskFolder.anchor))
+        continue;
+      const checkout = path.join(taskFolder.root, path.relative(taskFolder.anchor, tracked));
+      if (!(yield* fileSystem.exists(path.join(checkout, ".git")))) continue;
+      const real = yield* fileSystem.realPath(checkout);
+      if (real === cwd || !isWithinRoot(path, real, cwd)) continue;
+      const identity = yield* placeIdentity(checkout);
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      if (submodule) submodules.push(checkout);
+      else later.push({ name: path.basename(tracked), repositoryPath: tracked, checkout });
+    }
+    return { later, submodules };
+  });
+
+  const looseFiles = Effect.fn("ThreadHandoff.looseFiles")(function* (
+    folder: string,
+    carried: ReadonlySet<string>,
+  ) {
+    const loose: Array<string> = [];
+    const pending = [folder];
+    while (pending.length > 0 && loose.length <= LOOSE_FILES_SHOWN) {
+      const directory = pending.pop()!;
+      for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
+        if (loose.length > LOOSE_FILES_SHOWN) break;
+        const entry = path.join(directory, name);
+        const info = yield* fileSystem.lstat(entry);
+        if (info.type === "SymbolicLink" || FOLDER_METADATA_FILES.has(name)) continue;
+        if (info.type !== "Directory") loose.push(path.relative(folder, entry));
+        else if (carried.has(yield* placeIdentity(entry))) continue;
+        else if (yield* fileSystem.exists(path.join(entry, ".git")))
+          loose.push(path.relative(folder, entry));
+        else pending.push(entry);
+      }
+    }
+    return loose;
+  });
+
+  const nestedRepositories = Effect.fn("ThreadHandoff.nestedRepositories")(function* (
+    thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">,
+  ) {
+    const worktreePath = thread.worktreePath;
+    const found = yield* Effect.mapError(
+      worktreePath === null
+        ? Effect.gen(function* () {
+            const plan = yield* taskFolders.plan({ projectId: thread.projectId });
+            if (plan === null || plan.projectIsRepository) return null;
+            const submodules = yield* Effect.filter(
+              (yield* taskFolders.listFolders(thread.projectId)).flatMap(
+                ({ path: tracked, submodule }) =>
+                  submodule && isWithinRoot(path, tracked, plan.projectRoot) ? [tracked] : [],
+              ),
+              (tracked) => fileSystem.exists(path.join(tracked, ".git")),
+            );
+            return {
+              projectRoot: plan.projectRoot,
+              place: plan.projectRoot,
+              repositories: plan.repositories.map((repository) => ({
+                name: repository.name,
+                repositoryPath: repository.path,
+                checkout: repository.path,
+              })),
+              leftBehind: plan.trackedRepositories.filter(
+                (tracked) =>
+                  !plan.repositories.some(
+                    (repository) => path.resolve(repository.path) === path.resolve(tracked),
+                  ),
+              ),
+              elsewhere: plan.unreachableRepositories,
+              submodules,
+            };
+          })
+        : taskFolders.find(worktreePath).pipe(
+            Effect.flatMap((taskFolder) =>
+              taskFolder === null ||
+              taskFolder.projectIsWorktree ||
+              path.resolve(taskFolder.projectPath) !== path.resolve(worktreePath)
+                ? Effect.succeed(null)
+                : checkedOutSince(worktreePath, taskFolder).pipe(
+                    Effect.map(({ later, submodules }) => ({
+                      projectRoot: taskFolder.projectRoot,
+                      place: taskFolder.root,
+                      repositories: [
+                        ...taskFolder.repositories.map((repository) => ({
+                          name: repository.name,
+                          repositoryPath: repository.repositoryPath,
+                          checkout: repository.worktreePath,
+                        })),
+                        ...later,
+                      ],
+                      leftBehind: [],
+                      elsewhere: [],
+                      submodules,
+                    })),
+                  ),
+            ),
+          ),
+      (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
+    );
+    if (found === null || (yield* git.insideWorkTree(found.projectRoot))) return null;
+    if (found.elsewhere.length > 0) {
+      const one = found.elsewhere.length === 1;
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: `${found.elsewhere.join(", ")} ${one ? "is" : "are"} on another drive than the project folder, so a move would leave ${one ? "it" : "them"} behind.`,
+      });
+    }
+    if (found.leftBehind.length > 0) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message:
+          found.repositories.length === 0 &&
+          found.leftBehind.length > TASK_FOLDER_DEFAULT_REPOSITORIES_MAX
+            ? `This folder holds ${found.leftBehind.length} repositories; a move carries at most ${TASK_FOLDER_DEFAULT_REPOSITORIES_MAX}.`
+            : `${found.leftBehind.map((tracked) => path.basename(tracked)).join(", ")} ${found.leftBehind.length === 1 ? "has" : "have"} no commit yet, so a move would leave ${found.leftBehind.length === 1 ? "its" : "their"} files behind. Commit there, then move again.`,
+      });
+    }
+    if (found.repositories.length > TASK_FOLDER_DEFAULT_REPOSITORIES_MAX) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: `This folder holds ${found.repositories.length} repositories; a move carries at most ${TASK_FOLDER_DEFAULT_REPOSITORIES_MAX}.`,
+      });
+    }
+    if (found.repositories.length === 0) return null;
+    const identities = yield* Effect.forEach(found.repositories, (repository) =>
+      placeIdentity(repository.checkout),
+    );
+    const repeated = identities.findIndex(
+      (identity, index) => identities.indexOf(identity) < index,
+    );
+    if (repeated !== -1) {
+      const [one, other] = [
+        found.repositories[identities.indexOf(identities[repeated]!)]!.checkout,
+        found.repositories[repeated]!.checkout,
+      ].toSorted();
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: `${one} and ${other} are the same checkout, so a move would send it twice. Give each its own checkout or take one out of the folder, then move again.`,
+      });
+    }
+    const moved = new Set(identities);
+    for (const submodule of found.submodules) {
+      if (yield* carriedAsSubmodule(submodule, moved)) continue;
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: `${path.relative(found.place, submodule)} is where the project keeps a submodule, but no repository in this move pins it there, so a move would leave its work behind. Make it a submodule of the repository around it or move it out of the ${found.place === found.projectRoot ? "project" : "task"} folder, then move again.`,
+      });
+    }
+    if (worktreePath !== null) {
+      const carried = new Set([
+        ...moved,
+        ...(yield* Effect.forEach(found.submodules, placeIdentity)),
+      ]);
+      const loose = yield* looseFiles(found.place, carried).pipe(
+        Effect.mapError(
+          () =>
+            new ThreadHandoffError({
+              reason: "failed",
+              message: `Could not read ${found.place} to find files outside its repositories.`,
+            }),
+        ),
+      );
+      if (loose.length > 0) {
+        const one = loose.length === 1;
+        const shown = loose.slice(0, LOOSE_FILES_SHOWN).join(", ");
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: `${shown}${loose.length > LOOSE_FILES_SHOWN ? " and more" : ""} ${one ? "is" : "are"} in the task folder outside every repository, so a move would leave ${one ? "it" : "them"} behind. Move ${one ? "it" : "them"} into a repository or delete ${one ? "it" : "them"}, then move again.`,
+        });
+      }
+    }
+    const listed = yield* Effect.forEach(found.repositories, (repository) =>
+      Effect.gen(function* () {
+        const relative = path.relative(found.projectRoot, repository.repositoryPath);
+        if (relative === "" || !isWithinRoot(path, repository.repositoryPath, found.projectRoot)) {
+          return yield* new ThreadHandoffError({
+            reason: "refused",
+            message: `${repository.name} sits outside the project folder, so a move has nowhere to put it.`,
+          });
+        }
+        const root = yield* git.repositoryRoot(repository.checkout);
+        if (
+          root === null ||
+          (yield* placeIdentity(root)) !== (yield* placeIdentity(repository.checkout))
+        ) {
+          return yield* new ThreadHandoffError({
+            reason: "refused",
+            message: `${repository.checkout} is not a Git checkout of its own, so a move would send the repository around it in its place. Restore it or take it out of the folder, then move again.`,
+          });
+        }
+        const identity = yield* repositoryIdentities.resolve(repository.checkout);
+        return {
+          name: repository.name,
+          checkout: repository.checkout,
+          relative: relative.split(path.sep).join("/"),
+          repositoryKey: identity?.canonicalKey,
+        };
+      }),
+    );
+    return listed.map((repository) => ({
+      ...repository,
+      leaveOut: listed.flatMap((other) =>
+        other.relative.startsWith(`${repository.relative}/`)
+          ? [other.relative.slice(repository.relative.length + 1)]
+          : [],
+      ),
+    }));
+  });
+
   const inspectRemoteProject = Effect.fn("ThreadHandoff.inspectRemoteProject")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
     environmentId: EnvironmentId,
-    projectId: ProjectId,
+    thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">,
   ) {
-    const here = yield* projects.getById(projectId).pipe(
+    const here = yield* projects.getById(thread.projectId).pipe(
       Effect.map(Option.getOrUndefined),
       Effect.orElseSucceed(() => undefined),
     );
@@ -207,13 +494,26 @@ const make = Effect.gen(function* () {
       here === undefined
         ? undefined
         : (yield* repositoryIdentities.resolve(here.workspaceRoot))?.canonicalKey;
-    if (key === undefined) {
+    const nested =
+      here === undefined || key !== undefined ? null : yield* nestedRepositories(thread);
+    if (key === undefined && nested === null) {
       return {
         projectId: null,
         projectSelectionRequired: true,
         reason: "Choose the destination project for this thread.",
       } as const;
     }
+    if (nested !== null) yield* requireFolderImport(environmentId);
+    const holdsNested = (
+      workspaceRoot: string,
+      trackedFolders: ReadonlyArray<{ readonly path: string }> | undefined,
+    ) =>
+      nested !== null &&
+      nested.every(({ relative }) =>
+        (trackedFolders ?? []).some((folder) =>
+          remoteFolderIsAt(workspaceRoot, folder.path, relative),
+        ),
+      );
     const matchesById = new Map<ProjectId, ThreadHandoffProjectChoice>();
     let cursor: number | null = 0;
     while (cursor !== null) {
@@ -221,14 +521,25 @@ const make = Effect.gen(function* () {
         readonly projects: ReadonlyArray<
           ThreadHandoffProjectChoice & {
             readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
+            readonly trackedFolders?: ReadonlyArray<{ readonly path: string }> | undefined;
           }
         >;
         readonly nextCursor: number | null;
       } = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
         .pipe(Effect.mapError(fromRemote));
-      for (const { id, title, workspaceRoot, repositoryIdentity } of page.projects) {
-        if (repositoryIdentity?.canonicalKey === key) {
+      for (const {
+        id,
+        title,
+        workspaceRoot,
+        repositoryIdentity,
+        trackedFolders,
+      } of page.projects) {
+        if (
+          key === undefined
+            ? repositoryIdentity == null && holdsNested(workspaceRoot, trackedFolders)
+            : repositoryIdentity?.canonicalKey === key
+        ) {
           matchesById.set(id, { id, title, workspaceRoot });
         }
       }
@@ -236,13 +547,17 @@ const make = Effect.gen(function* () {
     }
     const matches = [...matchesById.values()];
     if (matches.length === 1) return { projectId: matches[0]!.id, reason: null } as const;
+    const holding =
+      key === undefined
+        ? `a folder holding ${nested?.map((repository) => repository.relative).join(", ")}`
+        : `this repository (${key})`;
     return {
       projectId: null,
       projectSelectionRequired: true,
       reason:
         matches.length === 0
-          ? `No project there has this repository (${key}). Add it there first.`
-          : `Several projects there have this repository; pick one: ${matches.map((p) => p.title).join(", ")}.`,
+          ? `No project there has ${holding}. Add it there first.`
+          : `Several projects there have ${holding}; pick one: ${matches.map((p) => p.title).join(", ")}.`,
       ...(matches.length > 1 ? { projectChoices: matches } : {}),
     } as const;
   });
@@ -251,11 +566,11 @@ const make = Effect.gen(function* () {
   const remoteProject = Effect.fn("ThreadHandoff.remoteProject")(function* (
     scope: McpInvocationContext.McpThreadInvocationScope,
     environmentId: EnvironmentId,
-    projectId: ProjectId,
+    thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">,
     requested: ProjectId | undefined,
   ) {
     if (requested !== undefined) return requested;
-    const match = yield* inspectRemoteProject(scope, environmentId, projectId);
+    const match = yield* inspectRemoteProject(scope, environmentId, thread);
     if (match.projectId !== null) return match.projectId;
     return yield* new ThreadHandoffError({ reason: "project_required", message: match.reason });
   });
@@ -376,7 +691,7 @@ const make = Effect.gen(function* () {
       const projectId = yield* remoteProject(
         scope,
         handoff.environmentId,
-        thread.projectId,
+        thread,
         handoff.projectId,
       );
       const project = yield* projects.getById(thread.projectId).pipe(
@@ -393,8 +708,10 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+      const nested = cwd === undefined ? null : yield* nestedRepositories(thread);
+      if (nested !== null) yield* requireFolderImport(handoff.environmentId);
       const packed =
-        cwd === undefined
+        cwd === undefined || nested !== null
           ? undefined
           : yield* git.pack({ cwd, handoffId: handoff.handoffId, outDir: tempDir }).pipe(
               // A folder outside git is refused too: moving only the conversation leaves its files behind.
@@ -404,39 +721,100 @@ const make = Effect.gen(function* () {
             );
       const attachmentId =
         packed === undefined ? undefined : yield* upload(scope, handoff.environmentId, packed);
-      const importThere = forwarding.call(
-        scope,
-        ProjectToolkit.tools.t3_thread_import,
-        handoff.environmentId,
-        {
-          source: {
-            environmentId: hereId,
-            threadId,
-            handoffId: handoff.handoffId,
-          },
-          projectId,
-          title: thread.title,
-          modelSelection: thread.modelSelection,
-          runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
-          interactionMode: thread.interactionMode,
-          messages: yield* conversation(threadId),
-          continuationPrompt:
-            handoff.continuationPrompt ??
-            (packed === undefined
-              ? "This thread was moved here with its conversation. Continue where it left off."
-              : DEFAULT_CONTINUATION),
-          ...(packed === undefined || attachmentId === undefined
-            ? {}
-            : {
-                bundle: {
-                  attachmentId,
-                  branch: packed.branch,
-                  tip: packed.tip,
-                  snapshot: packed.snapshot,
-                },
+      const packedNested =
+        nested === null
+          ? undefined
+          : yield* Effect.forEach(nested, (repository, index) =>
+              Effect.gen(function* () {
+                const outDir = path.join(tempDir, String(index));
+                yield* fileSystem.makeDirectory(outDir).pipe(
+                  Effect.mapError(
+                    () =>
+                      new ThreadHandoffError({
+                        reason: "failed",
+                        message: "No temp space for the move.",
+                      }),
+                  ),
+                );
+                const bundle = yield* git
+                  .pack({
+                    cwd: repository.checkout,
+                    handoffId: `${handoff.handoffId}-${index}`,
+                    outDir,
+                    leaveOut: repository.leaveOut,
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (error) =>
+                        new ThreadHandoffError({
+                          reason: "refused",
+                          message: `${repository.name}: ${error.message}`,
+                        }),
+                    ),
+                  );
+                return {
+                  path: repository.relative,
+                  bundle,
+                  repositoryKey: repository.repositoryKey,
+                };
               }),
+            );
+      const repositories =
+        packedNested === undefined
+          ? undefined
+          : yield* Effect.forEach(packedNested, ({ path: place, bundle, repositoryKey }) =>
+              upload(scope, handoff.environmentId, bundle).pipe(
+                Effect.map((uploaded) => ({
+                  path: place,
+                  bundle: {
+                    attachmentId: uploaded,
+                    branch: bundle.branch,
+                    tip: bundle.tip,
+                    snapshot: bundle.snapshot,
+                  },
+                  ...(repositoryKey === undefined ? {} : { repositoryKey }),
+                })),
+              ),
+            );
+      const moved = {
+        source: {
+          environmentId: hereId,
+          threadId,
+          handoffId: handoff.handoffId,
         },
-      );
+        projectId,
+        title: thread.title,
+        modelSelection: thread.modelSelection,
+        runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
+        interactionMode: thread.interactionMode,
+        messages: yield* conversation(threadId),
+        continuationPrompt:
+          handoff.continuationPrompt ??
+          (packed === undefined && repositories === undefined
+            ? "This thread was moved here with its conversation. Continue where it left off."
+            : DEFAULT_CONTINUATION),
+      };
+      const importThere =
+        repositories === undefined
+          ? forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, {
+              ...moved,
+              ...(packed === undefined || attachmentId === undefined
+                ? {}
+                : {
+                    bundle: {
+                      attachmentId,
+                      branch: packed.branch,
+                      tip: packed.tip,
+                      snapshot: packed.snapshot,
+                    },
+                  }),
+            })
+          : forwarding.call(
+              scope,
+              ProjectToolkit.tools.t3_thread_import_folder,
+              handoff.environmentId,
+              { ...moved, repositories },
+            );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* setHandoff(
@@ -552,7 +930,7 @@ const make = Effect.gen(function* () {
             return yield* inspectRemoteProject(
               scopeFor(records.thread),
               link.environmentId,
-              records.thread.projectId,
+              records.thread,
             ).pipe(
               Effect.map((match) => ({ ...destination, ...match })),
               Effect.catch((error) =>
@@ -753,7 +1131,7 @@ const make = Effect.gen(function* () {
       const projectId = yield* remoteProject(
         scopeFor(thread),
         input.environmentId,
-        thread.projectId,
+        thread,
         projectHint,
       );
       const handoffId = (yield* random.uuidV4()).replaceAll("-", "");
