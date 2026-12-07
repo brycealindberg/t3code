@@ -5946,6 +5946,8 @@ interface ActiveClaudeTurnContext {
       readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
       readonly appContextOffered: ReadonlyMap<string, string> | undefined;
       readonly appContextBefore: ReadonlyMap<string, string> | undefined;
+      // Claude reported holding it; it will report starting or dropping it too.
+      queued: boolean;
     }
   >;
   // Claude may settle a turn with a result that echoes only a steer's uuid.
@@ -10529,6 +10531,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // Completed alone is not proof of acceptance: Claude also completes
           // prompts it never started.
           const lifecycle = claudePromptLifecycle(message);
+          if (lifecycle?.state === "queued") {
+            const queued = context.pendingSteers.get(lifecycle.uuid);
+            if (queued !== undefined) queued.queued = true;
+          }
           const accepted =
             lifecycle === null
               ? claudeEchoedPromptUuids(message)
@@ -13532,12 +13538,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ? "failed"
                 : terminalStatusFromResult(message, failureHint);
             // Claude answers a steer it has not read yet as the next native turn, which echoes
-            // the steer. A result without echoes cannot prove that turn will come.
+            // the steer. A result without echoes cannot prove that turn will come, unless Claude
+            // reported queueing the steer: a wake turn's result echoes no prompt.
             if (
               status === "completed" &&
               terminalFailure === null &&
               context.pendingSteers.size > 0 &&
-              claudeEchoedPromptUuids(message).length > 0
+              (claudeEchoedPromptUuids(message).length > 0 ||
+                [...context.pendingSteers.values()].some((steer) => steer.queued))
             ) {
               context.heldResult = message;
               // Claude ended its native turn on this reply; the run continues only for the steer.
@@ -15839,6 +15847,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               pdfReservation,
               appContextOffered,
               appContextBefore,
+              queued: false,
             });
             yield* Ref.update(steeredTurns, (current) => {
               const next = new Set(current);
