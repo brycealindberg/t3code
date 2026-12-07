@@ -286,19 +286,40 @@ const isSourceControlProviderError = Schema.is(SourceControlProviderError);
  * The closed reason the forge layer gave for a failure, for analytics to tell causes apart. The
  * services wrap the provider's error as `cause`, at most a few levels down.
  */
-const forgeFailureReason = (
-  error: unknown,
-  depth = 0,
-): { readonly reason?: SourceControlFailureReason } => {
+const failureReasonOf = (error: unknown, depth = 0): SourceControlFailureReason | undefined => {
   if (isPullRequestProviderError(error)) {
-    return error.reason === "failed" ? {} : { reason: error.reason };
+    return error.reason === "failed" ? undefined : error.reason;
   }
   if (isSourceControlProviderError(error) && error.reason !== undefined) {
-    return { reason: error.reason };
+    return error.reason;
   }
   return depth < 3 && typeof error === "object" && error !== null && "cause" in error
-    ? forgeFailureReason(error.cause, depth + 1)
-    : {};
+    ? failureReasonOf(error.cause, depth + 1)
+    : undefined;
+};
+
+const namesLimit = (value: unknown): value is { readonly reserve?: unknown } =>
+  typeof value === "object" && value !== null && "limit" in value && value.limit !== undefined;
+
+/**
+ * Whether T3's own quota reserve held the call back, rather than the host refusing it. The first
+ * error that names a limit decides, so a refusal is never read as an older hold below it.
+ */
+const heldForReserve = (error: unknown, depth = 0): boolean => {
+  if (typeof error !== "object" || error === null) return false;
+  if ("rateLimit" in error && namesLimit(error.rateLimit)) return error.rateLimit.reserve === true;
+  if (namesLimit(error)) return error.reserve === true;
+  return depth < 4 && "cause" in error ? heldForReserve(error.cause, depth + 1) : false;
+};
+
+const forgeFailureReason = (
+  error: unknown,
+): { readonly reason?: SourceControlFailureReason; readonly reservePause?: true } => {
+  const reason = failureReasonOf(error);
+  if (reason === undefined) return {};
+  return reason === "rate-limited" && heldForReserve(error)
+    ? { reason, reservePause: true }
+    : { reason };
 };
 const isPullRequestNotOpened = Schema.is(GitManager.GitPullRequestNotOpenedError);
 

@@ -16,6 +16,7 @@ import {
   type PullRequestReviewGuideResult,
   type ThreadPullRequestLink,
   type RuntimeMode,
+  SourceControlProviderError,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -30,6 +31,8 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { McpSchema, type Tool } from "effect/ai";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 
 import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
@@ -264,11 +267,16 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   return { commands, guideRequests, call };
 });
 
-it("points an agent at the host's CLI only when the host is rate limiting", () => {
+const GH_FALLBACK =
+  "If this cannot wait, make the call with the host's own CLI instead (`gh` for GitHub); it spends the same account's quota.";
+
+it("points an agent at the host's CLI only when T3 held the call back for its reserve", () => {
   const detail = "github requests to github.com are paused until 2026-11-30T06:00:00.000Z.";
-  expect(new PullRequestForgeError({ detail, reason: "rate-limited" }).message).toBe(
-    `${detail} If this cannot wait, make the call with the host's own CLI instead (\`gh\` for GitHub); it spends the same account's quota.`,
-  );
+  expect(
+    new PullRequestForgeError({ detail, reason: "rate-limited", reservePause: true }).message,
+  ).toBe(`${detail} ${GH_FALLBACK}`);
+  // The host refused, so its CLI, on the same account, would be refused too.
+  expect(new PullRequestForgeError({ detail, reason: "rate-limited" }).message).toBe(detail);
   expect(new PullRequestForgeError({ detail, reason: "forbidden" }).message).toBe(detail);
 });
 
@@ -1761,6 +1769,150 @@ describe("source control tools", () => {
         .call("pull_request_update", { requestReviewers: ["nobody"] })
         .pipe(Effect.flip);
       expect(unknown.message).toContain("No reviewer named nobody");
+    }),
+  );
+});
+
+describe("a rate-limited pull request call", () => {
+  const github = SourceControlProviderKind.make("github");
+  const resetAt = Date.parse("2026-11-30T18:05:00.000Z");
+  const thread = {
+    ...makeThread([]),
+    worktreePath: "/workspace/worktree",
+    branchPullRequest: {
+      projectId: PROJECT_ID,
+      repository: "t3tools/t3code",
+      number: 42,
+      url: "https://github.com/t3tools/t3code/pull/42",
+    },
+  };
+  const refusal = (rateLimit: SourceControlRateLimit.RateLimitHit) =>
+    new PullRequestProviderError({
+      provider: github,
+      operation: "checkLogs",
+      reason: "rate-limited",
+      detail: `GitHub refused the request on its ${rateLimit.limit} rate limit (${SourceControlRateLimit.quotaLeft(rateLimit)}). It resets at 2026-11-30T18:05:00.000Z.`,
+      retryAt: resetAt,
+      rateLimit,
+    });
+  // The PR service's breaker: a pause recorded from an earlier refusal or reserve hold.
+  const paused = (hit: SourceControlRateLimit.RateLimitHit) => {
+    const pause = new SourceControlRateLimit.SourceControlRateLimitPausedError({
+      provider: github,
+      host: "github.com",
+      retryAt: resetAt,
+      ...hit,
+    });
+    return new PullRequestProviderError({
+      provider: github,
+      operation: "checkLogs",
+      reason: "rate-limited",
+      detail: pause.detail,
+      retryAt: pause.retryAt,
+      cause: pause,
+    });
+  };
+  const ciLogsFailingWith = (error: PullRequestProviderError) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread,
+        pullRequests: {
+          // As PullRequestService hands a provider's failure on.
+          checkLogs: () =>
+            Effect.fail(
+              new PullRequestOperationError({
+                operation: "checkLogs",
+                detail: error.detail,
+                cause: error,
+              }),
+            ),
+        },
+      });
+      return yield* Effect.flip(harness.call("ci_logs", {}));
+    });
+  const reserve = {
+    limit: "core",
+    resource: "core",
+    remaining: 420,
+    quota: 5000,
+    reserve: true,
+  } as const;
+
+  it.effect("names gh when T3 held the call back to keep its own reserve", () =>
+    Effect.gen(function* () {
+      // The GitHub provider keeps the hold's details on its error, without the hold as cause.
+      const held = paused(reserve);
+      const fromProvider = new PullRequestProviderError({
+        provider: github,
+        operation: "checkLogs",
+        reason: "rate-limited",
+        detail: held.detail,
+        retryAt: resetAt,
+        rateLimit: reserve,
+      });
+      for (const error of [fromProvider, held]) {
+        const failure = yield* ciLogsFailingWith(error);
+        expect(failure.message).toContain("github has not refused a request");
+        expect(failure.message).toContain(GH_FALLBACK);
+      }
+    }),
+  );
+
+  it.effect("keeps the limit and reset but names no CLI when GitHub refused", () =>
+    Effect.gen(function* () {
+      const hits: ReadonlyArray<SourceControlRateLimit.RateLimitHit> = [
+        { limit: "core", resource: "core", remaining: 0, quota: 5000 },
+        { limit: "graphql", resource: "graphql", remaining: 0, quota: 5000 },
+        { limit: "secondary", resource: "core", remaining: 2950, quota: 5000 },
+      ];
+      for (const hit of hits) {
+        // A refusal recorded over an earlier reserve hold is still a refusal.
+        const overHold = new PullRequestProviderError({
+          ...refusal(hit),
+          cause: paused(reserve),
+        });
+        for (const error of [refusal(hit), paused(hit), overHold]) {
+          const failure = yield* ciLogsFailingWith(error);
+          expect(failure.message).toContain(`its ${hit.limit} rate limit`);
+          expect(failure.message).toContain("2026-11-30T18:05:00.000Z");
+          expect(failure.message).not.toContain("`gh`");
+        }
+      }
+    }),
+  );
+
+  it.effect("after the push, says the branch was pushed and names no CLI", () =>
+    Effect.gen(function* () {
+      const hit = { limit: "core", resource: "core", remaining: 0, quota: 5000 } as const;
+      const harness = yield* makeHarness({
+        thread: { ...makeThread([]), worktreePath: "/workspace/worktree" },
+        git: {
+          createPullRequest: () =>
+            Effect.fail(
+              new GitManager.GitPullRequestNotOpenedError({
+                cwd: "/workspace/worktree",
+                branch: "feat/config-const",
+                push: "pushed",
+                pushedTo: "origin/feat/config-const",
+                cause: new SourceControlProviderError({
+                  provider: github,
+                  operation: "listChangeRequests",
+                  cwd: "/workspace/worktree",
+                  reason: "rate-limited",
+                  detail: refusal(hit).detail,
+                  cause: refusal(hit),
+                }),
+              }),
+            ),
+        },
+      });
+      const failure = yield* Effect.flip(
+        harness.call("pull_request_create", { title: "Add tools", body: "Adds tools." }),
+      );
+      expect(failure.message).toContain("Pushed feat/config-const to origin/feat/config-const");
+      expect(failure.message).toContain("its core rate limit (0 of 5000 core requests left)");
+      expect(failure.message).toContain("2026-11-30T18:05:00.000Z");
+      expect(failure.message).not.toContain("`gh`");
     }),
   );
 });

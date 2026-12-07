@@ -148,7 +148,7 @@ const FORGE_FAILURE_CODES = {
   invalid: "PullRequestForgeInvalid",
 } as const satisfies Record<SourceControlFailureReason, string>;
 
-const RATE_LIMITED_FALLBACK =
+const RESERVE_PAUSE_FALLBACK =
   "If this cannot wait, make the call with the host's own CLI instead (`gh` for GitHub); it spends the same account's quota.";
 
 export class PullRequestForgeError extends Schema.TaggedError<PullRequestForgeError>()(
@@ -156,12 +156,19 @@ export class PullRequestForgeError extends Schema.TaggedError<PullRequestForgeEr
   {
     detail: Schema.optional(Schema.String),
     reason: Schema.optional(SourceControlFailureReason),
+    /**
+     * T3 held the call back to keep its own quota reserve; the host refused nothing, so its CLI
+     * can still make the call. After a host refusal the CLI, on the same account, is refused too.
+     */
+    reservePause: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
     const message = this.detail ?? "Could not read this thread's project.";
-    return this.reason === "rate-limited" ? `${message} ${RATE_LIMITED_FALLBACK}` : message;
+    return this.reason === "rate-limited" && this.reservePause === true
+      ? `${message} ${RESERVE_PAUSE_FALLBACK}`
+      : message;
   }
 
   get [ToolFailures.FailureCode](): string {
