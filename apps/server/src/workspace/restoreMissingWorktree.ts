@@ -52,6 +52,24 @@ class WorktreeRecreateNoBaseError extends Schema.TaggedError<WorktreeRecreateNoB
   }
 }
 
+class WorktreeRecreateGoneError extends Schema.TaggedError<WorktreeRecreateGoneError>()(
+  "WorktreeRecreateGoneError",
+  {
+    worktreePath: Schema.String,
+    repositoryPath: Schema.String,
+    branch: Schema.NullOr(Schema.String),
+    commit: Schema.NullOr(Schema.String),
+  },
+) {
+  override get message(): string {
+    if (this.branch !== null)
+      return `Could not recreate ${this.worktreePath}: branch '${this.branch}' is no longer in ${this.repositoryPath} or on its remote. If it was renamed, check the new name out at ${this.worktreePath}, then resume.`;
+    if (this.commit !== null)
+      return `Could not recreate ${this.worktreePath}: commit ${this.commit} is no longer in ${this.repositoryPath}.`;
+    return `Could not recreate ${this.worktreePath}: it was on no branch, and no commit was kept to check it out at again.`;
+  }
+}
+
 // `git worktree remove` skips pnpm junctions on Windows, leaving these behind without a checkout.
 const LEFTOVER_WORKTREE_ENTRIES = new Set(["node_modules", ".next"]);
 
@@ -204,11 +222,34 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
   });
 
   const addCheckout = Effect.fn("restoreMissingWorktree.addCheckout")(function* (
-    input: { readonly cwd: string; readonly worktreePath: string; readonly branch: string },
+    input:
+      | {
+          readonly cwd: string;
+          readonly worktreePath: string;
+          readonly branch: string;
+          readonly existingOnly?: boolean;
+        }
+      | { readonly cwd: string; readonly worktreePath: string; readonly commit: string },
     createWorktreeOptions: GitVcsDriver.CreateWorktreeOptions,
   ) {
-    const { cwd, worktreePath, branch } = input;
+    const { cwd, worktreePath } = input;
     yield* gitWorkflow.pruneWorktrees({ cwd });
+    if ("commit" in input) {
+      if (!(yield* gitWorkflow.hasCommit({ cwd, refName: input.commit }))) {
+        return yield* new WorktreeRecreateGoneError({
+          worktreePath,
+          repositoryPath: cwd,
+          branch: null,
+          commit: input.commit,
+        });
+      }
+      yield* gitWorkflow.createWorktree(
+        { cwd, refName: input.commit, path: worktreePath },
+        createWorktreeOptions,
+      );
+      return;
+    }
+    const { branch } = input;
     const localBranchNames = yield* gitWorkflow.listLocalBranchNames(cwd);
     if (localBranchNames.includes(branch)) {
       yield* gitWorkflow.createWorktree(
@@ -228,6 +269,14 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
         createWorktreeOptions,
       );
       return;
+    }
+    if (input.existingOnly === true) {
+      return yield* new WorktreeRecreateGoneError({
+        worktreePath,
+        repositoryPath: cwd,
+        branch,
+        commit: null,
+      });
     }
     const base = yield* resolveRecreateBase(cwd, remoteName);
     if (base === null) {
@@ -276,7 +325,10 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
     if (
       taskFolder !== null &&
-      (branch !== null || taskFolder.repositories.some((entry) => entry.branch !== undefined))
+      (branch !== null ||
+        taskFolder.repositories.some(
+          (entry) => entry.branch !== undefined || entry.commit !== undefined,
+        ))
     ) {
       return yield* taskFolders
         .restore({
@@ -284,26 +336,40 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
           branch,
           projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
           recreate: (checkout) => {
-            const checkoutBranch = checkout.branch ?? branch;
-            if (checkoutBranch === null) return Effect.void;
+            const where = { cwd: checkout.repositoryPath, worktreePath: checkout.worktreePath };
+            const target =
+              checkout.branch !== undefined
+                ? { ...where, branch: checkout.branch, existingOnly: true }
+                : checkout.commit !== undefined
+                  ? { ...where, commit: checkout.commit }
+                  : branch !== null
+                    ? { ...where, branch }
+                    : null;
+            if (target === null) {
+              return Effect.fail(
+                new WorktreeRecreateGoneError({
+                  worktreePath: checkout.worktreePath,
+                  repositoryPath: checkout.repositoryPath,
+                  branch: null,
+                  commit: null,
+                }),
+              );
+            }
+            const checkoutBranch = "branch" in target ? target.branch : null;
             return Effect.logWarning("recreating missing worktree", {
               threadId: thread.id,
               worktreePath: checkout.worktreePath,
               branch: checkoutBranch,
+              commit: "commit" in target ? target.commit : null,
             }).pipe(
               Effect.andThen(isLeftoverFolder(checkout.worktreePath)),
               Effect.flatMap((leftover) =>
                 leftover ? clearLeftovers(checkout.worktreePath) : Effect.void,
               ),
-              Effect.andThen(
-                recreateMissingWorktree({
-                  cwd: checkout.repositoryPath,
-                  worktreePath: checkout.worktreePath,
-                  branch: checkoutBranch,
-                }),
-              ),
+              Effect.andThen(recreateMissingWorktree(target)),
               Effect.mapError((cause) =>
-                cause._tag === "WorktreeRecreateNoBaseError"
+                cause._tag === "WorktreeRecreateNoBaseError" ||
+                cause._tag === "WorktreeRecreateGoneError"
                   ? cause
                   : new WorktreeRecreateError({
                       worktreePath: checkout.worktreePath,
@@ -333,6 +399,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
           Effect.mapError((cause) =>
             cause._tag === "WorktreeRecreateError" ||
             cause._tag === "WorktreeRecreateNoBaseError" ||
+            cause._tag === "WorktreeRecreateGoneError" ||
             cause._tag === "TaskFolderCheckoutBlockedError"
               ? cause
               : new WorktreeRecreateError({ worktreePath, branch, cause }),
@@ -391,6 +458,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
 type RestoreError =
   | WorktreeRecreateError
   | WorktreeRecreateNoBaseError
+  | WorktreeRecreateGoneError
   | TaskFolders.TaskFolderCheckoutBlockedError;
 
 export class ThreadWorktreeRestore extends Context.Service<

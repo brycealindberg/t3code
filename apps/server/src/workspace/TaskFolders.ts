@@ -121,12 +121,17 @@ interface TaskFolderCheckout {
   readonly repositoryPath: string;
   /** Its own branch, where it is not the thread's. */
   readonly branch?: string | undefined;
+  /** The commit it is checked out at when it is on no branch. */
+  readonly commit?: string | undefined;
 }
 
 type RepositoryCheckout = (
   repository: ProjectTrackedFolder,
   worktreePath: string,
-) => Effect.Effect<void | { readonly branch: string | null }, TaskFolderError>;
+) => Effect.Effect<
+  void | { readonly branch: string | null; readonly commit?: string | undefined },
+  TaskFolderError
+>;
 
 export class TaskFolders extends Context.Service<
   TaskFolders,
@@ -752,7 +757,10 @@ const make = Effect.gen(function* () {
       const selected = new Map<string, ProjectTrackedFolder>();
       for (const requested of input.repositories) {
         const requestedPath = path.resolve(requested.path);
-        const folder = classified.find((candidate) => candidate.path === requestedPath);
+        const linkedRepository = aliases.find((alias) => alias.path === requestedPath)?.of;
+        const folder = classified.find(
+          (candidate) => candidate.path === (linkedRepository ?? requestedPath),
+        );
         // A submodule comes with its repository's worktree; clients cannot tell one apart.
         if (folder?.submodule === true) continue;
         if (folder === undefined || !folder.git || folder.path === projectRoot) {
@@ -1257,12 +1265,13 @@ const make = Effect.gen(function* () {
     if (checkout !== undefined) {
       const checkedOut = yield* checkout(repository, worktreePath);
       const own = typeof checkedOut === "object" ? checkedOut.branch : null;
+      const commit = typeof checkedOut === "object" ? checkedOut.commit : undefined;
       return {
         repository: {
           repositoryPath: repository.path,
           worktreePath,
           name: repository.name,
-          ...(own === null ? {} : { branch: own }),
+          ...(own !== null ? { branch: own } : commit === undefined ? {} : { commit }),
         } satisfies TaskFolderRepository,
         fromOrigin: false,
       };
@@ -1670,14 +1679,17 @@ const make = Effect.gen(function* () {
         // Read again under the lease: another add may have landed.
         const taskFolder = yield* requireTaskFolder("add-repository", found.root);
         // The thread's record lags a rename of its branch, so a checkout says which one it is.
-        const checkedOut = taskFolder.projectIsWorktree
-          ? taskFolder.projectPath
-          : taskFolder.repositories[0]?.worktreePath;
-        const branch =
-          (checkedOut === undefined
-            ? null
-            : yield* git.currentBranch(checkedOut).pipe(Effect.orElseSucceed(() => null))) ??
-          recordedBranch;
+        let checkedOutBranch: string | null = null;
+        for (const checkedOut of [
+          ...(taskFolder.projectIsWorktree ? [taskFolder.projectPath] : []),
+          ...taskFolder.repositories.map((entry) => entry.worktreePath),
+        ]) {
+          checkedOutBranch = yield* git
+            .currentBranch(checkedOut)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (checkedOutBranch !== null) break;
+        }
+        const branch = checkedOutBranch ?? recordedBranch;
         if (branch === null)
           return yield* refuse("This thread's checkouts are on no branch for a new one to join.");
         const project = yield* readProject("add-repository", taskFolder.projectId);

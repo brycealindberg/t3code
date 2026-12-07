@@ -64,6 +64,8 @@ export const TaskFolderRepository = Schema.Struct({
   name: TrimmedNonEmptyString,
   /** This checkout's own branch, where it is not the thread's: a moved folder keeps each one's. */
   branch: Schema.optional(TrimmedNonEmptyString),
+  /** The commit a moved checkout on no branch was at, so it can be checked out there again. */
+  commit: Schema.optional(TrimmedNonEmptyString.check(Schema.isPattern(/^[0-9a-f]{40,64}$/))),
 });
 export type TaskFolderRepository = typeof TaskFolderRepository.Type;
 

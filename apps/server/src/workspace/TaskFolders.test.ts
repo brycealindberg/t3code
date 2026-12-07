@@ -420,6 +420,119 @@ it.live("adds a repository on its checkouts' branch to a folder that keeps its o
   ),
 );
 
+it.live("adds a repository on the branch of the first checkout that is on one", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const docs = yield* repository("shop/docs");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, docs, web);
+      const plan = yield* taskFolders.plan({
+        projectId,
+        repositories: [{ path: api }, { path: web }],
+      });
+      assert.isNotNull(plan);
+      const { taskFolder } = yield* taskFolders.create({
+        plan: plan!,
+        branch: "feature",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+        checkout: (moved, worktreePath) =>
+          moved.path === api
+            ? run(api, "worktree", "add", "--quiet", "--detach", worktreePath).pipe(
+                Effect.as({ branch: null }),
+                Effect.orDie,
+              )
+            : onOwnBranch(run)(moved, worktreePath),
+      });
+      assert.deepEqual(
+        taskFolder.repositories.map((entry) => entry.name),
+        ["api", "web"],
+      );
+      state.thread = { worktreePath: taskFolder.root, branch: null };
+
+      yield* taskFolders.addRepository({ threadId, repositoryPath: docs });
+
+      assert.equal(
+        yield* run(path.join(taskFolder.root, "docs"), "symbolic-ref", "--short", "HEAD"),
+        "web-work",
+      );
+    }),
+  ),
+);
+
+it.live("keeps the commit of a moved checkout on no branch for a restore", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      const tip = yield* run(web, "rev-parse", "HEAD");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      const plan = yield* taskFolders.plan({ projectId });
+      assert.isNotNull(plan);
+      const { taskFolder } = yield* taskFolders.create({
+        plan: plan!,
+        branch: "feature",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+        checkout: (moved, worktreePath) =>
+          moved.path === web
+            ? run(web, "worktree", "add", "--quiet", "--detach", worktreePath, tip).pipe(
+                Effect.as({ branch: null, commit: tip }),
+                Effect.orDie,
+              )
+            : onOwnBranch(run)(moved, worktreePath),
+      });
+      yield* fileSystem.remove(path.join(taskFolder.root, "web"), { recursive: true });
+      const recreated: Array<readonly [string, string | undefined]> = [];
+
+      yield* taskFolders.restore({
+        taskFolder: (yield* taskFolders.find(taskFolder.root))!,
+        branch: null,
+        projectCommands: "permitted",
+        recreate: (checkout) =>
+          Effect.sync(() => {
+            recreated.push([checkout.worktreePath, checkout.commit]);
+          }),
+      });
+
+      assert.deepEqual(recreated, [[path.join(taskFolder.root, "web"), tip]]);
+    }),
+  ),
+);
+
+it.live("plans the repository a tracked link leads to when that link is chosen", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const app = yield* repository("shop/app");
+      const alias = path.join(shop, "alias");
+      yield* fileSystem.symlink(app, alias);
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(alias, app);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+
+      const plan = yield* taskFolders.plan({ projectId, repositories: [{ path: alias }] });
+
+      assert.deepEqual(
+        plan?.repositories.map((planned) => planned.path),
+        [app],
+      );
+    }),
+  ),
+);
+
 it.live("makes the checkouts it is handed whatever branches the repositories hold", () =>
   withState((state) =>
     Effect.gen(function* () {

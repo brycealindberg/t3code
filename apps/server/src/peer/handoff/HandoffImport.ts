@@ -356,7 +356,7 @@ const make = Effect.gen(function* () {
                     branches.push(applied.branch);
                   }),
                 ),
-                Effect.map((applied) => ({ branch: applied.branch })),
+                Effect.map((applied) => ({ branch: applied.branch, commit: moved.bundle.tip })),
                 Effect.mapError(
                   (error) => new TaskFolderError({ operation: "create", detail: error.message }),
                 ),

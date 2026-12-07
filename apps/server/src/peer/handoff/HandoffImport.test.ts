@@ -236,12 +236,14 @@ it.effect("takes an applied repository back out when a later one fails", () => {
   );
 });
 
-it.effect("hands each moved repository's own branch to its task folder", () => {
+it.effect("hands each moved repository's own branch and commit to its task folder", () => {
   const checkedOut: Array<unknown> = [];
+  const appTip = "a".repeat(40);
+  const apiTip = "b".repeat(40);
   return Effect.gen(function* () {
     const handoffs = yield* HandoffImport.HandoffImport;
-    const app = yield* uploadedBundle("client:sender");
-    const api = yield* uploadedBundle("client:sender");
+    const app = { ...(yield* uploadedBundle("client:sender")), tip: appTip };
+    const api = { ...(yield* uploadedBundle("client:sender")), branch: null, tip: apiTip };
 
     yield* handoffs
       .applyBundles({
@@ -257,7 +259,10 @@ it.effect("hands each moved repository's own branch to its task folder", () => {
       })
       .pipe(Effect.flip);
 
-    expect(checkedOut).toEqual([{ branch: "app-work" }, { branch: "api-work" }]);
+    expect(checkedOut).toEqual([
+      { branch: "app-work", commit: appTip },
+      { branch: null, commit: apiTip },
+    ]);
   }).pipe(
     Effect.provide(
       layerImportWith({
@@ -282,9 +287,9 @@ it.effect("hands each moved repository's own branch to its task folder", () => {
             ),
         },
         git: {
-          apply: ({ repoRoot }) =>
+          apply: ({ repoRoot, branch }) =>
             Effect.succeed({
-              branch: `${repoRoot.split("/").at(-1)}-work`,
+              branch: branch === null ? null : `${repoRoot.split("/").at(-1)}-work`,
               undo: Effect.die("The task folder removes its own checkouts."),
               undoBranch: Effect.void,
             }),
