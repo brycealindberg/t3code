@@ -39,6 +39,7 @@ import {
   threadArrangementOpenAtom,
 } from "../../state/thread-order";
 import { queuedThreadKeysAtom } from "../../state/use-thread-outbox";
+import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useThreadListActions } from "../home/useThreadListActions";
 import {
   createThreadMovePlanner,
@@ -46,11 +47,12 @@ import {
   type ThreadMoveDestination,
 } from "./threadOrder";
 import {
-  getThreadListV2OrderedSection,
+  getThreadListV2ArrangementSections,
   THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
   threadListInboxReturns,
 } from "./threadListV2";
+import { useMobileCustomThreadGroups } from "./use-custom-thread-groups";
 import { useThreadListNow } from "./use-thread-list-now";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -203,6 +205,9 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const holdingRows = useAtomValue(steadyShellsHoldingAtom);
   const { moveThread } = useThreadListActions();
   const { workingShelfEnabled, boringSidebarEnabled } = useThreadListV2ShelfPreferences();
+  const { savedConnectionsById } = useSavedRemoteConnections();
+  const { groups: customGroups, assignments: threadGroupByThreadKey } =
+    useMobileCustomThreadGroups(savedConnectionsById);
   const now = useThreadListNow(threads);
   const [expanded, setExpanded] = useState({ snoozed: false, settled: false });
   const [settledVisibleCount, setSettledVisibleCount] = useState(
@@ -215,20 +220,16 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     visibleCount: settledVisibleCount,
   });
   const sections = useMemo(() => {
-    const shared = {
+    const { pinned, active, parked } = getThreadListV2ArrangementSections({
       threads,
       now,
       queuedThreadKeys,
       pendingOrder,
       settlementEnvironmentIds: new Set(configs.keys()),
       snoozeEnvironmentIds: new Set(configs.keys()),
-    };
-    const pinned = getThreadListV2OrderedSection({ ...shared, section: "pinned" });
-    const active = getThreadListV2OrderedSection({ ...shared, section: "active" });
-    const visible = new Set([...pinned, ...active].map(keyOf));
-    const parked = threads.filter(
-      (thread) => thread.archivedAt === null && !visible.has(keyOf(thread)),
-    );
+      customGroups,
+      threadGroupByThreadKey,
+    });
     return {
       pinned,
       active: boringSidebarEnabled
@@ -247,6 +248,8 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     pendingOrder,
     workingShelfEnabled,
     boringSidebarEnabled,
+    customGroups,
+    threadGroupByThreadKey,
   ]);
   const listedSettled = sections.settled.filter(olderSettledShelf.isListed);
   useOlderSettledShelfGrowth(olderSettledShelf, listedSettled);

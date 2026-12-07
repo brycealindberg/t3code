@@ -397,6 +397,34 @@ export function getThreadListV2OrderedSection(input: {
   return applyPendingThreadOrder(ordered, input.section, pending);
 }
 
+export function getThreadListV2ArrangementSections(
+  input: Omit<Parameters<typeof getThreadListV2OrderedSection>[0], "section">,
+) {
+  const { customGroups, threadGroupByThreadKey, ...shared } = input;
+  const pinned = getThreadListV2OrderedSection({ ...shared, section: "pinned" });
+  const active = getThreadListV2OrderedSection({ ...shared, section: "active" });
+  const listed = new Set(
+    [...pinned, ...active].map((thread) => `${thread.environmentId}:${thread.id}`),
+  );
+  const groupIds = new Set(customGroups?.map((group) => group.id));
+  return {
+    pinned,
+    active: active.filter((thread) => {
+      const groupId = threadGroupByThreadKey?.[`${thread.environmentId}:${thread.id}`];
+      return groupId === undefined || !groupIds.has(groupId);
+    }),
+    parked: input.threads.filter(
+      (thread) => thread.archivedAt === null && !listed.has(`${thread.environmentId}:${thread.id}`),
+    ),
+  };
+}
+
+export function isThreadListV2CustomGroupRow(
+  row: Pick<ThreadListV2Item, "variant" | "pinned" | "snoozed" | "customGroupId">,
+): boolean {
+  return row.customGroupId != null && row.variant === "card" && !row.pinned && !row.snoozed;
+}
+
 export interface ThreadListV2Item {
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListV2Variant;

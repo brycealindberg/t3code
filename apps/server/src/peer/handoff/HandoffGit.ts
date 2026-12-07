@@ -1085,6 +1085,20 @@ const make = Effect.gen(function* () {
       );
       if (!copied) return null;
       const env = { ...packNoHooksEnv, GIT_INDEX_FILE: stagedIndexPath, ...IDENTITY };
+      if (leaveOut.length > 0) {
+        yield* git(
+          topLevel,
+          [
+            ...NO_HOOKS_ARGS,
+            "reset",
+            "--quiet",
+            tip,
+            "--",
+            ...leaveOut.map((place) => `:(top,literal)${place}`),
+          ],
+          { env },
+        );
+      }
       // Fails on unmerged entries; a conflicted index is left behind as before.
       const written = yield* git(topLevel, [...NO_HOOKS_ARGS, "write-tree"], {
         env,

@@ -2447,19 +2447,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         Number.parseFloat(getComputedStyle(document.documentElement).fontSize)) /
       16;
     // dnd-kit compensates for the headers above the lifted row once, on pickup.
-    dragScrollRef.current =
-      viewport && projectFolders === null && activeSection !== "working"
-        ? {
-            viewport,
-            top: viewport.scrollTop,
-            labelHeight:
-              labelHeight *
-              (activeSection === "pinned" || customGroupIdFromSection(activeSection) !== null
-                ? 1
-                : 2),
-            outside: false,
-          }
-        : null;
+    dragScrollRef.current = viewport
+      ? {
+          viewport,
+          top: viewport.scrollTop,
+          labelHeight:
+            projectFolders !== null || activeSection === "working"
+              ? 0
+              : labelHeight *
+                (activeSection === "pinned" || customGroupIdFromSection(activeSection) !== null
+                  ? 1
+                  : 2),
+          outside: false,
+        }
+      : null;
     const header = list?.querySelector<HTMLElement>('[data-testid="sidebar-pinned-header"]');
     if (list && header) {
       const listRect = list.getBoundingClientRect();

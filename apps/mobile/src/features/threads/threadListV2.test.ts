@@ -44,7 +44,9 @@ import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
+  getThreadListV2ArrangementSections,
   getThreadListV2OrderedSection,
+  isThreadListV2CustomGroupRow,
   layoutThreadListV2RowMenuActions,
   resolveThreadListV2RowStatus,
   resolveThreadListV2Status,
@@ -327,6 +329,74 @@ describe("getThreadListV2OrderedSection", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["pinned-first", "pinned-later"]);
+  });
+});
+
+describe("custom groups in thread arrangement", () => {
+  const customGroups = [{ id: "g1", name: "Launch" }];
+  const threadGroupByThreadKey = {
+    [`${environmentId}:grouped`]: "g1",
+    [`${environmentId}:grouped-pinned`]: "g1",
+    [`${environmentId}:grouped-settled`]: "g1",
+    [`${environmentId}:stale-group`]: "deleted",
+  };
+  const threads = [
+    makeThread({ id: ThreadId.make("grouped"), title: "Grouped", activeOrderKey: "a" }),
+    makeThread({ id: ThreadId.make("active"), title: "Active", activeOrderKey: "f" }),
+    makeThread({ id: ThreadId.make("stale-group"), title: "Stale group", activeOrderKey: "t" }),
+    makeThread({
+      id: ThreadId.make("grouped-pinned"),
+      title: "Grouped pinned",
+      pinnedAt: NOW,
+      pinOrderKey: "f",
+    }),
+    makeThread({
+      id: ThreadId.make("grouped-settled"),
+      title: "Grouped settled",
+      settledOverride: "settled",
+    }),
+  ];
+  const ids = (rows: readonly EnvironmentThreadShell[]) => rows.map((thread) => thread.id);
+
+  it("leaves custom-group threads out of the Active rows the arrangement sheet reorders", () => {
+    const sections = getThreadListV2ArrangementSections({
+      threads,
+      now: NOW,
+      customGroups,
+      threadGroupByThreadKey,
+    });
+
+    expect(ids(sections.pinned)).toEqual(["grouped-pinned"]);
+    expect(ids(sections.active)).toEqual(["active", "stale-group"]);
+    expect(ids(sections.parked)).toEqual(["grouped-settled"]);
+  });
+
+  it("arranges every Active thread when there are no custom groups", () => {
+    const sections = getThreadListV2ArrangementSections({ threads, now: NOW });
+
+    expect(ids(sections.active)).toEqual(["grouped", "active", "stale-group"]);
+    expect(ids(sections.parked)).toEqual(["grouped-settled"]);
+  });
+
+  it("offers Arrange threads… to no row listed inside a custom group", () => {
+    const layout = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      customGroups,
+      threadGroupByThreadKey,
+    });
+
+    expect(
+      layout.items.map((item) => [item.thread.id, isThreadListV2CustomGroupRow(item)]),
+    ).toEqual([
+      ["grouped-pinned", false],
+      ["grouped", true],
+      ["active", false],
+      ["stale-group", false],
+      ["grouped-settled", false],
+    ]);
   });
 });
 

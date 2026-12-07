@@ -1277,6 +1277,52 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("stages nothing from a repository that moves on its own in the one around it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const inner = path.join(laptop, "packages", "inner");
+        yield* fileSystem.makeDirectory(inner, { recursive: true });
+        yield* fileSystem.writeFileString(
+          path.join(inner, "inner.ts"),
+          "export const inner = 1;\n",
+        );
+        yield* sh(laptop, ["add", "packages/inner/inner.ts"]);
+        yield* sh(inner, ["init", "--quiet", "--initial-branch=main"]);
+        yield* sh(inner, ["add", "inner.ts"]);
+        yield* sh(inner, ["commit", "--quiet", "-m", "inner"]);
+
+        const packed = yield* handoff.pack({
+          cwd: laptop,
+          handoffId: "nested-staged",
+          outDir,
+          leaveOut: ["packages/inner"],
+        });
+        assert.equal(
+          yield* sh(laptop, ["ls-files", "--", "packages/inner"]),
+          "packages/inner/inner.ts",
+        );
+        const worktree = path.join(root, "box-nested-staged");
+        yield* handoff.apply({
+          repoRoot: box,
+          worktreePath: worktree,
+          handoffId: "nested-staged",
+          bundlePath: packed.bundlePath,
+          branch: packed.branch,
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+
+        assert.equal(yield* sh(worktree, ["ls-files", "--stage", "--", "packages/inner"]), "");
+        assert.equal(yield* sh(worktree, ["diff", "--cached", "--name-only"]), "new.ts");
+      }),
+    ),
+  );
+
   it.effect("applies a retried move over the ref an interrupted try left behind", () =>
     Effect.scoped(
       Effect.gen(function* () {
