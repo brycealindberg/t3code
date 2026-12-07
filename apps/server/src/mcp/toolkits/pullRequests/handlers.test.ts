@@ -1856,7 +1856,12 @@ describe("a rate-limited pull request call", () => {
         { limit: "secondary", resource: "core", remaining: 2950, quota: 5000 },
       ];
       for (const hit of hits) {
-        for (const error of [refusal(hit), paused(hit)]) {
+        // A refusal recorded over an earlier reserve hold is still a refusal.
+        const overHold = new PullRequestProviderError({
+          ...refusal(hit),
+          cause: paused(reserve),
+        });
+        for (const error of [refusal(hit), paused(hit), overHold]) {
           const failure = yield* ciLogsFailingWith(error);
           expect(failure.message).toContain(`its ${hit.limit} rate limit`);
           expect(failure.message).toContain("2026-11-30T18:05:00.000Z");
