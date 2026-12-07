@@ -14104,6 +14104,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         );
 
+      yield* harness.until(() => steerStatus() === "pending");
       yield* lifecycle("queued", "00000000-0000-4000-8000-000000002401");
       yield* harness.offerAndWait(wakeResult);
       assert.lengthOf(harness.terminalEvents(), 1);
