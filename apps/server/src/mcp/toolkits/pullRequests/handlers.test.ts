@@ -1816,7 +1816,17 @@ describe("a rate-limited pull request call", () => {
     Effect.gen(function* () {
       const harness = yield* makeHarness({
         thread,
-        pullRequests: { checkLogs: () => Effect.fail(error) },
+        pullRequests: {
+          // As PullRequestService hands a provider's failure on.
+          checkLogs: () =>
+            Effect.fail(
+              new PullRequestOperationError({
+                operation: "checkLogs",
+                detail: error.detail,
+                cause: error,
+              }),
+            ),
+        },
       });
       return yield* Effect.flip(harness.call("ci_logs", {}));
     });
