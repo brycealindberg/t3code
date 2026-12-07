@@ -221,6 +221,25 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     return null;
   });
 
+  const publishedUnderItsName = Effect.fnUntraced(function* (
+    cwd: string,
+    branch: string,
+    remoteName: string | null,
+  ) {
+    const published = yield* gitWorkflow.resolvePublishedBranchRef(cwd, branch);
+    const remotePrefix = "refs/remotes/";
+    if (
+      published !== null &&
+      published.startsWith(remotePrefix) &&
+      published.endsWith(`/${branch}`) &&
+      published.length > remotePrefix.length + branch.length + 1
+    )
+      return published;
+    if (remoteName === null) return null;
+    const exact = `${remotePrefix}${remoteName}/${branch}`;
+    return (yield* gitWorkflow.hasCommit({ cwd, refName: exact })) ? exact : null;
+  });
+
   const addCheckout = Effect.fn("restoreMissingWorktree.addCheckout")(function* (
     input:
       | {
@@ -262,7 +281,10 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
       .resolvePrimaryRemoteName(cwd)
       .pipe(Effect.orElseSucceed(() => null));
     // Push keeps the tracking ref current, so recovery reads it without fetching.
-    const pushedRef = yield* gitWorkflow.resolvePublishedBranchRef(cwd, branch);
+    const pushedRef =
+      input.existingOnly === true
+        ? yield* publishedUnderItsName(cwd, branch, remoteName)
+        : yield* gitWorkflow.resolvePublishedBranchRef(cwd, branch);
     if (pushedRef !== null) {
       yield* gitWorkflow.createWorktree(
         { cwd, refName: pushedRef, newRefName: branch, path: worktreePath },
@@ -323,13 +345,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     if (worktreePath === null) return;
     // A task folder can miss one repository's worktree while the thread's own folder is there.
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
-    if (
-      taskFolder !== null &&
-      (branch !== null ||
-        taskFolder.repositories.some(
-          (entry) => entry.branch !== undefined || entry.commit !== undefined,
-        ))
-    ) {
+    if (taskFolder !== null && (branch !== null || TaskFolders.recordsOwnCheckouts(taskFolder))) {
       return yield* taskFolders
         .restore({
           taskFolder,

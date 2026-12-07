@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { NonBlankString, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  GitRefName,
+  NonBlankString,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 
 /** `git` folders are repositories with their own history; `plain` folders are only files. */
 export const WorkspaceFolderState = Schema.Literals(["git", "plain", "missing"]);
@@ -63,7 +69,7 @@ export const TaskFolderRepository = Schema.Struct({
   worktreePath: NonBlankString,
   name: TrimmedNonEmptyString,
   /** This checkout's own branch, where it is not the thread's: a moved folder keeps each one's. */
-  branch: Schema.optional(TrimmedNonEmptyString),
+  branch: Schema.optional(GitRefName),
   /** The commit a moved checkout on no branch was at, so it can be checked out there again. */
   commit: Schema.optional(TrimmedNonEmptyString.check(Schema.isPattern(/^[0-9a-f]{40,64}$/))),
 });

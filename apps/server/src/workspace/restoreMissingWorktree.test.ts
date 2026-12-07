@@ -138,6 +138,7 @@ it.live("does not start a moved checkout's own branch over when that branch is g
           listLocalBranchNames: () => Effect.succeed(["main"]),
           resolvePrimaryRemoteName: () => Effect.succeed("origin"),
           resolvePublishedBranchRef: () => Effect.succeed(null),
+          hasCommit: () => Effect.succeed(false),
           invalidateLocalStatus: () => Effect.void,
           localStatus: () =>
             Effect.succeed({
@@ -153,6 +154,30 @@ it.live("does not start a moved checkout's own branch over when that branch is g
 
       assert.equal(failure._tag, "WorktreeRecreateGoneError");
       assert.match(failure.message, /branch 'lib-work' is no longer in \/project\/lib/);
+      assert.deepEqual(created, []);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("does not take the default branch for a moved branch named like a remote one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { root, lib } = yield* movedTo;
+      const { created, methods } = recording();
+
+      const failure = yield* restoreMoved(
+        root,
+        { repositoryPath: "/project/lib", worktreePath: lib, name: "lib", branch: "origin/main" },
+        Layer.mock(GitWorkflowService.GitWorkflowService)({
+          ...methods,
+          listLocalBranchNames: () => Effect.succeed(["main"]),
+          resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+          resolvePublishedBranchRef: () => Effect.succeed("refs/remotes/origin/main"),
+          hasCommit: ({ refName }) => Effect.succeed(refName === "refs/remotes/origin/main"),
+        }),
+      ).pipe(Effect.flip);
+
+      assert.equal(failure._tag, "WorktreeRecreateGoneError");
       assert.deepEqual(created, []);
     }),
   ).pipe(Effect.provide(NodeServices.layer)),

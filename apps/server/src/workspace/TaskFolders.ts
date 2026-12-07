@@ -269,6 +269,10 @@ export class TaskFolders extends Context.Service<
 
 const isTaskFolderError = Schema.is(TaskFolderError);
 
+/** A moved folder records each checkout's own branch or commit; an ordinary one records neither. */
+export const recordsOwnCheckouts = (taskFolder: Pick<TaskFolder, "repositories">) =>
+  taskFolder.repositories.some((entry) => entry.branch !== undefined || entry.commit !== undefined);
+
 /** A checkout that is not the thread's worktree sits where one of its worktrees belongs. */
 export class TaskFolderCheckoutBlockedError extends Schema.TaggedError<TaskFolderCheckoutBlockedError>()(
   "TaskFolderCheckoutBlockedError",
@@ -1661,9 +1665,8 @@ const make = Effect.gen(function* () {
       thread.worktreePath === null ||
       (thread.branch === null &&
         !(yield* store.findContaining(thread.worktreePath).pipe(
-          Effect.map(
-            (taskFolder) =>
-              taskFolder?.repositories.some((entry) => entry.branch !== undefined) ?? false,
+          Effect.map((taskFolder) =>
+            taskFolder === null ? false : recordsOwnCheckouts(taskFolder),
           ),
           Effect.orElseSucceed(() => false),
         )))
@@ -1679,11 +1682,13 @@ const make = Effect.gen(function* () {
         // Read again under the lease: another add may have landed.
         const taskFolder = yield* requireTaskFolder("add-repository", found.root);
         // The thread's record lags a rename of its branch, so a checkout says which one it is.
-        let checkedOutBranch: string | null = null;
-        for (const checkedOut of [
+        const moved = recordsOwnCheckouts(taskFolder);
+        const checkouts = [
           ...(taskFolder.projectIsWorktree ? [taskFolder.projectPath] : []),
           ...taskFolder.repositories.map((entry) => entry.worktreePath),
-        ]) {
+        ];
+        let checkedOutBranch: string | null = null;
+        for (const checkedOut of moved ? checkouts : checkouts.slice(0, 1)) {
           checkedOutBranch = yield* git
             .currentBranch(checkedOut)
             .pipe(Effect.orElseSucceed(() => null));
@@ -1791,7 +1796,7 @@ const make = Effect.gen(function* () {
               repositoryPath,
               worktreePath,
               name: folder.name,
-              ...(recordedBranch === null ? { branch } : {}),
+              ...(moved ? { branch } : {}),
             },
           ],
         };
@@ -1930,7 +1935,7 @@ const make = Effect.gen(function* () {
       exists,
     );
     const layout =
-      present.includes(false) && branch !== null
+      present.includes(false) && branch !== null && !recordsOwnCheckouts(taskFolder)
         ? yield* layoutCommand(taskFolder, "create", projectCommands)
         : null;
     if (layout !== null && "refusal" in layout) {
@@ -1952,6 +1957,8 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.ignoreCause({ log: true }));
     }
     const recreateMissing = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
+      if (checkout.branch !== undefined || checkout.commit !== undefined)
+        yield* requireNoLinkAbove(taskFolder.root, checkout.worktreePath);
       if (yield* isRepository(checkout.worktreePath)) {
         // Another checkout in its place is not the thread's: resuming there would work on it.
         if ((yield* linkedGitDir(checkout)) !== null) return;

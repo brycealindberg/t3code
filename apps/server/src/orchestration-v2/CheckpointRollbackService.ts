@@ -6,6 +6,7 @@ import {
   type OrchestrationV2DomainEvent,
   ProviderThreadId,
   repositoryRewindCheckpoint,
+  TaskFolderError,
   ThreadId,
   VcsProcessExitError,
 } from "@t3tools/contracts";
@@ -281,23 +282,50 @@ export const layer: Layer.Layer<
         expectedDriver,
       });
 
-      if (taskFolder !== null && branch != null) {
+      if (taskFolder !== null && (branch != null || TaskFolders.recordsOwnCheckouts(taskFolder))) {
         yield* ensureProviderCanOpen;
         // Cleanup can remove any of the folder's checkouts; the linked project folder has none.
         yield* taskFolders.restore({
           taskFolder,
-          branch,
+          branch: branch ?? null,
           projectCommands: TaskFolders.projectCommandsForLink(context.thread.linkOrigin),
-          recreate: (checkout) =>
-            gitWorkflow.pruneWorktrees({ cwd: checkout.repositoryPath }).pipe(
+          recreate: (checkout) => {
+            const { repositoryPath, worktreePath: checkoutPath } = checkout;
+            const ownBranch = checkout.branch;
+            const refName = ownBranch ?? checkout.commit ?? branch;
+            if (refName == null) {
+              return Effect.fail(
+                new TaskFolderError({
+                  operation: "create",
+                  detail: `${checkoutPath} was on no branch, and no commit was kept to check it out at again.`,
+                }),
+              );
+            }
+            return gitWorkflow.pruneWorktrees({ cwd: repositoryPath }).pipe(
+              Effect.andThen(
+                ownBranch === undefined
+                  ? Effect.succeed(true)
+                  : gitWorkflow
+                      .listLocalBranchNames(repositoryPath)
+                      .pipe(Effect.map((names) => names.includes(ownBranch))),
+              ),
+              Effect.filterOrFail(
+                (present) => present,
+                () =>
+                  new TaskFolderError({
+                    operation: "create",
+                    detail: `Branch '${refName}' is no longer in ${repositoryPath}, so ${checkoutPath} cannot be checked out again.`,
+                  }),
+              ),
               Effect.andThen(
                 gitWorkflow.createWorktree(
-                  { cwd: checkout.repositoryPath, refName: branch, path: checkout.worktreePath },
+                  { cwd: repositoryPath, refName, path: checkoutPath },
                   // The restore that follows needs index.lock.
                   { refreshIndexBeforeReturning: true },
                 ),
               ),
-            ),
+            );
+          },
         });
       } else if (worktreePath != null && branch != null) {
         // Recreated only where the server would have made it, as turn start does.

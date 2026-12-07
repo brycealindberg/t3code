@@ -70,6 +70,14 @@ export class HandoffImport extends Context.Service<
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
+const WINDOWS_RESERVED_CHARACTERS = '\\<>:"|?*';
+
+const unrepresentableOnWindows = (name: string) =>
+  /[. ]$/.test(name) ||
+  [...name].some(
+    (character) => character.charCodeAt(0) < 32 || WINDOWS_RESERVED_CHARACTERS.includes(character),
+  );
+
 const trackedSpelling = (tracked: ReadonlyArray<string>, place: string, foldCase: boolean) => {
   if (!foldCase || tracked.includes(place)) return place;
   const matches = tracked.filter((candidate) => candidate.toLowerCase() === place.toLowerCase());
@@ -247,6 +255,11 @@ const make = Effect.gen(function* () {
         }
       >();
       for (const [index, repository] of input.repositories.entries()) {
+        if (foldCase && repository.path.split("/").some(unrepresentableOnWindows)) {
+          return yield* invalid(
+            `"${repository.path}" names a folder that cannot exist under that name on this machine.`,
+          );
+        }
         const place = trackedSpelling(
           tracked,
           path.resolve(projectRoot, repository.path),

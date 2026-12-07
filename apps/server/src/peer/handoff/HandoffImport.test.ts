@@ -370,6 +370,44 @@ it.effect("gives each try of a move its own folder name, whatever handoff id it 
   );
 });
 
+it.effect("a Windows receiver refuses a folder name it cannot hold as written", () => {
+  let created = false;
+  return Effect.gen(function* () {
+    const handoffs = yield* HandoffImport.HandoffImport;
+    const bundle = yield* uploadedBundle("client:sender");
+
+    const failure = yield* handoffs
+      .applyBundles({
+        projectId,
+        projectRoot: "/folder",
+        handoffId: "handoff",
+        uploadOwner: "client:sender",
+        fenced: false,
+        repositories: [{ path: "app\\repo", bundle }],
+      })
+      .pipe(Effect.flip);
+
+    expect(failure).toMatchObject({
+      code: "invalid_request",
+      message: '"app\\repo" names a folder that cannot exist under that name on this machine.',
+    });
+    expect(created).toBe(false);
+  }).pipe(
+    Effect.provideService(HostProcess.Platform, "win32"),
+    Effect.provide(
+      layerImportWith({
+        taskFolders: {
+          plan: () => Effect.succeed(folderPlan("/folder", ["app/repo"])),
+          create: () => {
+            created = true;
+            return Effect.die("The task folder was created.");
+          },
+        },
+      }),
+    ),
+  );
+});
+
 it.effect("a Windows receiver puts a repository in the folder it tracks, whatever the case", () => {
   const planned: Array<ReadonlyArray<string>> = [];
   return Effect.gen(function* () {
