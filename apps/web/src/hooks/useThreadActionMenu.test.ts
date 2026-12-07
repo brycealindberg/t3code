@@ -36,6 +36,17 @@ function recordEffect(action: string) {
 }
 
 vi.mock("../components/CustomSnoozeDialog", () => ({ requestCustomSnooze: vi.fn() }));
+vi.mock("../components/sidebar/CustomGroupNameDialog", () => ({
+  requestCustomGroupName: vi.fn(),
+}));
+vi.mock("./useSidebarCustomGroups", () => ({
+  useSidebarCustomGroups: () => ({
+    groups: [],
+    assignments: {},
+    assignThreads: vi.fn(),
+    createGroup: vi.fn(),
+  }),
+}));
 vi.mock("react", () => ({
   useCallback: (callback: unknown) => callback,
   useMemo: (factory: () => unknown) => factory(),
