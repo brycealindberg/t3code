@@ -206,8 +206,8 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const { moveThread } = useThreadListActions();
   const { workingShelfEnabled, boringSidebarEnabled } = useThreadListV2ShelfPreferences();
   const { savedConnectionsById } = useSavedRemoteConnections();
-  const { groups: customGroups, assignments: threadGroupByThreadKey } =
-    useMobileCustomThreadGroups(savedConnectionsById);
+  const threadGroups = useMobileCustomThreadGroups(savedConnectionsById);
+  const { groups: customGroups, assignments: threadGroupByThreadKey } = threadGroups;
   const now = useThreadListNow(threads);
   const [expanded, setExpanded] = useState({ snoozed: false, settled: false });
   const [settledVisibleCount, setSettledVisibleCount] = useState(
@@ -296,9 +296,9 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const frame = useRef<number | null>(null);
   const [preview, setPreview] = useState<Drag | null>(null);
   const [translateY] = useState(() => new Animated.Value(0));
-  const latest = useRef({ rows, planners, configs, moveThread, activeAutoSorted });
+  const latest = useRef({ rows, planners, configs, moveThread, activeAutoSorted, threadGroups });
   // oxlint-disable-next-line react/refs -- The autoscroll rAF loop started at drag start reads the current rows and planners on every frame.
-  latest.current = { rows, planners, configs, moveThread, activeAutoSorted };
+  latest.current = { rows, planners, configs, moveThread, activeAutoSorted, threadGroups };
 
   function stop() {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
@@ -552,15 +552,18 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                                     targetId: null,
                                     placement: "before",
                                   },
-                                  section === "active" && activeAutoSorted
-                                    ? { skipActiveReorder: true }
-                                    : undefined,
+                                  {
+                                    skipActiveReorder: section === "active" && activeAutoSorted,
+                                    groups: latest.current.threadGroups,
+                                  },
                                 );
                               }}
                               canMoveUp={planner?.(item.key, "up") != null}
                               canMoveDown={planner?.(item.key, "down") != null}
                               onStep={(direction) => {
-                                void moveThread(thread, direction);
+                                void moveThread(thread, direction, {
+                                  groups: latest.current.threadGroups,
+                                });
                               }}
                               onStart={() => start(item)}
                               onMove={update}
@@ -573,14 +576,12 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                                 if (frame.current !== null) cancelAnimationFrame(frame.current);
                                 frame.current = null;
                                 drag.current = null;
-                                void moveThread(
-                                  current.thread,
-                                  current.destination,
-                                  current.destination.section === "active" &&
-                                    latest.current.activeAutoSorted
-                                    ? { skipActiveReorder: true }
-                                    : undefined,
-                                ).finally(stop);
+                                void moveThread(current.thread, current.destination, {
+                                  skipActiveReorder:
+                                    current.destination.section === "active" &&
+                                    latest.current.activeAutoSorted,
+                                  groups: latest.current.threadGroups,
+                                }).finally(stop);
                               }}
                             />
                           </>

@@ -342,7 +342,7 @@ export function threadListV2RowAccessibilityLabel(
 
 export const resolveThreadListV2RowStatus = resolveThreadListRowStatus;
 
-export function getThreadListV2OrderedSection(input: {
+interface ThreadListV2SectionInput {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly section: "pinned" | "active";
   readonly pendingOrder?: PendingThreadOrder | null;
@@ -353,7 +353,12 @@ export function getThreadListV2OrderedSection(input: {
   readonly queuedThreadKeys?: ReadonlySet<string>;
   readonly customGroups?: ReadonlyArray<SidebarThreadGroup>;
   readonly threadGroupByThreadKey?: Readonly<Record<string, string>>;
-}): EnvironmentThreadShell[] {
+}
+
+export function getThreadListV2SectionRows(input: ThreadListV2SectionInput): {
+  readonly ordered: EnvironmentThreadShell[];
+  readonly listed: EnvironmentThreadShell[];
+} {
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
   const validCustomGroupIds =
     input.customGroups && input.customGroups.length > 0
@@ -372,29 +377,33 @@ export function getThreadListV2OrderedSection(input: {
       thread.settledOverride === "settled" &&
       queuedThreadKeys?.has(threadKey) !== true;
     const pinned = thread.pinnedAt != null;
-    if (
-      input.section === "active" &&
-      !snoozed &&
-      !settled &&
-      !pinned &&
-      validCustomGroupIds !== null
-    ) {
-      const assignedGroupId = input.threadGroupByThreadKey?.[threadKey];
-      if (assignedGroupId !== undefined && validCustomGroupIds.has(assignedGroupId)) {
-        return false;
-      }
-    }
     return resolveThreadListSection({ snoozed, settled, pinned }) === input.section;
   });
   const ordered =
     input.section === "pinned"
       ? sortPinnedThreadsByOrderKey(threads)
       : sortActiveThreadsByOrderKey(threads);
+  if (input.section !== "active" || validCustomGroupIds === null)
+    return { ordered, listed: ordered };
+  return {
+    ordered,
+    listed: ordered.filter((thread) => {
+      const assignedGroupId =
+        input.threadGroupByThreadKey?.[`${thread.environmentId}:${thread.id}`];
+      return assignedGroupId === undefined || !validCustomGroupIds.has(assignedGroupId);
+    }),
+  };
+}
+
+export function getThreadListV2OrderedSection(
+  input: ThreadListV2SectionInput,
+): EnvironmentThreadShell[] {
+  const { ordered, listed } = getThreadListV2SectionRows(input);
   const pending =
     input.pendingOrder?.section === input.section
       ? reconcilePendingThreadOrder(input.pendingOrder, ordered)
       : null;
-  return applyPendingThreadOrder(ordered, input.section, pending);
+  return applyPendingThreadOrder(listed, input.section, pending);
 }
 
 export function getThreadListV2ArrangementSections(
@@ -837,11 +846,7 @@ export function buildThreadListV2Items(input: {
       ? null
       : reconcilePendingThreadOrder(
           input.pendingOrder,
-          getThreadListV2OrderedSection({
-            ...input,
-            section: input.pendingOrder.section,
-            pendingOrder: null,
-          }),
+          getThreadListV2SectionRows({ ...input, section: input.pendingOrder.section }).ordered,
         );
   const scopedProjectKeys = input.projectRefs
     ? new Set(input.projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`))

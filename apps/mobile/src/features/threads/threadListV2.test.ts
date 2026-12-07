@@ -14,10 +14,12 @@ import {
   toggleThreadSelection,
 } from "@t3tools/client-runtime/state/thread-selection";
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
+import { getThreadListV2OrderedSection as getHeldOrderSection } from "@t3tools/client-runtime/state/thread-list";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import {
+  createListedPendingThreadOrder,
   createPendingThreadOrder,
   createThreadMovePlanner,
   threadOrderAfterMove,
@@ -46,6 +48,7 @@ import {
   buildThreadListV2ListItems,
   getThreadListV2ArrangementSections,
   getThreadListV2OrderedSection,
+  getThreadListV2SectionRows,
   isThreadListV2CustomGroupRow,
   layoutThreadListV2RowMenuActions,
   resolveThreadListV2RowStatus,
@@ -376,6 +379,74 @@ describe("custom groups in thread arrangement", () => {
 
     expect(ids(sections.active)).toEqual(["grouped", "active", "stale-group"]);
     expect(ids(sections.parked)).toEqual(["grouped-settled"]);
+  });
+
+  it("holds an Active move past a hidden grouped thread for the hold, the sheet and the list", () => {
+    const rows = [
+      makeThread({ id: ThreadId.make("a"), title: "A", activeOrderKey: "b" }),
+      makeThread({ id: ThreadId.make("g"), title: "G", activeOrderKey: "m" }),
+      makeThread({ id: ThreadId.make("b"), title: "B", activeOrderKey: "t" }),
+    ];
+    const groups = { customGroups, threadGroupByThreadKey: { [`${environmentId}:g`]: "g1" } };
+    const { ordered, listed } = getThreadListV2SectionRows({
+      threads: rows,
+      section: "active",
+      now: NOW,
+      ...groups,
+    });
+    const movedId = `${environmentId}:b`;
+    const assignments = createThreadMovePlanner({
+      ordered: listed,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    })(movedId, "up")!;
+    const pending = createListedPendingThreadOrder({
+      section: "active",
+      ordered,
+      listed,
+      movedId,
+      direction: "up",
+      assignments,
+    });
+    const written = rows.map((row) =>
+      row.id === "b" ? { ...row, activeOrderKey: assignments[0]!.orderKey } : row,
+    );
+
+    expect(ids(ordered)).toEqual(["a", "g", "b"]);
+    expect(assignments.map(({ id }) => id)).toEqual([movedId]);
+    for (const current of [rows, written]) {
+      const held = reconcilePendingThreadOrder(
+        pending,
+        getHeldOrderSection({ threads: current, section: "active", now: NOW }),
+      );
+      expect(held).not.toBeNull();
+      expect(
+        ids(
+          getThreadListV2ArrangementSections({
+            threads: current,
+            now: NOW,
+            pendingOrder: held,
+            ...groups,
+          }).active,
+        ),
+      ).toEqual(["b", "a"]);
+      expect(
+        buildThreadListV2Items({
+          threads: current,
+          pendingOrder: held,
+          environmentId: null,
+          searchQuery: "",
+          now: NOW,
+          ...groups,
+        }).items.map((item) => item.thread.id),
+      ).toEqual(["g", "b", "a"]);
+    }
+    expect(
+      ids(
+        getThreadListV2OrderedSection({ threads: written, section: "active", now: NOW, ...groups }),
+      ),
+    ).toEqual(["b", "a"]);
   });
 
   it("offers Arrange threads… to no row listed inside a custom group", () => {
