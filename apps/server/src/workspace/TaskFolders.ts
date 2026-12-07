@@ -1227,15 +1227,11 @@ const make = Effect.gen(function* () {
   const locked = <A, E>(taskFolder: Pick<TaskFolder, "projectPath">, effect: Effect.Effect<A, E>) =>
     withWorkspaceLease(path.resolve(taskFolder.projectPath), effect);
 
-  const requireNoLinkAbove = Effect.fnUntraced(function* (root: string, worktreePath: string) {
-    const relative = path.relative(root, path.dirname(worktreePath));
-    if (!isWithinRoot(path, path.dirname(worktreePath), root)) {
-      return yield* new TaskFolderError({
-        operation: "create",
-        detail: `${worktreePath} is outside the task folder ${root}.`,
-      });
-    }
-    const parts = relative.split(path.sep).filter((segment) => segment !== "");
+  const requireNoLinkThrough = Effect.fnUntraced(function* (root: string, folder: string) {
+    const parts = path
+      .relative(root, folder)
+      .split(path.sep)
+      .filter((segment) => segment !== "");
     const places = [
       root,
       ...parts.map((_, index) => path.join(root, ...parts.slice(0, index + 1))),
@@ -1248,6 +1244,16 @@ const make = Effect.gen(function* () {
         });
       }
     }
+  });
+
+  const requireNoLinkAbove = Effect.fnUntraced(function* (root: string, worktreePath: string) {
+    if (!isWithinRoot(path, path.dirname(worktreePath), root)) {
+      return yield* new TaskFolderError({
+        operation: "create",
+        detail: `${worktreePath} is outside the task folder ${root}.`,
+      });
+    }
+    yield* requireNoLinkThrough(root, path.dirname(worktreePath));
   });
 
   const linkAliases = Effect.fnUntraced(function* (
@@ -1263,7 +1269,7 @@ const make = Effect.gen(function* () {
         alias.path === taskFolder.anchor ||
         !isWithinRoot(path, alias.path, taskFolder.anchor) ||
         Option.isSome(yield* fileSystem.readLink(place).pipe(Effect.option)) ||
-        (yield* occupied(place)) ||
+        (yield* exists(place)) ||
         Exit.isFailure(yield* Effect.exit(requireNoLinkAbove(taskFolder.root, place)))
       )
         continue;
@@ -1455,9 +1461,17 @@ const make = Effect.gen(function* () {
           // Whatever the command checked out where a repository belongs is the thread's. Adopted
           // even when the command failed, so the rollback removes it instead of leaking it.
           const refused: string[] = [];
-          for (const repositoryPath of taskPlan.trackedRepositories) {
+          const aliasPlaces = new Set(taskPlan.aliases.map((alias) => alias.path));
+          for (const repositoryPath of [...taskPlan.trackedRepositories, ...aliasPlaces]) {
             const checkout = { repositoryPath, worktreePath: mapped(empty, repositoryPath) };
-            if (!(yield* isRepository(checkout.worktreePath))) continue;
+            if (
+              (aliasPlaces.has(repositoryPath) &&
+                Option.isSome(
+                  yield* fileSystem.readLink(checkout.worktreePath).pipe(Effect.option),
+                )) ||
+              !(yield* isRepository(checkout.worktreePath))
+            )
+              continue;
             const reason = yield* unadoptable(checkout, branch);
             if (reason === null) created.push({ ...checkout, name: path.basename(repositoryPath) });
             else refused.push(reason);
@@ -1918,6 +1932,8 @@ const make = Effect.gen(function* () {
       path.resolve(taskFolder.projectRoot, entry),
     );
     const cloned = yield* Effect.filter(taskFolder.repositories, (repository) =>
+      repository.branch === undefined &&
+      repository.commit === undefined &&
       ignored.some((root) => isWithinRoot(path, repository.repositoryPath, root)) &&
       isWithinRoot(path, repository.repositoryPath, taskFolder.projectRoot) &&
       isWithinRoot(path, repository.worktreePath, taskFolder.projectPath)
@@ -1970,8 +1986,15 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.ignoreCause({ log: true }));
     }
     const recreateMissing = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
-      if (checkout.branch !== undefined || checkout.commit !== undefined)
+      if (checkout.branch !== undefined || checkout.commit !== undefined) {
         yield* requireNoLinkAbove(taskFolder.root, checkout.worktreePath);
+        if (Option.isSome(yield* fileSystem.readLink(checkout.worktreePath).pipe(Effect.option))) {
+          return yield* new TaskFolderError({
+            operation: "create",
+            detail: `${checkout.worktreePath} is a link, so it could lead to a checkout that is not this thread's.`,
+          });
+        }
+      }
       if (yield* isRepository(checkout.worktreePath)) {
         // Another checkout in its place is not the thread's: resuming there would work on it.
         if ((yield* linkedGitDir(checkout)) !== null) return;
@@ -1988,7 +2011,9 @@ const make = Effect.gen(function* () {
         .pipe(Effect.ignore);
       yield* recreate(checkout);
     });
-    let aliases: ReadonlyArray<{ readonly path: string; readonly of: string }> = [];
+    if (recordsOwnCheckouts(taskFolder)) {
+      yield* requireNoLinkThrough(taskFolder.root, taskFolder.projectPath);
+    }
     if (taskFolder.projectIsWorktree) {
       yield* recreateMissing({
         worktreePath: taskFolder.projectPath,
@@ -2005,14 +2030,20 @@ const make = Effect.gen(function* () {
         ...tracked,
         ...repositories.map((repository) => repository.repositoryPath),
       ]).pipe(Effect.mapError(restoreFailed));
-      aliases = (yield* classifyFolders(project, true)).aliases;
     }
     for (const repository of repositories.toSorted(
       (left, right) => depth(left.worktreePath) - depth(right.worktreePath),
     )) {
       yield* recreateMissing(repository);
     }
-    yield* linkAliases(taskFolder, aliases, repositories).pipe(Effect.mapError(restoreFailed));
+    if (!taskFolder.projectIsWorktree && present.includes(false)) {
+      const project = yield* readProject("create", taskFolder.projectId);
+      yield* linkAliases(
+        taskFolder,
+        (yield* classifyFolders(project, true)).aliases,
+        repositories,
+      ).pipe(Effect.mapError(restoreFailed));
+    }
   });
 
   const layoutCommands: TaskFolders["Service"]["layoutCommands"] = Effect.fn(

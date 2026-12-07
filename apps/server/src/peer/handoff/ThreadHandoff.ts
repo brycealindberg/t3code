@@ -395,9 +395,23 @@ const make = Effect.gen(function* () {
       });
     }
     if (found.repositories.length === 0) return null;
-    const moved = new Set(
-      yield* Effect.forEach(found.repositories, (repository) => placeIdentity(repository.checkout)),
+    const identities = yield* Effect.forEach(found.repositories, (repository) =>
+      placeIdentity(repository.checkout),
     );
+    const repeated = identities.findIndex(
+      (identity, index) => identities.indexOf(identity) < index,
+    );
+    if (repeated !== -1) {
+      const [one, other] = [
+        found.repositories[identities.indexOf(identities[repeated]!)]!.checkout,
+        found.repositories[repeated]!.checkout,
+      ].toSorted();
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: `${one} and ${other} are the same checkout, so a move would send it twice. Give each its own checkout or take one out of the folder, then move again.`,
+      });
+    }
+    const moved = new Set(identities);
     for (const submodule of found.submodules) {
       if (yield* carriedAsSubmodule(submodule, moved)) continue;
       return yield* new ThreadHandoffError({
@@ -410,12 +424,12 @@ const make = Effect.gen(function* () {
         ...moved,
         ...(yield* Effect.forEach(found.submodules, placeIdentity)),
       ]);
-      const loose = yield* looseFiles(worktreePath, carried).pipe(
+      const loose = yield* looseFiles(found.place, carried).pipe(
         Effect.mapError(
           () =>
             new ThreadHandoffError({
               reason: "failed",
-              message: `Could not read ${worktreePath} to find files outside its repositories.`,
+              message: `Could not read ${found.place} to find files outside its repositories.`,
             }),
         ),
       );

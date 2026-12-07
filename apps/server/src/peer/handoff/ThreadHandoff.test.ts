@@ -1198,6 +1198,161 @@ it.live("a task folder does not move while it holds a file outside its repositor
   ).pipe(Effect.provide(layerTestHost)),
 );
 
+it.live("a task folder does not move while it holds a file beside the project folder", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const laptopSite = path.join(root, "laptop-top", "site");
+      const boxSite = path.join(root, "box-top", "site");
+      for (const [site, repo] of [
+        [laptopSite, laptopRepo],
+        [boxSite, boxRepo],
+      ] as const) {
+        yield* fileSystem.makeDirectory(site, { recursive: true });
+        yield* fileSystem.rename(repo, path.join(site, "app"));
+      }
+      const laptopLib = path.join(root, "laptop-top", "lib");
+      yield* git(root, ["init", "--quiet", "--initial-branch=main", laptopLib]);
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const boxTracked = [{ path: path.join(boxSite, "app"), name: "app" }];
+      const b = yield* serveBox(
+        boxSite,
+        path.join(root, "box-state"),
+        turns,
+        [{ ...projectAt("project:box", boxSite), trackedFolders: boxTracked }],
+        layerTaskFoldersFor({ workspaceRoot: boxSite, trackedFolders: boxTracked, thread: null }),
+      );
+      const taskFolders = Context.get(
+        yield* Layer.build(
+          layerTaskFoldersFor({
+            workspaceRoot: laptopSite,
+            trackedFolders: [
+              { path: path.join(laptopSite, "app"), name: "app" },
+              { path: laptopLib, name: "lib" },
+            ],
+            thread: null,
+          }),
+        ),
+        TaskFolders.TaskFolders,
+      );
+      const plan = yield* taskFolders.plan({
+        projectId: taskFoldersTestProjectId,
+        repositories: [{ path: path.join(laptopSite, "app") }],
+      });
+      if (plan === null) return yield* Effect.die("The laptop folder has no plan.");
+      const { taskFolder } = yield* taskFolders.create({
+        plan,
+        branch: "fix/login",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+      });
+      expect(taskFolder.projectPath).toBe(path.join(taskFolder.root, "site"));
+      yield* fileSystem.writeFileString(path.join(taskFolder.root, "stray.md"), "# only here\n");
+      const a = yield* makeLaptop(
+        laptopSite,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        Layer.succeed(TaskFolders.TaskFolders, taskFolders),
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, taskFolder.projectPath);
+
+      const failure = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({ reason: "refused" });
+      expect(failure.message).toMatch(/^stray\.md is in the task folder outside every repository/);
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a task folder does not move while two of its checkouts are one and the same", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const laptopFolder = path.join(root, "laptop-folder");
+      const boxFolder = path.join(root, "box-folder");
+      for (const [folder, repo] of [
+        [laptopFolder, laptopRepo],
+        [boxFolder, boxRepo],
+      ] as const) {
+        yield* fileSystem.makeDirectory(folder);
+        yield* fileSystem.rename(repo, path.join(folder, "app"));
+      }
+      yield* git(root, [
+        "clone",
+        "--quiet",
+        path.join(laptopFolder, "app"),
+        path.join(laptopFolder, "lib"),
+      ]);
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const boxTracked = [{ path: path.join(boxFolder, "app"), name: "app" }];
+      const b = yield* serveBox(
+        boxFolder,
+        path.join(root, "box-state"),
+        turns,
+        [{ ...projectAt("project:box", boxFolder), trackedFolders: boxTracked }],
+        layerTaskFoldersFor({ workspaceRoot: boxFolder, trackedFolders: boxTracked, thread: null }),
+      );
+      const taskFolders = Context.get(
+        yield* Layer.build(
+          layerTaskFoldersFor({
+            workspaceRoot: laptopFolder,
+            trackedFolders: [
+              { path: path.join(laptopFolder, "app"), name: "app" },
+              { path: path.join(laptopFolder, "lib"), name: "lib" },
+            ],
+            thread: null,
+          }),
+        ),
+        TaskFolders.TaskFolders,
+      );
+      const plan = yield* taskFolders.plan({ projectId: taskFoldersTestProjectId });
+      if (plan === null) return yield* Effect.die("The laptop folder has no plan.");
+      const { taskFolder } = yield* taskFolders.create({
+        plan,
+        branch: "fix/login",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+      });
+      expect(taskFolder.repositories).toHaveLength(2);
+      yield* fileSystem.remove(path.join(taskFolder.projectPath, "lib"), { recursive: true });
+      yield* fileSystem.symlink(
+        path.join(taskFolder.projectPath, "app"),
+        path.join(taskFolder.projectPath, "lib"),
+      );
+      const a = yield* makeLaptop(
+        laptopFolder,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        Layer.succeed(TaskFolders.TaskFolders, taskFolders),
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, taskFolder.projectPath);
+
+      const failure = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({ reason: "refused" });
+      expect(failure.message).toMatch(
+        /app and \S+lib are the same checkout, so a move would send it twice/,
+      );
+      expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
 const notPinned = (place: string) =>
   new RegExp(
     `^app[\\\\/]${place}[\\\\/]?lib is where the project keeps a submodule, but no repository in this move pins it there`,
