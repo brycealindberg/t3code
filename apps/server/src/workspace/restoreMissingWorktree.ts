@@ -32,12 +32,14 @@ export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateEr
   "WorktreeRecreateError",
   {
     worktreePath: Schema.String,
-    branch: Schema.String,
+    branch: Schema.NullOr(Schema.String),
     cause: Schema.Defect(),
   },
 ) {
   override get message(): string {
-    return `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.`;
+    return this.branch === null
+      ? `Could not recreate the worktrees at ${this.worktreePath}.`
+      : `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.`;
   }
 }
 
@@ -270,20 +272,24 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
   return Effect.fn("restoreMissingWorktree")(function* (thread: WorktreeThread) {
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return;
-    if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
     // A task folder can miss one repository's worktree while the thread's own folder is there.
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
-    if (taskFolder !== null) {
+    if (
+      taskFolder !== null &&
+      (branch !== null || taskFolder.repositories.some((entry) => entry.branch !== undefined))
+    ) {
       return yield* taskFolders
         .restore({
           taskFolder,
           branch,
           projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
-          recreate: (checkout) =>
-            Effect.logWarning("recreating missing worktree", {
+          recreate: (checkout) => {
+            const checkoutBranch = checkout.branch ?? branch;
+            if (checkoutBranch === null) return Effect.void;
+            return Effect.logWarning("recreating missing worktree", {
               threadId: thread.id,
               worktreePath: checkout.worktreePath,
-              branch,
+              branch: checkoutBranch,
             }).pipe(
               Effect.andThen(isLeftoverFolder(checkout.worktreePath)),
               Effect.flatMap((leftover) =>
@@ -293,7 +299,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
                 recreateMissingWorktree({
                   cwd: checkout.repositoryPath,
                   worktreePath: checkout.worktreePath,
-                  branch,
+                  branch: checkoutBranch,
                 }),
               ),
               Effect.mapError((cause) =>
@@ -301,11 +307,12 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
                   ? cause
                   : new WorktreeRecreateError({
                       worktreePath: checkout.worktreePath,
-                      branch,
+                      branch: checkoutBranch,
                       cause,
                     }),
               ),
-            ),
+            );
+          },
         })
         .pipe(
           Effect.andThen(
@@ -332,6 +339,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
           ),
         );
     }
+    if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
     const exists = yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
     const leftover = exists && (yield* isLeftoverFolder(worktreePath));
     const pending = exists && !leftover && (yield* findPendingSubmodules(worktreePath)) !== null;

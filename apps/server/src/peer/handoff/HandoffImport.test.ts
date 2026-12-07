@@ -236,6 +236,64 @@ it.effect("takes an applied repository back out when a later one fails", () => {
   );
 });
 
+it.effect("hands each moved repository's own branch to its task folder", () => {
+  const checkedOut: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const handoffs = yield* HandoffImport.HandoffImport;
+    const app = yield* uploadedBundle("client:sender");
+    const api = yield* uploadedBundle("client:sender");
+
+    yield* handoffs
+      .applyBundles({
+        projectId,
+        projectRoot: "/folder",
+        handoffId: "handoff",
+        uploadOwner: "client:sender",
+        fenced: false,
+        repositories: [
+          { path: "app", bundle: app },
+          { path: "api", bundle: api },
+        ],
+      })
+      .pipe(Effect.flip);
+
+    expect(checkedOut).toEqual([{ branch: "app-work" }, { branch: "api-work" }]);
+  }).pipe(
+    Effect.provide(
+      layerImportWith({
+        taskFolders: {
+          plan: () => Effect.succeed(folderPlan("/folder", ["app", "api"])),
+          create: ({ plan, checkout }) =>
+            Effect.forEach(
+              plan.repositories,
+              (repository) =>
+                checkout === undefined
+                  ? Effect.die("No checkout hook.")
+                  : checkout(repository, `/tasks/${repository.name}`).pipe(
+                      Effect.tap((result) => Effect.sync(() => checkedOut.push(result))),
+                    ),
+              { discard: true },
+            ).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new TaskFolderError({ operation: "create", detail: "Every repository applied." }),
+                ),
+              ),
+            ),
+        },
+        git: {
+          apply: ({ repoRoot }) =>
+            Effect.succeed({
+              branch: `${repoRoot.split("/").at(-1)}-work`,
+              undo: Effect.die("The task folder removes its own checkouts."),
+              undoBranch: Effect.void,
+            }),
+        },
+      }),
+    ),
+  );
+});
+
 it.effect("does not take a folder of repositories into a project inside a checkout", () =>
   Effect.gen(function* () {
     const handoffs = yield* HandoffImport.HandoffImport;

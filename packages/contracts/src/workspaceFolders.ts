@@ -62,12 +62,15 @@ export const TaskFolderRepository = Schema.Struct({
   repositoryPath: NonBlankString,
   worktreePath: NonBlankString,
   name: TrimmedNonEmptyString,
+  /** This checkout's own branch, where it is not the thread's: a moved folder keeps each one's. */
+  branch: Schema.optional(TrimmedNonEmptyString),
 });
 export type TaskFolderRepository = typeof TaskFolderRepository.Type;
 
 /**
  * The folder a worktree thread of a multi-repository project works in: the project folder and
- * each chosen repository at the same relative places, every repository on the thread's branch.
+ * each chosen repository at the same relative places, every repository on the thread's branch
+ * unless it records its own.
  */
 export const TaskFolder = Schema.Struct({
   root: TrimmedNonEmptyString,

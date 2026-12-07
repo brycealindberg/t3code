@@ -338,6 +338,88 @@ it.live("links a repository the project also names through a linked folder to it
   ),
 );
 
+const onOwnBranch =
+  (run: Effect.Success<typeof fixture>["run"]) =>
+  (moved: ProjectTrackedFolder, worktreePath: string) =>
+    run(moved.path, "worktree", "add", "--quiet", "-b", `${moved.name}-work`, worktreePath).pipe(
+      Effect.as({ branch: `${moved.name}-work` }),
+      Effect.orDie,
+    );
+
+it.live("restores each checkout of a folder that keeps its own branches on its own branch", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      const plan = yield* taskFolders.plan({ projectId });
+      assert.isNotNull(plan);
+      const { taskFolder } = yield* taskFolders.create({
+        plan: plan!,
+        branch: "feature",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+        checkout: onOwnBranch(run),
+      });
+      yield* fileSystem.remove(path.join(taskFolder.root, "web"), { recursive: true });
+      const recreated: Array<readonly [string, string | undefined]> = [];
+
+      yield* taskFolders.restore({
+        taskFolder: (yield* taskFolders.find(taskFolder.root))!,
+        branch: null,
+        projectCommands: "permitted",
+        recreate: (checkout) =>
+          Effect.sync(() => {
+            recreated.push([checkout.worktreePath, checkout.branch]);
+          }),
+      });
+
+      assert.deepEqual(recreated, [[path.join(taskFolder.root, "web"), "web-work"]]);
+    }),
+  ),
+);
+
+it.live("adds a repository on its checkouts' branch to a folder that keeps its own branches", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      const plan = yield* taskFolders.plan({ projectId, repositories: [{ path: api }] });
+      assert.isNotNull(plan);
+      const { taskFolder } = yield* taskFolders.create({
+        plan: plan!,
+        branch: "feature",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+        checkout: onOwnBranch(run),
+      });
+      state.thread = { worktreePath: taskFolder.root, branch: null };
+
+      const withWeb = yield* taskFolders.addRepository({ threadId, repositoryPath: web });
+
+      assert.deepEqual(
+        withWeb.repositories.map((entry) => entry.branch),
+        ["api-work", "api-work"],
+      );
+      assert.equal(
+        yield* run(path.join(taskFolder.root, "web"), "symbolic-ref", "--short", "HEAD"),
+        "api-work",
+      );
+    }),
+  ),
+);
+
 it.live("makes the checkouts it is handed whatever branches the repositories hold", () =>
   withState((state) =>
     Effect.gen(function* () {

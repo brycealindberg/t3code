@@ -119,12 +119,14 @@ interface TaskFolderCheckout {
   readonly worktreePath: string;
   /** The checkout this is a worktree of. */
   readonly repositoryPath: string;
+  /** Its own branch, where it is not the thread's. */
+  readonly branch?: string | undefined;
 }
 
 type RepositoryCheckout = (
   repository: ProjectTrackedFolder,
   worktreePath: string,
-) => Effect.Effect<void, TaskFolderError>;
+) => Effect.Effect<void | { readonly branch: string | null }, TaskFolderError>;
 
 export class TaskFolders extends Context.Service<
   TaskFolders,
@@ -250,7 +252,7 @@ export class TaskFolders extends Context.Service<
       readonly taskFolder: TaskFolder;
       readonly projectCommands: ProjectCommandsNow;
       /** The thread's branch, for a project that lays its folder out with its own command. */
-      readonly branch: string;
+      readonly branch: string | null;
       readonly recreate: (checkout: TaskFolderCheckout) => Effect.Effect<void, E>;
     }) => Effect.Effect<void, TaskFolderError | TaskFolderCheckoutBlockedError | E>;
     /** The project's layout commands as its `t3.json` holds them now, and whether each is approved. */
@@ -1253,12 +1255,14 @@ const make = Effect.gen(function* () {
     if (checkout !== undefined) yield* requireNoLinkAbove(taskFolder.root, worktreePath);
     yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
     if (checkout !== undefined) {
-      yield* checkout(repository, worktreePath);
+      const checkedOut = yield* checkout(repository, worktreePath);
+      const own = typeof checkedOut === "object" ? checkedOut.branch : null;
       return {
         repository: {
           repositoryPath: repository.path,
           worktreePath,
           name: repository.name,
+          ...(own === null ? {} : { branch: own }),
         } satisfies TaskFolderRepository,
         fromOrigin: false,
       };
@@ -1643,7 +1647,18 @@ const make = Effect.gen(function* () {
     const thread = yield* projections
       .getThreadShell(input.threadId)
       .pipe(Effect.mapError(fail("add-repository", "Could not read the thread")));
-    if (thread === null || thread.worktreePath === null || thread.branch === null)
+    if (
+      thread === null ||
+      thread.worktreePath === null ||
+      (thread.branch === null &&
+        !(yield* store.findContaining(thread.worktreePath).pipe(
+          Effect.map(
+            (taskFolder) =>
+              taskFolder?.repositories.some((entry) => entry.branch !== undefined) ?? false,
+          ),
+          Effect.orElseSucceed(() => false),
+        )))
+    )
       return yield* refuse("This thread does not work in a worktree.");
     const recordedBranch = thread.branch;
     const startFromOrigin =
@@ -1663,6 +1678,8 @@ const make = Effect.gen(function* () {
             ? null
             : yield* git.currentBranch(checkedOut).pipe(Effect.orElseSucceed(() => null))) ??
           recordedBranch;
+        if (branch === null)
+          return yield* refuse("This thread's checkouts are on no branch for a new one to join.");
         const project = yield* readProject("add-repository", taskFolder.projectId);
         const repositoryPath = path.resolve(input.repositoryPath);
         const folder = (yield* trackedFolders(project)).find(
@@ -1758,7 +1775,12 @@ const make = Effect.gen(function* () {
           ...taskFolder,
           repositories: [
             ...taskFolder.repositories,
-            { repositoryPath, worktreePath, name: folder.name },
+            {
+              repositoryPath,
+              worktreePath,
+              name: folder.name,
+              ...(recordedBranch === null ? { branch } : {}),
+            },
           ],
         };
         yield* store
@@ -1895,15 +1917,16 @@ const make = Effect.gen(function* () {
       [taskFolder.projectPath, ...repositories.map((entry) => entry.worktreePath)],
       exists,
     );
-    const layout = present.includes(false)
-      ? yield* layoutCommand(taskFolder, "create", projectCommands)
-      : null;
+    const layout =
+      present.includes(false) && branch !== null
+        ? yield* layoutCommand(taskFolder, "create", projectCommands)
+        : null;
     if (layout !== null && "refusal" in layout) {
       yield* Effect.logInfo("Restoring plain checkouts in place of the project's worktree layout", {
         root: taskFolder.root,
         reason: layout.refusal,
       });
-    } else if (layout !== null) {
+    } else if (layout !== null && branch !== null) {
       yield* fileSystem
         .makeDirectory(taskFolder.root, { recursive: true })
         .pipe(Effect.mapError(restoreFailed));
