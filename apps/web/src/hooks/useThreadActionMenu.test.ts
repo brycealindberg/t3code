@@ -35,7 +35,7 @@ function recordEffect(action: string) {
   state.completed.resolve();
 }
 
-vi.mock("../components/CustomSnoozeDialog", () => ({ requestCustomSnooze: vi.fn() }));
+vi.mock("../components/customSnoozeDialogStore", () => ({ requestCustomSnooze: vi.fn() }));
 vi.mock("../components/sidebar/CustomGroupNameDialog", () => ({
   requestCustomGroupName: vi.fn(),
 }));

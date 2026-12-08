@@ -35,6 +35,9 @@ function layout(
 ) {
   let top = 100;
   const rects = items.map((item) => {
+    const boundary =
+      item.kind === "marker" &&
+      (item.marker === "pinned-header" || item.marker === "pinned-divider");
     const height =
       item.kind === "thread"
         ? (item.section === "pinned" ||
@@ -42,13 +45,13 @@ function layout(
           item.section.startsWith("custom-group:")
             ? cardHeight
             : 36) * scale
-        : item.marker === "pinned-header" ||
-            item.marker === "pinned-divider" ||
-            item.marker === "new-custom-group-drop"
-          ? 0
-          : (item.marker.endsWith("placeholder") ? 0 : 32) * scale;
+        : boundary
+          ? 24 * scale
+          : item.marker === "new-custom-group-drop"
+            ? 0
+            : (item.marker.endsWith("placeholder") ? 0 : 32) * scale;
     const rect = { top, height, bottom: top + height, left: 0, right: 260, width: 260 };
-    top += height + 1;
+    top += height + (boundary || height === 0 ? 0 : 1);
     return rect;
   });
   const activeIndex = items.findIndex((item) => sidebarListItemId(item) === active);
@@ -188,9 +191,139 @@ describe("sidebar collision detection", () => {
       boundaryTop = 300;
       expect(at(400)).toBe("active");
       expect(at(317)).toBe("active");
-      expect(at(316)).toBe("pinned");
+      // Autoscroll carries the divider past a stationary pointer.
+      for (const rect of rects) rect.top += 10;
+      boundaryTop += 10;
+      expect(at(317)).toBe("pinned");
     },
   );
+
+  function dragThroughProjection(
+    items: readonly SidebarListItem[],
+    expandedCustomGroupIds: ReadonlySet<string> = new Set(),
+  ) {
+    const { rects, activeIndex } = layout(items, "source", "source");
+    const sourceRect = rects[activeIndex]!;
+    const startY = sourceRect.top + sourceRect.height / 2;
+    const strategy = createSidebarSortingStrategy({
+      items,
+      settledOrder: [],
+      settledExpanded: false,
+      expandedCustomGroupIds,
+    });
+    const detector = createSidebarCollisionDetection(() => true, { items, activationY: startY });
+    let overIndex = activeIndex;
+    const liveTop = (index: number, pointerY: number) =>
+      index === activeIndex
+        ? sourceRect.top + pointerY - startY
+        : rects[index]!.top +
+          (strategy({ rects, activeIndex, overIndex, activeNodeRect: sourceRect, index })?.y ?? 0);
+    const topOf = (id: string) =>
+      liveTop(
+        items.findIndex((item) => sidebarListItemId(item) === id),
+        startY,
+      );
+    const moveTo = (pointerY: number) => {
+      const collisionRect = {
+        ...sourceRect,
+        top: sourceRect.top + pointerY - startY,
+        bottom: sourceRect.bottom + pointerY - startY,
+      };
+      const over = detector({
+        active: {
+          id: "source",
+          data: { current: {} },
+          rect: { current: { initial: sourceRect, translated: collisionRect } },
+        },
+        collisionRect,
+        pointerCoordinates: { x: 130, y: pointerY },
+        droppableRects: new Map(
+          items.map((item, index) => [sidebarListItemId(item), rects[index]!]),
+        ),
+        droppableContainers: items.map((item, index) => {
+          const id = sidebarListItemId(item);
+          const top = liveTop(index, pointerY);
+          const height = rects[index]!.height;
+          return {
+            id,
+            key: id,
+            disabled: false,
+            data: { current: {} },
+            node: {
+              current: {
+                getBoundingClientRect: () => ({
+                  top,
+                  bottom: top + height,
+                  left: 0,
+                  right: 260,
+                  width: 260,
+                  height,
+                }),
+              } as unknown as HTMLElement,
+            },
+            rect: { current: rects[index]! },
+          };
+        }),
+      })[0];
+      const overId = String(over?.id ?? "source");
+      overIndex = items.findIndex((item) => sidebarListItemId(item) === overId);
+      return resolveSidebarDropTarget(items, "source", overId)?.section;
+    };
+    return {
+      moveTo,
+      labelCenter: () => topOf(sidebarMarkerId("pinned-divider")) + 12,
+      newGroupBoxCenter: () => topOf(sidebarMarkerId("new-custom-group-drop")) + 20,
+      rowCenter: (key: string) => topOf(key) + 41,
+    };
+  }
+
+  it("resolves the Active label to Active, the New group box to New group and the rows above to Pinned in both directions with the New group marker and no custom groups", () => {
+    const drag = dragThroughProjection([
+      pinnedHeader,
+      thread("p1", "pinned"),
+      marker("new-custom-group-drop"),
+      divider,
+      thread("a1", "active"),
+      thread("source", "active"),
+      settledHeader,
+      marker("settled-placeholder"),
+    ]);
+
+    expect(drag.moveTo(drag.labelCenter())).toBe("active");
+    expect(drag.moveTo(drag.newGroupBoxCenter())).toBe("new-custom-group");
+    expect(drag.moveTo(drag.rowCenter("p1"))).toBe("pinned");
+    expect(drag.moveTo(drag.newGroupBoxCenter())).toBe("new-custom-group");
+    expect(drag.moveTo(drag.rowCenter("p1"))).toBe("pinned");
+    expect(drag.moveTo(drag.labelCenter())).toBe("active");
+  });
+
+  it("resolves the Active label to Active, the New group box to New group, group rows to the group and the rows above to Pinned in both directions with the New group marker and one custom group", () => {
+    const drag = dragThroughProjection(
+      [
+        pinnedHeader,
+        thread("p1", "pinned"),
+        marker("custom-group-header:grp-1"),
+        thread("g1", "custom-group:grp-1"),
+        marker("new-custom-group-drop"),
+        divider,
+        thread("a1", "active"),
+        thread("source", "active"),
+        settledHeader,
+        marker("settled-placeholder"),
+      ],
+      new Set(["grp-1"]),
+    );
+
+    expect(drag.moveTo(drag.labelCenter())).toBe("active");
+    expect(drag.moveTo(drag.newGroupBoxCenter())).toBe("new-custom-group");
+    expect(drag.moveTo(drag.rowCenter("g1"))).toBe("custom-group:grp-1");
+    expect(drag.moveTo(drag.rowCenter("p1"))).toBe("pinned");
+    expect(drag.moveTo(drag.rowCenter("g1"))).toBe("custom-group:grp-1");
+    expect(drag.moveTo(drag.rowCenter("p1"))).toBe("pinned");
+    expect(drag.moveTo(drag.newGroupBoxCenter())).toBe("new-custom-group");
+    expect(drag.moveTo(drag.rowCenter("p1"))).toBe("pinned");
+    expect(drag.moveTo(drag.labelCenter())).toBe("active");
+  });
 
   it("targets Pinned, each custom group, Active, and Settled by pointer position even when the dragged card is clamped below the top label", () => {
     const items = [
@@ -462,7 +595,6 @@ describe("sidebar drag projection", () => {
         items,
         settledOrder: ["z", "s"],
         settledExpanded: true,
-        boundaryLabelHeight: 24,
         snoozedThreadCount: 1,
       };
       const reordered = preview(input, active, over);
@@ -663,6 +795,6 @@ describe("custom group drag projection", () => {
       sidebarMarkerId("new-custom-group-drop"),
     );
     expect(overNewGroup.get(sidebarMarkerId("custom-group-header:grp-1"))).toEqual(stationary);
-    expect(overNewGroup.get(sidebarMarkerId("pinned-divider"))?.y).toBe(36);
+    expect(overNewGroup.get(sidebarMarkerId("pinned-divider"))?.y).toBe(37);
   });
 });

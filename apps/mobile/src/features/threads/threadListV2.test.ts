@@ -1,9 +1,25 @@
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
+import {
+  areAllVisibleThreadsSelected,
+  beginThreadSelectionDelete,
+  enterThreadSelection,
+  exitThreadSelection,
+  finishThreadSelectionDelete,
+  IDLE_THREAD_SELECTION,
+  pruneThreadSelection,
+  removeSelectedThreadKeys,
+  resolveBulkThreadActions,
+  threadSelectionKey,
+  toggleSelectAllThreads,
+  toggleThreadSelection,
+} from "@t3tools/client-runtime/state/thread-selection";
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
+import { getThreadListV2OrderedSection as getHeldOrderSection } from "@t3tools/client-runtime/state/thread-list";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import {
+  createListedPendingThreadOrder,
   createPendingThreadOrder,
   createThreadMovePlanner,
   threadOrderAfterMove,
@@ -30,7 +46,10 @@ import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
+  getThreadListV2ArrangementSections,
   getThreadListV2OrderedSection,
+  getThreadListV2SectionRows,
+  isThreadListV2CustomGroupRow,
   layoutThreadListV2RowMenuActions,
   resolveThreadListV2RowStatus,
   resolveThreadListV2Status,
@@ -313,6 +332,142 @@ describe("getThreadListV2OrderedSection", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["pinned-first", "pinned-later"]);
+  });
+});
+
+describe("custom groups in thread arrangement", () => {
+  const customGroups = [{ id: "g1", name: "Launch" }];
+  const threadGroupByThreadKey = {
+    [`${environmentId}:grouped`]: "g1",
+    [`${environmentId}:grouped-pinned`]: "g1",
+    [`${environmentId}:grouped-settled`]: "g1",
+    [`${environmentId}:stale-group`]: "deleted",
+  };
+  const threads = [
+    makeThread({ id: ThreadId.make("grouped"), title: "Grouped", activeOrderKey: "a" }),
+    makeThread({ id: ThreadId.make("active"), title: "Active", activeOrderKey: "f" }),
+    makeThread({ id: ThreadId.make("stale-group"), title: "Stale group", activeOrderKey: "t" }),
+    makeThread({
+      id: ThreadId.make("grouped-pinned"),
+      title: "Grouped pinned",
+      pinnedAt: NOW,
+      pinOrderKey: "f",
+    }),
+    makeThread({
+      id: ThreadId.make("grouped-settled"),
+      title: "Grouped settled",
+      settledOverride: "settled",
+    }),
+  ];
+  const ids = (rows: readonly EnvironmentThreadShell[]) => rows.map((thread) => thread.id);
+
+  it("leaves custom-group threads out of the Active rows the arrangement sheet reorders", () => {
+    const sections = getThreadListV2ArrangementSections({
+      threads,
+      now: NOW,
+      customGroups,
+      threadGroupByThreadKey,
+    });
+
+    expect(ids(sections.pinned)).toEqual(["grouped-pinned"]);
+    expect(ids(sections.active)).toEqual(["active", "stale-group"]);
+    expect(ids(sections.parked)).toEqual(["grouped-settled"]);
+  });
+
+  it("arranges every Active thread when there are no custom groups", () => {
+    const sections = getThreadListV2ArrangementSections({ threads, now: NOW });
+
+    expect(ids(sections.active)).toEqual(["grouped", "active", "stale-group"]);
+    expect(ids(sections.parked)).toEqual(["grouped-settled"]);
+  });
+
+  it("holds an Active move past a hidden grouped thread for the hold, the sheet and the list", () => {
+    const rows = [
+      makeThread({ id: ThreadId.make("a"), title: "A", activeOrderKey: "b" }),
+      makeThread({ id: ThreadId.make("g"), title: "G", activeOrderKey: "m" }),
+      makeThread({ id: ThreadId.make("b"), title: "B", activeOrderKey: "t" }),
+    ];
+    const groups = { customGroups, threadGroupByThreadKey: { [`${environmentId}:g`]: "g1" } };
+    const { ordered, listed } = getThreadListV2SectionRows({
+      threads: rows,
+      section: "active",
+      now: NOW,
+      ...groups,
+    });
+    const movedId = `${environmentId}:b`;
+    const assignments = createThreadMovePlanner({
+      ordered: listed,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    })(movedId, "up")!;
+    const pending = createListedPendingThreadOrder({
+      section: "active",
+      ordered,
+      listed,
+      movedId,
+      direction: "up",
+      assignments,
+    });
+    const written = rows.map((row) =>
+      row.id === "b" ? { ...row, activeOrderKey: assignments[0]!.orderKey } : row,
+    );
+
+    expect(ids(ordered)).toEqual(["a", "g", "b"]);
+    expect(assignments.map(({ id }) => id)).toEqual([movedId]);
+    for (const current of [rows, written]) {
+      const held = reconcilePendingThreadOrder(
+        pending,
+        getHeldOrderSection({ threads: current, section: "active", now: NOW }),
+      );
+      expect(held).not.toBeNull();
+      expect(
+        ids(
+          getThreadListV2ArrangementSections({
+            threads: current,
+            now: NOW,
+            pendingOrder: held,
+            ...groups,
+          }).active,
+        ),
+      ).toEqual(["b", "a"]);
+      expect(
+        buildThreadListV2Items({
+          threads: current,
+          pendingOrder: held,
+          environmentId: null,
+          searchQuery: "",
+          now: NOW,
+          ...groups,
+        }).items.map((item) => item.thread.id),
+      ).toEqual(["g", "b", "a"]);
+    }
+    expect(
+      ids(
+        getThreadListV2OrderedSection({ threads: written, section: "active", now: NOW, ...groups }),
+      ),
+    ).toEqual(["b", "a"]);
+  });
+
+  it("offers Arrange threads… to no row listed inside a custom group", () => {
+    const layout = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      customGroups,
+      threadGroupByThreadKey,
+    });
+
+    expect(
+      layout.items.map((item) => [item.thread.id, isThreadListV2CustomGroupRow(item)]),
+    ).toEqual([
+      ["grouped-pinned", false],
+      ["grouped", true],
+      ["active", false],
+      ["stale-group", false],
+      ["grouped-settled", false],
+    ]);
   });
 });
 
@@ -964,7 +1119,7 @@ describe("threadListV2ListItemsAreEqual", () => {
       snoozeLabelNow: NOW,
     });
 
-  it("treats rebuilt wrappers over identical rows as equal", () => {
+  it("treats rebuilt wrappers over identical rows as equal and detects reorderSupported changes", () => {
     const first = build();
     const second = build();
     expect(first.length).toBe(second.length);
@@ -972,6 +1127,17 @@ describe("threadListV2ListItemsAreEqual", () => {
       expect(first[index]).not.toBe(second[index]);
       expect(threadListV2ListItemsAreEqual(first[index]!, second[index]!)).toBe(true);
     }
+    const reorderable = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [queued],
+      snoozeLabelNow: NOW,
+      activeReorderEnvironmentIds: new Set([thread.environmentId]),
+      workingShelfEnabled: false,
+    });
+    expect(threadListV2ListItemsAreEqual(first[0]!, reorderable[0]!)).toBe(true);
+    expect(threadListV2ListItemsAreEqual(first[1]!, reorderable[1]!)).toBe(false);
+    expect(first[1]).toMatchObject({ type: "v2-thread", reorderSupported: false });
+    expect(reorderable[1]).toMatchObject({ type: "v2-thread", reorderSupported: true });
   });
 });
 
@@ -1194,5 +1360,222 @@ describe("thread list status bucket filtering", () => {
       now: NOW,
     });
     expect(retained.items.map((item) => item.thread.id).toSorted()).toEqual(["done", "idle"]);
+  });
+});
+
+describe("thread multi-select state and bulk action planning", () => {
+  it("tracks enter, toggle, select-all, prune, remove, and exit transitions", () => {
+    expect(IDLE_THREAD_SELECTION).toEqual({ active: false });
+    expect(toggleThreadSelection(IDLE_THREAD_SELECTION, "env:a")).toBe(IDLE_THREAD_SELECTION);
+    expect(toggleSelectAllThreads(IDLE_THREAD_SELECTION, ["env:a"])).toBe(IDLE_THREAD_SELECTION);
+
+    const entered = enterThreadSelection("env:a");
+    expect(entered.active).toBe(true);
+    expect(entered.active ? [...entered.selectedKeys] : []).toEqual(["env:a"]);
+
+    const added = toggleThreadSelection(entered, "env:b");
+    expect(added.active ? [...added.selectedKeys].toSorted() : []).toEqual(["env:a", "env:b"]);
+    expect(areAllVisibleThreadsSelected(added, ["env:a", "env:b"])).toBe(true);
+
+    const deselected = toggleSelectAllThreads(added, ["env:a", "env:b"]);
+    expect(deselected.active).toBe(true);
+    expect(deselected.active ? deselected.selectedKeys.size : -1).toBe(0);
+
+    const selectedAll = toggleSelectAllThreads(deselected, ["env:a", "env:b", "env:c"]);
+    expect(selectedAll.active ? [...selectedAll.selectedKeys].toSorted() : []).toEqual([
+      "env:a",
+      "env:b",
+      "env:c",
+    ]);
+
+    const pruned = pruneThreadSelection(selectedAll, new Set(["env:a", "env:c"]));
+    expect(pruned.active ? [...pruned.selectedKeys].toSorted() : []).toEqual(["env:a", "env:c"]);
+
+    // Pruning + deleting the last visible selected thread exits selection instead of leaving 0 visible selected rows.
+    const removedWithHiddenLeftover = removeSelectedThreadKeys(
+      selectedAll,
+      new Set(["env:a", "env:c"]),
+      new Set(["env:a", "env:c"]),
+    );
+    expect(removedWithHiddenLeftover).toEqual({ active: false });
+
+    const deleting = beginThreadSelectionDelete(pruned);
+    expect(deleting).toMatchObject({ active: true, phase: "deleting" });
+    expect(toggleThreadSelection(deleting, "env:a")).toBe(deleting);
+    expect(toggleSelectAllThreads(deleting, ["env:a", "env:c"])).toBe(deleting);
+
+    const cancelled = finishThreadSelectionDelete(deleting, new Set(), new Set(["env:a", "env:c"]));
+    expect(cancelled).toMatchObject({ active: true, phase: "selecting" });
+
+    const partial = finishThreadSelectionDelete(
+      beginThreadSelectionDelete(pruned),
+      new Set(["env:a"]),
+      new Set(["env:a", "env:c"]),
+    );
+    expect(
+      partial.active && partial.phase === "selecting" ? [...partial.selectedKeys] : [],
+    ).toEqual(["env:c"]);
+
+    const finished = finishThreadSelectionDelete(
+      beginThreadSelectionDelete(selectedAll),
+      new Set(["env:a", "env:c"]),
+      new Set(["env:a", "env:c"]),
+    );
+    expect(finished).toEqual({ active: false });
+
+    const removed = removeSelectedThreadKeys(pruned, new Set(["env:a", "env:c"]));
+    expect(removed).toEqual({ active: false });
+    expect(exitThreadSelection()).toEqual({ active: false });
+  });
+
+  it("resolves eligible bulk targets and primary/secondary actions across mixed thread states", () => {
+    const legacyEnv = EnvironmentId.make("legacy");
+    const triageOnlyEnv = EnvironmentId.make("triage-only");
+    const readOnlyEnv = EnvironmentId.make("read-only");
+    const completedRun = {
+      runId: RunId.make("run-done"),
+      status: "completed" as const,
+      requestedAt: "2026-06-01T23:50:00.000Z",
+      startedAt: "2026-06-01T23:50:00.000Z",
+      completedAt: "2026-06-01T23:55:00.000Z",
+      assistantMessageId: null,
+    };
+
+    const active = makeThread({
+      id: ThreadId.make("active"),
+      title: "Active",
+      latestRun: completedRun,
+    });
+    const settled = makeThread({
+      id: ThreadId.make("settled"),
+      title: "Settled",
+      settledOverride: "settled",
+      settledAt: "2026-06-01T23:59:00.000Z",
+      latestRun: completedRun,
+    });
+    const snoozed = makeThread({
+      id: ThreadId.make("snoozed"),
+      title: "Snoozed",
+      snoozedUntil: "2026-06-03T00:00:00.000Z",
+    });
+    const pinnedWorking = makeThread({
+      id: ThreadId.make("pinned-working"),
+      title: "Pinned working",
+      pinnedAt: "2026-06-01T20:00:00.000Z",
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-active"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: NOW,
+      },
+    });
+    const queued = makeThread({
+      id: ThreadId.make("queued"),
+      title: "Queued",
+      settledOverride: "settled",
+      settledAt: "2026-06-01T23:59:00.000Z",
+    });
+    const triageOnly = makeThread({
+      id: ThreadId.make("triage-only"),
+      environmentId: triageOnlyEnv,
+      title: "Triage only",
+      latestRun: completedRun,
+    });
+    const readOnly = makeThread({
+      id: ThreadId.make("read-only"),
+      environmentId: readOnlyEnv,
+      title: "Read only",
+    });
+    const legacy = makeThread({
+      id: ThreadId.make("legacy"),
+      environmentId: legacyEnv,
+      title: "Legacy",
+    });
+
+    const supported = new Set([environmentId, triageOnlyEnv, readOnlyEnv]);
+    const plan = (threads: ReadonlyArray<EnvironmentThreadShell>) =>
+      resolveBulkThreadActions({
+        threads,
+        now: NOW,
+        settlementEnvironmentIds: supported,
+        snoozeEnvironmentIds: supported,
+        pinningEnvironmentIds: supported,
+        titleRegenerationEnvironmentIds: supported,
+        canOperateEnvironment: (id) => id === environmentId || id === legacyEnv,
+        isTriageAllowed: (id) => id !== readOnlyEnv,
+        queuedThreadKeys: new Set([threadSelectionKey(queued)]),
+      });
+
+    const allSettled = plan([settled]);
+    expect(allSettled.primaryAction).toBe("unsettle");
+    expect(allSettled.secondaryAction).toBe("snooze");
+
+    const allSnoozed = plan([snoozed]);
+    expect(allSnoozed.primaryAction).toBe("settle");
+    expect(allSnoozed.secondaryAction).toBe("unsnooze");
+
+    const allLegacy = plan([legacy]);
+    expect(allLegacy.primaryAction).toBe("archive");
+    expect(allLegacy.settle).toEqual([]);
+    expect(allLegacy.archive.map((thread) => thread.id)).toEqual(["legacy"]);
+
+    const queuedOnly = plan([queued]);
+    expect(queuedOnly.settle).toEqual([]);
+    expect(queuedOnly.unsettle).toEqual([]);
+    expect(queuedOnly.primaryAction).toBeNull();
+
+    const mixed = plan([
+      active,
+      settled,
+      snoozed,
+      pinnedWorking,
+      queued,
+      triageOnly,
+      readOnly,
+      legacy,
+    ]);
+    expect(mixed.primaryAction).toBe("settle");
+    expect(mixed.secondaryAction).toBe("snooze");
+    expect(mixed.settle.map((thread) => thread.id)).toEqual([
+      "active",
+      "snoozed",
+      "pinned-working",
+      "triage-only",
+    ]);
+    expect(mixed.unsettle.map((thread) => thread.id)).toEqual(["settled"]);
+    expect(mixed.snooze.map((thread) => thread.id)).toEqual([
+      "active",
+      "settled",
+      "snoozed",
+      "pinned-working",
+      "queued",
+      "triage-only",
+    ]);
+    expect(mixed.unsnooze.map((thread) => thread.id)).toEqual(["snoozed"]);
+    expect(mixed.pin.map((thread) => thread.id)).toEqual([
+      "active",
+      "settled",
+      "snoozed",
+      "queued",
+    ]);
+    expect(mixed.unpin.map((thread) => thread.id)).toEqual(["pinned-working"]);
+    expect(mixed.archive.map((thread) => thread.id)).toEqual([
+      "active",
+      "settled",
+      "snoozed",
+      "queued",
+      "legacy",
+    ]);
+    expect(mixed.markUnread.map((thread) => thread.id)).toEqual(["active", "settled"]);
+    expect(mixed.delete.map((thread) => thread.id)).toEqual([
+      "active",
+      "settled",
+      "snoozed",
+      "pinned-working",
+      "queued",
+      "legacy",
+    ]);
   });
 });

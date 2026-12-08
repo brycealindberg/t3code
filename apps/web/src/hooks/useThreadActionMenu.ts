@@ -1,6 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
+import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
 import { requestCustomGroupName } from "../components/sidebar/CustomGroupNameDialog";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
 import {
