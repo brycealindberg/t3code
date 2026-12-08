@@ -1,5 +1,7 @@
 import * as Brand from "effect/Brand";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Mac from "effect/crypto/Mac";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -14,10 +16,12 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { HttpClient } from "effect/http";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
+  DESKTOP_UPDATE_ACTIVITY_PATH,
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
@@ -261,6 +265,7 @@ export interface DesktopBackendInstance {
   /** Timeout controls the warning; stop still waits for process teardown and exit. */
   readonly stop: (options?: { readonly timeout?: Duration.Duration }) => Effect.Effect<void>;
   readonly currentConfig: Effect.Effect<Option.Option<DesktopBackendStartConfig>>;
+  readonly activeSessionCount: Effect.Effect<number | null>;
   readonly snapshot: Effect.Effect<DesktopBackendSnapshot>;
   readonly waitForReady: (timeout: Duration.Duration) => Effect.Effect<boolean>;
 }
@@ -726,6 +731,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   | FileSystem.FileSystem
   | ChildProcessSpawner.ChildProcessSpawner
   | HttpClient.HttpClient
+  | Mac.Mac
   | DesktopObservability.DesktopBackendOutputLogFactory
   | DesktopTelemetryPublisher.DesktopTelemetryPublisher
   | DesktopBrowserHost.DesktopBrowserHost
@@ -741,6 +747,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
+  const mac = yield* Mac.Mac;
   const state = yield* SubscriptionRef.make(initialState);
   const mutex = yield* Semaphore.make(1);
   const outputTail = yield* Ref.make("");
@@ -771,6 +778,33 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
     })),
   );
   const currentConfig = SubscriptionRef.get(state).pipe(Effect.map((current) => current.config));
+  const activeSessionCount = Effect.gen(function* () {
+    const current = yield* SubscriptionRef.get(state);
+    if (!current.desiredRunning && Option.isNone(current.active)) return 0;
+    if (!current.ready || Option.isNone(current.config)) return null;
+    const config = current.config.value;
+    const secret = config.bootstrap.desktopBootstrapSecret;
+    if (secret === undefined) return null;
+    const credential = yield* currentDesktopBootstrapToken(
+      secret,
+      yield* Clock.currentTimeMillis,
+    ).pipe(Effect.provideService(Mac.Mac, mac));
+    const count = yield* httpClient
+      .get(new URL(DESKTOP_UPDATE_ACTIVITY_PATH, config.httpBaseUrl), {
+        headers: { authorization: `Bearer ${credential}` },
+      })
+      .pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap((response) => response.text),
+        Effect.map((body) =>
+          /^\d+$/.test(body) && Number.isSafeInteger(Number(body)) ? Number(body) : null,
+        ),
+        Effect.timeout(Duration.seconds(5)),
+        Effect.orElseSucceed(() => null),
+      );
+    const latest = yield* SubscriptionRef.get(state);
+    return latest.ready && latest.active === current.active ? count : null;
+  }).pipe(Effect.withSpan("desktop.backendInstance.activeSessionCount"));
 
   const cancelRestart = Effect.gen(function* () {
     const restartFiber = yield* SubscriptionRef.modify(state, (current) => [
@@ -1305,6 +1339,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
     start,
     stop,
     currentConfig,
+    activeSessionCount,
     snapshot,
     waitForReady,
   } satisfies DesktopBackendInstance;

@@ -34,6 +34,7 @@ export interface UpdatesHarnessOptions {
   readonly stopBackend?: Effect.Effect<void>;
   readonly startBackend?: Effect.Effect<void>;
   readonly backendDesiredRunning?: boolean;
+  readonly activeSessionCount?: Effect.Effect<number | null>;
   readonly backendInstances?: ReadonlyArray<DesktopBackendPool.DesktopBackendInstance>;
   readonly env?: Record<string, string | undefined>;
   readonly platform?: NodeJS.Platform;
@@ -164,6 +165,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
       Effect.sync(() => {
         backendDesiredRunning = false;
       }).pipe(Effect.andThen(options.stopBackend ?? Effect.void)),
+    activeSessionCount: options.activeSessionCount ?? Effect.succeed(0),
     currentConfig: Effect.succeedNone,
     snapshot: Effect.sync(() => ({
       desiredRunning: backendDesiredRunning,

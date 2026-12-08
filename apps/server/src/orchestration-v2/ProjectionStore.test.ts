@@ -1701,6 +1701,7 @@ it.effect("SQL queue readiness skips held runs without bypassing active work", (
       payload: held,
     });
     assert.isFalse(yield* store.canStartQueuedRun(threadId));
+    assert.equal(yield* store.countActiveSessions(), 0);
 
     const wake = { ...run, id: RunId.make("held-queue:wake"), ordinal: 2 };
     for (const status of ["running", "queued", "completed"] as const) {
@@ -1712,6 +1713,7 @@ it.effect("SQL queue readiness skips held runs without bypassing active work", (
         payload: { ...wake, status },
       });
       assert.equal(yield* store.canStartQueuedRun(threadId), status === "queued");
+      assert.equal(yield* store.countActiveSessions(), status === "completed" ? 0 : 1);
     }
     assert.deepEqual((yield* store.getThreadProjection(threadId)).runs[0], held);
   }).pipe(Effect.provide(layerTest)),

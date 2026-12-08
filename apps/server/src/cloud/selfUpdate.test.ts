@@ -234,7 +234,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         JSON.parse(
           yield* fs.readFileString(path.join(baseDir, "runtime", "desktop-update-in-progress")),
         ),
-      ).toEqual({ startedAt: 5_000, expiresAt: 65_000 });
+      ).toEqual({ startedAt: 5_000, expiresAt: 125_000 });
     }),
   );
 

@@ -113,8 +113,15 @@
   "e53efea34895f488": "更新已就绪",
   "5565c71b971fc3dd": "T3 Code 的新版本已准备好安装。",
   "302750b9666e25e9": ["T3 Code ", ["version"], " 已准备好安装。"],
-  "20e91b9d22c2f46f": "T3 Code 将重启以安装更新，正在运行的任务会被中断。",
-  "2a756fa33474e953": "重启",
+  "b287eb2cfb51791b": "T3 Code will restart to install it when running sessions finish.",
+  "3bab22b99ee11912": "自动安装已暂停。选择“立即安装”可重启 T3 Code。 正在运行的会话可能会中断。",
+  "d7501e9f33c99b90": "Waiting to check running sessions. Installing now may interrupt them.",
+  "fbcfe91b96e30cef": [
+    ["count"],
+    " sessions running, installs when they finish. Installing now interrupts them."
+  ],
+  "00170ec99e166656": "Install",
+  "b163685d371e9562": "Install now",
   "ff98238d55935e08": "检查更新失败",
   "fd5639b545281ae6": "无法检查更新。",
   "e370358afa225f8f": [

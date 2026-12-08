@@ -6,6 +6,7 @@ import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -33,6 +34,7 @@ import {
 } from "@t3tools/shared/mcpApp";
 import {
   AuthOrchestrationOperateScope,
+  DESKTOP_UPDATE_ACTIVITY_PATH,
   AuthSessionId,
   ORCHESTRATION_PROTOCOL_HEADER,
 } from "@t3tools/contracts";
@@ -42,6 +44,8 @@ import {
   isValidDesktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
+import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
+import { ProjectionStoreV2 } from "./orchestration-v2/ProjectionStore.ts";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerConfig from "./config.ts";
@@ -368,6 +372,63 @@ describe("desktop readiness proof", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layerMac)),
   );
 });
+
+it.live("desktop update activity requires the launched desktop's bootstrap credential", () =>
+  Effect.gen(function* () {
+    const secret = ["test", "desktop", "bootstrap", "credential"].join("-");
+    let reads = 0;
+    const { handler } = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(
+          ServerHttp.layerDesktopUpdateActivityRoute.pipe(
+            Layer.provideMerge(
+              Layer.effect(
+                ServerConfig.ServerConfig,
+                Effect.map(ServerConfig.ServerConfig, (config) => ({
+                  ...config,
+                  mode: "desktop" as const,
+                  desktopBootstrapSecret: secret,
+                })),
+              ).pipe(
+                Layer.provide(
+                  ServerConfig.layerTest(process.cwd(), { prefix: "http-update-drain-test-" }),
+                ),
+              ),
+            ),
+            Layer.provideMerge(
+              Layer.mock(ProjectionStoreV2)({
+                countActiveSessions: () =>
+                  Effect.sync(() => {
+                    reads += 1;
+                    return 2;
+                  }),
+              }),
+            ),
+            Layer.provideMerge(NodeCrypto.layerMac),
+            Layer.provide(NodeServices.layer),
+          ),
+          { disableLogger: true },
+        ),
+      ),
+      ({ dispose }) => Effect.promise(() => dispose()),
+    );
+    const url = `http://127.0.0.1:3773${DESKTOP_UPDATE_ACTIVITY_PATH}`;
+    expect((yield* Effect.promise(() => handler(new Request(url)))).status).toBe(404);
+    expect(
+      (yield* Effect.promise(() =>
+        handler(new Request(url, { headers: { authorization: "Bearer invalid" } })),
+      )).status,
+    ).toBe(403);
+    expect(reads).toBe(0);
+    const token = yield* currentDesktopBootstrapToken(secret, yield* Clock.currentTimeMillis);
+    const response = yield* Effect.promise(() =>
+      handler(new Request(url, { headers: { authorization: `Bearer ${token}` } })),
+    );
+    expect(response.status).toBe(200);
+    expect(yield* Effect.promise(() => response.text())).toBe("2");
+    expect(reads).toBe(1);
+  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layerMac)),
+);
 
 const layerFileResponse = Layer.mergeAll(NodeHttpPlatform.layer, NodeServices.layer);
 

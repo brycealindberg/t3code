@@ -122,12 +122,29 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
         version === null
           ? m(msg("A new version of T3 Code is ready to install."))
           : m(msg`T3 Code ${{ version }} is ready to install.`),
-      detail: m(msg("T3 Code will restart to install it. Any running tasks will be interrupted.")),
-      buttons: [m(msg({ context: "button, restarts the app" })`Restart`), m(msg("Later"))],
+      detail:
+        updateState.installDeferred === undefined
+          ? m(msg("T3 Code will restart to install it when running sessions finish."))
+          : updateState.installDeferred === "paused"
+            ? m(
+                msg(
+                  "Automatic install paused. Install now to restart T3 Code. Running sessions may be interrupted.",
+                ),
+              )
+            : updateState.installDeferred === null
+              ? m(msg("Waiting to check running sessions. Installing now may interrupt them."))
+              : m(
+                  msg`${{ count: updateState.installDeferred }} sessions running, installs when they finish. Installing now interrupts them.`,
+                ),
+      buttons: [
+        updateState.installDeferred === undefined ? m(msg("Install")) : m(msg("Install now")),
+        m(msg("Later")),
+      ],
       defaultId: 0,
       cancelId: 1,
     });
-    if (response === 0) yield* updates.install;
+    if (response === 0)
+      yield* updateState.installDeferred === undefined ? updates.install : updates.installNow;
   } else if (updateState.status === "error") {
     yield* electronDialog.showMessageBox({
       type: "warning",

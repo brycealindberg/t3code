@@ -28,6 +28,7 @@ function makeStubInstance(input: {
     label: Effect.succeed(input.label),
     start: input.start ?? Effect.void,
     stop: () => Effect.void,
+    activeSessionCount: Effect.succeed(0),
     currentConfig: Effect.succeed(Option.none<DesktopBackendStartConfig>()),
     snapshot: Effect.succeed(input.snapshot),
     waitForReady: (_timeout: Duration.Duration) => Effect.succeed(false),

@@ -8549,6 +8549,9 @@
   "0a9ab095e055f9f1": "Ce Mac est équipé d’Apple Silicon, mais T3 Code exécute encore la version Intel sous Rosetta. Téléchargez la mise à jour disponible pour passer à la version native Apple Silicon.",
   "f7fa423b8e364a86": "Ce Mac est équipé d’Apple Silicon, mais T3 Code exécute encore la version Intel sous Rosetta. Redémarrez pour installer la version Apple Silicon téléchargée.",
   "8f474b265b1c1c18": "Ce Mac est équipé d’Apple Silicon, mais T3 Code exécute encore la version Intel sous Rosetta. La prochaine mise à jour de l’app la remplacera par la version native Apple Silicon.",
+  "412ad070558f30bc": "L’installation automatique est en pause. Sélectionnez « Installer maintenant » pour redémarrer T3 Code.",
+  "03b4a96df90888db": "Waiting to check running sessions before installing.",
+  "406073aa0d95e8ad": [["count"], " sessions running, installs when they finish."],
   "58403ab5a809153d": [
     "La mise à jour ",
     ["version"],
@@ -8577,12 +8580,13 @@
   "da7dbb06eb0521bc": "À jour",
   "1d45e88138b4a837": "Mise à jour prête à être téléchargée",
   "f44a122983fb1952": "Mise à jour prête à être installée",
-  "3ac5c5f3a546423a": [
-    "Installer la mise à jour ",
+  "47d07af32a1a93b6": "Install now and restart T3 Code? Any running sessions will be interrupted.",
+  "f6d2fcd68178d5e8": [
+    "Install update ",
     ["version"],
-    " et redémarrer T3 Code ?\n\nToutes les tâches en cours seront interrompues. Assurez-vous d’être prêt avant de continuer."
+    " and restart T3 Code?\n\nT3 Code will wait for running sessions to finish."
   ],
-  "3675d866837f3ca0": "Installer la mise à jour et redémarrer T3 Code ?\n\nToutes les tâches en cours seront interrompues. Assurez-vous d’être prêt avant de continuer.",
+  "12275472880186a3": "Install update and restart T3 Code?\n\nT3 Code will wait for running sessions to finish.",
   "592fa6b64e637926": "Les mises à jour automatiques ne sont pas disponibles dans cette version.",
   "21f3082feec7a4a3": "Mises à jour indisponibles",
   "785d723afe13e35d": "Rechercher des mises à jour",
@@ -19005,6 +19009,7 @@
   "3ef224a6d1edb064": "Impossible de rechercher des mises à jour",
   "3bd99f4244a51051": "La recherche de mises à jour a échoué.",
   "a2574f8f3909bcee": "Télécharger",
+  "b163685d371e9562": "Install now",
   "4785cb44c3a35f8c": "À jour",
   "93a0de7f3ff8287b": "Rechercher des mises à jour",
   "68898ceffcc969e0": "Mise à jour disponible.",

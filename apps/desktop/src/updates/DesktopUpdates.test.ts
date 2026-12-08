@@ -113,6 +113,113 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect("defers installation until all backend sessions finish", () => {
+    let running = 2;
+    const harness = makeHarness({
+      activeSessionCount: Effect.sync(() => running),
+      checkForUpdates: Effect.sync(() => harness.emit("update-not-available")),
+      wslBackend: true,
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* nextPublishedState(() => harness.emit("update-downloaded", { version: "1.2.4" }));
+        const result = yield* updates.install;
+        assert.isTrue(result.accepted);
+        assert.equal(result.state.installDeferred, 4);
+        assert.equal(harness.quitAndInstalls(), 0);
+        assert.isUndefined(harness.updateInProgressMarker());
+        running = 1;
+        yield* TestClock.adjust("5 seconds");
+        assert.equal((yield* updates.getState).installDeferred, 2);
+        assert.equal(harness.quitAndInstalls(), 0);
+        running = 0;
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(harness.quitAndInstalls(), 1);
+        assert.isUndefined((yield* updates.getState).installDeferred);
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("waits on an unknown session count unless the user explicitly installs now", () => {
+    const harness = makeHarness({
+      activeSessionCount: Effect.succeed(null),
+      checkForUpdates: Effect.sync(() => harness.emit("update-not-available")),
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* nextPublishedState(() => harness.emit("update-downloaded", { version: "1.2.4" }));
+        const result = yield* updates.install;
+        assert.isNull(result.state.installDeferred);
+        assert.equal(harness.quitAndInstalls(), 0);
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(harness.quitAndInstalls(), 0);
+        assert.isTrue((yield* updates.installNow).accepted);
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect(
+    "pauses a stuck drain without stopping sessions and keeps Install now available",
+    () => {
+      let active = 1;
+      let probes = 0;
+      const harness = makeHarness({
+        activeSessionCount: Effect.sync(() => {
+          probes += 1;
+          return active;
+        }),
+        checkForUpdates: Effect.sync(() => harness.emit("update-not-available")),
+      });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* nextPublishedState(() => harness.emit("update-downloaded", { version: "1.2.4" }));
+          assert.equal((yield* updates.install).state.installDeferred, 1);
+          yield* TestClock.adjust("30 minutes");
+          assert.equal((yield* updates.getState).installDeferred, "paused");
+          assert.equal(harness.quitAndInstalls(), 0);
+          assert.isUndefined(harness.updateInProgressMarker());
+          const probesAtPause = probes;
+          active = 0;
+          yield* TestClock.adjust("10 seconds");
+          assert.equal(probes, probesAtPause);
+          assert.equal(harness.quitAndInstalls(), 0);
+          assert.isTrue((yield* updates.installNow).accepted);
+          assert.equal(probes, probesAtPause);
+          assert.equal(harness.quitAndInstalls(), 1);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
+  it.effect("bounds an unanswered activity check and bypasses it for Install now", () => {
+    const harness = makeHarness({
+      activeSessionCount: Effect.never,
+      checkForUpdates: Effect.sync(() => harness.emit("update-not-available")),
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* nextPublishedState(() => harness.emit("update-downloaded", { version: "1.2.4" }));
+        const install = yield* Effect.forkChild(updates.install);
+        yield* TestClock.adjust("5 seconds");
+        assert.isNull((yield* Fiber.join(install)).state.installDeferred);
+        assert.equal(harness.quitAndInstalls(), 0);
+        assert.isTrue((yield* updates.installNow).accepted);
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect("preserves a queued installer when the feed has no update", () => {
     const harness = makeHarness();
 
@@ -461,7 +568,7 @@ describe("DesktopUpdates", () => {
         // SSH launchers wait on this until the replacement backend publishes its runtime.
         assert.deepEqual(JSON.parse(inProgressAtStop ?? "null"), {
           startedAt: 1_000,
-          expiresAt: 61_000,
+          expiresAt: 121_000,
         });
         assert.isDefined(harness.updateInProgressMarker());
       }),
@@ -548,6 +655,7 @@ describe("DesktopUpdates", () => {
       return {
         id,
         label: Effect.succeed(id),
+        activeSessionCount: Effect.succeed(0),
         currentConfig: Effect.succeedNone,
         start: Effect.sync(() => {
           starts.push(id);

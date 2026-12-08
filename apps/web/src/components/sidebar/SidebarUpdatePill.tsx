@@ -19,6 +19,7 @@ import {
   getArm64IntelBuildWarningDescription,
   getDesktopUpdateActionError,
   getDesktopUpdateButtonTooltip,
+  getDeferredInstallMessage,
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateIdleTooltip,
   getDesktopUpdateInstallConfirmationMessage,
@@ -175,9 +176,17 @@ export async function installLocalUpdate(
   bridge: DesktopBridge,
   reportError: ReportLocalUpdateError = toastUpdateError,
   expectedVersion?: string,
+  force?: boolean,
 ): Promise<boolean> {
   try {
-    const result = await installDesktopUpdate(bridge, expectedVersion);
+    const result = await installDesktopUpdate(bridge, expectedVersion, force);
+    if (result.state.installDeferred !== undefined) {
+      toastManager.add({
+        type: "info",
+        title: getDeferredInstallMessage(result.state.installDeferred),
+      });
+      return false;
+    }
     if (!result.accepted) {
       showDesktopUpdateDownloadedToast(bridge, result.state);
       return false;
@@ -241,11 +250,13 @@ function SidebarUpdateControl() {
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
   const everything = useUpdateEverything(localUpdateVersion, undefined, isConfirmingEverything);
   const checkProviderUpdates = useCheckProviderUpdates();
-  const runsEverything = everything.hasUpdates && !isDownloading;
+  const runsEverything =
+    everything.hasUpdates && !isDownloading && state?.installDeferred === undefined;
   // A local update alone still confirms through the dialog when it would leave servers behind.
   const confirmsEverything =
     runsEverything ||
     (localUpdateVersion !== null &&
+      state?.installDeferred === undefined &&
       !isDownloading &&
       everything.rows.some((row) => row.skipped !== null));
   const run = useUpdateEverythingRun();
@@ -347,7 +358,12 @@ function SidebarUpdateControl() {
         setIsActionPending(false);
         return;
       }
-      void installLocalUpdate(bridge).finally(() => setIsActionPending(false));
+      void installLocalUpdate(
+        bridge,
+        toastUpdateError,
+        state.downloadedVersion ?? undefined,
+        state.installDeferred !== undefined,
+      ).finally(() => setIsActionPending(false));
       return;
     }
 

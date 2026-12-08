@@ -80,6 +80,28 @@ describe("desktop update button state", () => {
     expect(listeners.size).toBe(0);
   });
 
+  it("returns a deferred install without leaving the failure listener active", async () => {
+    const state: DesktopUpdateState = {
+      ...baseState,
+      status: "downloaded",
+      downloadedVersion: "1.2.0",
+      installDeferred: 2,
+    };
+    let subscribed = false;
+    const result = await installDesktopUpdate({
+      onUpdateState: () => {
+        subscribed = true;
+        return () => {
+          subscribed = false;
+        };
+      },
+      installUpdate: async () => ({ accepted: true, completed: false, state }),
+    });
+    expect(result.state.installDeferred).toBe(2);
+    expect(getDesktopUpdateActionError(result)).toBeNull();
+    expect(subscribed).toBe(false);
+  });
+
   it("prefers a newly available release over a stale downloaded version", () => {
     const state: DesktopUpdateState = {
       ...baseState,

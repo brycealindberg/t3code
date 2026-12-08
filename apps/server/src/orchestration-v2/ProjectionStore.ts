@@ -678,6 +678,7 @@ export interface ProjectionStoreV2Shape {
   >;
   /** Threads that are not deleted, archived ones included. */
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
+  readonly countActiveSessions: () => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Every active thread, in shell order. */
   readonly listActiveShellIndex: () => Effect.Effect<
     ReadonlyArray<ActiveShellIndexEntry>,
@@ -10340,6 +10341,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return rows[0]?.count ?? 0;
     }, Effect.mapError(shellSnapshotReadError));
 
+    const countActiveSessions = Effect.fn("ProjectionStore.countActiveSessions")(function* () {
+      const rows = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM (
+          SELECT thread_id FROM orchestration_v2_projection_runs
+          WHERE status IN ('preparing', 'starting', 'running', 'waiting')
+             OR (status = 'queued' AND CASE WHEN json_valid(payload_json)
+               THEN json_extract(payload_json, '$.queueHeld') IS NOT 1 ELSE 1 END)
+          UNION
+          SELECT item.thread_id FROM orchestration_v2_projection_turn_items AS item
+          JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+          WHERE item.type IN ('command_execution', 'dynamic_tool', 'subagent')
+            AND item.status IN ('pending', 'running', 'waiting') AND run.status = 'completed'
+          UNION
+          SELECT thread_id FROM orchestration_v2_projection_provider_threads
+          WHERE CASE WHEN json_valid(payload_json)
+            THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
+            ELSE 0 END
+        ) AS active
+        JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = active.thread_id
+        WHERE thread.deleted_at IS NULL
+      `;
+      return rows[0]?.count ?? 0;
+    }, Effect.mapError(shellSnapshotReadError));
+
     // Migration 98 indexes these exact expressions, so the read takes them from the index instead
     // of parsing every active thread's payload. Changing one here needs a matching index change.
     const indexedField = (path: string, read: "json_extract" | "json_type" = "json_extract") =>
@@ -10720,6 +10745,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
       countThreads: readOnReader(countThreads),
+      countActiveSessions: readOnReader(countActiveSessions),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),
       readShellSnapshot: readOnReader(readShellSnapshot),

@@ -1,7 +1,10 @@
 import * as NodeSqlite from "node:sqlite";
+import * as Clock from "effect/Clock";
+import { DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE } from "@t3tools/contracts";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -47,7 +50,82 @@ const withTempHome = <A, E>(
     );
   }).pipe(Effect.provide(NodeServices.layer));
 
+const startOwnershipWaitAfterMarkerRead = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const markerRead = yield* Deferred.make<void>();
+  const release = yield* DesktopHomeOwner.awaitHomeOwnershipRelease().pipe(
+    Effect.provideService(FileSystem.FileSystem, {
+      ...fs,
+      readFileString: (file, encoding) =>
+        fs
+          .readFileString(file, encoding)
+          .pipe(Effect.ensuring(Deferred.succeed(markerRead, undefined))),
+    }),
+    Effect.forkChild,
+  );
+  yield* Deferred.await(markerRead);
+  return release;
+});
+
 describe("DesktopHomeOwner.awaitHomeOwnershipRelease", () => {
+  it.effect("honors marker expiry and caps an oversized handoff", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const runtime = path.join(path.dirname(userdata), "runtime");
+        const marker = path.join(runtime, DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE);
+        yield* fs.makeDirectory(runtime);
+        const lock = new NodeSqlite.DatabaseSync(`${userdata}/server-owner.sqlite`);
+        try {
+          lock.exec("BEGIN EXCLUSIVE;");
+          for (const [expiresIn, wait] of [
+            [30_000, "31 seconds"],
+            [3_600_000, "121 seconds"],
+          ] as const) {
+            const startedAt = yield* Clock.currentTimeMillis;
+            yield* fs.writeFileString(
+              marker,
+              JSON.stringify({ startedAt, expiresAt: startedAt + expiresIn }),
+            );
+            const result = yield* startOwnershipWaitAfterMarkerRead;
+            yield* TestClock.adjust(wait);
+            assert.isFalse(yield* Fiber.join(result));
+          }
+        } finally {
+          lock.close();
+        }
+      }),
+    ),
+  );
+
+  it.effect("allows an update handoff longer than the ordinary ownership grace", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const runtime = path.join(path.dirname(userdata), "runtime");
+        yield* fs.makeDirectory(runtime);
+        const startedAt = yield* Clock.currentTimeMillis;
+        yield* fs.writeFileString(
+          path.join(runtime, DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE),
+          JSON.stringify({ startedAt, expiresAt: startedAt + 60_000 }),
+        );
+        const lock = new NodeSqlite.DatabaseSync(`${userdata}/server-owner.sqlite`);
+        try {
+          lock.exec("BEGIN EXCLUSIVE;");
+          const released = yield* startOwnershipWaitAfterMarkerRead;
+          yield* TestClock.adjust("45 seconds");
+          lock.exec("ROLLBACK;");
+          yield* TestClock.adjust("1 second");
+          assert.isTrue(yield* Fiber.join(released));
+        } finally {
+          lock.close();
+        }
+      }),
+    ),
+  );
+
   it.effect("waits for a shutting-down owner to release the lock, then gives up", () =>
     withTempHome((userdata) =>
       Effect.gen(function* () {
