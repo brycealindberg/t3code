@@ -27,7 +27,11 @@ import { readBootstrapEnvelope } from "../bootstrap.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
-import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
+import {
+  isProcessAlive,
+  readLastServerPort,
+  readPersistedServerRuntimeState,
+} from "../serverRuntimeState.ts";
 import { isServerOwnershipHeld } from "../serverOwnership.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 
@@ -472,7 +476,10 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
         if (mode === "desktop") {
           return Effect.succeed(ServerConfig.DEFAULT_PORT);
         }
-        return selectAutomaticPort(ServerConfig.DEFAULT_PORT, host);
+        return readLastServerPort(derivedPaths.serverRuntimeStatePath).pipe(
+          Effect.map(Option.getOrElse(() => ServerConfig.DEFAULT_PORT)),
+          Effect.flatMap((preferred) => selectAutomaticPort(preferred, host)),
+        );
       },
     },
   );

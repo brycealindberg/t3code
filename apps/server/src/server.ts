@@ -255,7 +255,7 @@ import * as RunFinalizationService from "./orchestration-v2/RunFinalizationServi
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
+import { makePersistedServerRuntimeState, persistLastServerPort } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
@@ -1082,6 +1082,11 @@ const layerMakeServer = Layer.unwrap(
               Effect.logWarning("Failed to persist server runtime state", { cause }),
             ),
           );
+        yield* persistLastServerPort(config.serverRuntimeStatePath, address.port).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to remember the server port", { cause }),
+          ),
+        );
       }),
     );
     const tailscaleServeRootHolder = (target: { readonly host: string; readonly port: number }) =>
