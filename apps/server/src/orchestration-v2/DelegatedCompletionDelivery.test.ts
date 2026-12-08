@@ -3866,7 +3866,7 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
         });
         const child = yield* seedRestartCancelledChild({
           parentThreadId: threadId,
-          projectId,
+          projectId: ProjectId.make("project:settled-only-child"),
           parentRunId: runId,
           rootNodeId,
           name: `settled-only-restart-child-${suffix}`,

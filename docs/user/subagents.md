@@ -11,6 +11,10 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 
 > Tip: Type `@` and part of a model name (such as `@opus` or `@opus:opencode`) in your prompt to tell the agent which model to delegate to without changing the current thread's model.
 
+## Delegate into another local project
+
+A thread in General or any other project can delegate to a project registered on the same machine. Pass its ID in `target.projectId` to `delegate_task`. With shared isolation, the child works in that project's root folder. Use `isolation: "worktree"` for a separate checkout based on the target repository's current commit. The child reports questions and results to the thread that delegated it.
+
 ## Follow and manage subagents
 
 - **Inspect**: Click a subagent card in the conversation or open **Agents** in the thread to view its timeline.

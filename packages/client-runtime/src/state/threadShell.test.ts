@@ -176,6 +176,7 @@ describe("v2 thread shell lists", () => {
     const child = {
       ...root,
       id: ThreadId.make("child"),
+      projectId: otherProjectId,
       creationSource: "mcp" as const,
       status: "running" as const,
       activityRunStatus: "running" as const,
