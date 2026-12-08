@@ -19,6 +19,7 @@ import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  EventId,
   GitCommandError,
   MessageId,
   ProjectId,
@@ -76,6 +77,8 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
@@ -231,7 +234,7 @@ function makeHarness(options: HarnessOptions = {}) {
               : Option.none(),
         ),
       getByWorkspaceRoot: () => Effect.succeedSome(project),
-      workspaceScanDirectory: () => Effect.die("unused"),
+      workspaceScanDirectory: Effect.succeed,
       snapshot: Effect.die("unused"),
       getShell: () => Effect.die("unused"),
       listShells: () => Effect.die("unused"),
@@ -1099,6 +1102,150 @@ const preparationSettled = (threadId: ThreadId) =>
     );
     return yield* threads.getThreadProjection(threadId);
   });
+
+it.effect("prepares and controls a local task in its target project from a General thread", () => {
+  const harness = makeHarness({
+    hasCommit: () => Effect.succeed(true),
+    providers: [
+      {
+        instanceId: modelSelection.instanceId,
+        driver: adapter.driver,
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        version: "test",
+        checkedAt: project.createdAt,
+        models: [
+          {
+            slug: modelSelection.model,
+            name: modelSelection.model,
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      },
+    ],
+  });
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const layer = OrchestratorMcpService.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        harness.layer,
+        ProjectStore.layer.pipe(Layer.provide(harness.layer)),
+        NodeCrypto.layer,
+        Layer.mock(GitVcsDriver.GitVcsDriver)({
+          resolveCommit: ({ cwd, revision }) =>
+            Effect.sync(() => {
+              assert.equal(cwd, otherProject.workspaceRoot);
+              assert.equal(revision, "HEAD");
+              return { commitSha: sha };
+            }),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const projects = yield* ProjectStore.ProjectStoreV2;
+    yield* projects.apply({
+      sequence: 1,
+      eventId: EventId.make("event:register-local-target"),
+      aggregateKind: "project",
+      aggregateId: otherProjectId,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      occurredAt: otherProject.createdAt,
+      type: "project.created",
+      payload: { ...otherProject, projectId: otherProjectId },
+    });
+    const parentId = ThreadId.make("thread:general-coordinator");
+    yield* threads.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make("create-general"),
+      threadId: parentId,
+      projectId,
+      title: "General",
+      modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      branch: null,
+      worktreePath: "/scratch/general",
+    });
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make("start-general"),
+      threadId: parentId,
+      messageId: MessageId.make("general-task"),
+      text: "Delegate the work",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    });
+    const scope: McpInvocationScope = {
+      environmentId: EnvironmentId.make("local"),
+      requestNamespace: "general-session",
+      thread: {
+        threadId: parentId,
+        providerSessionId: "general-session",
+        providerInstanceId: modelSelection.instanceId,
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 1,
+    };
+    const request = { task: "Review this repository", target: { projectId: otherProjectId } };
+    assert.equal(
+      (yield* mcp.delegateTask(scope, { ...request, runtimeMode: "full-access" }).pipe(Effect.flip))
+        .code,
+      "runtime_mode_escalation_denied",
+    );
+    assert.equal(
+      (yield* mcp.delegateTask(scope, { ...request, interactionMode: "default" }).pipe(Effect.flip))
+        .code,
+      "interaction_mode_escalation_denied",
+    );
+    for (const isolation of ["shared", "worktree"] as const) {
+      const input = { ...request, isolation, clientRequestId: isolation };
+      const task = yield* mcp.delegateTask(scope, input);
+      assert.isNotNull(task.childThreadId);
+      const child =
+        isolation === "worktree"
+          ? yield* preparationSettled(task.childThreadId!)
+          : yield* threads.getThreadProjection(task.childThreadId!);
+      assert.equal(child.thread.projectId, otherProjectId);
+      assert.equal(
+        child.thread.worktreePath,
+        isolation === "worktree" ? "/repo-worktrees/feature" : null,
+      );
+      assert.equal(child.thread.lineage.parentThreadId, parentId);
+      assert.equal(child.thread.runtimeMode, "approval-required");
+      assert.equal(child.thread.interactionMode, "plan");
+      assert.equal((yield* mcp.delegateTask(scope, input)).taskId, task.taskId);
+      assert.equal((yield* mcp.taskStatus(scope, task.taskId)).childThreadId, child.thread.id);
+      assert.equal(
+        (yield* mcp.cancelTask(scope, { taskId: task.taskId })).status,
+        "cancel_requested",
+      );
+    }
+    assert.lengthOf(harness.createWorktree.mock.calls, 1);
+    assert.include(harness.createWorktree.mock.calls[0]![0], {
+      cwd: otherProject.workspaceRoot,
+      refName: sha,
+    });
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect.each([
   { prefix: "my-prefix", collision: null, expected: /^my-prefix\/[0-9a-f]{8}$/ },

@@ -10801,6 +10801,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
+      const projectId = command.targetProjectId ?? parentProjection.thread.projectId;
+      const crossProject = projectId !== parentProjection.thread.projectId;
+      if (
+        crossProject &&
+        Option.isNone(yield* projects.get(projectId).pipe(mapDispatchError(command)))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Project ${projectId} was not found.`,
+        });
+      }
+      if (
+        command.createdBy === "agent" &&
+        exceededDispatchModeLimit(parentProjection.thread, command)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "A delegated task cannot exceed its parent's current modes.",
+        });
+      }
+
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
           (cause) =>
@@ -10844,9 +10867,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdBy: command.createdBy,
           creationSource: command.creationSource,
         }),
+        projectId,
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
-        ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        ...(crossProject || command.workspaceStrategy !== undefined
+          ? { branch: null, worktreePath: null }
+          : {}),
+        ...(crossProject ? { issues: [], branchPullRequest: null } : {}),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,

@@ -2286,9 +2286,9 @@ describe("OrchestratorMcpService provider resolution", () => {
 
   // docs/user/multi-repo-projects.md: each repository starts from the thread's base branch
   // where it has one, so the child's launch has to carry the parent's branch, not only its commit.
-  it.live(
-    "names the parent's branch as a worktree child's base so other repositories can match it",
-    () =>
+  it.live.each(["parent checkout", "another project"] as const)(
+    "prepares a delegated worktree from the %s",
+    (source) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const git = yield* GitVcsDriver.GitVcsDriver;
@@ -2305,6 +2305,9 @@ describe("OrchestratorMcpService provider resolution", () => {
         ]) {
           yield* git.execute({ operation: "delegate-base-test", cwd: workspaceRoot, args });
         }
+        const crossProject = source === "another project";
+        const targetProjectId = crossProject ? ProjectId.make("project:local-target") : projectId;
+        const scratch = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-general-" });
         const commands: Array<unknown> = [];
         const task = {
           id: taskId,
@@ -2318,6 +2321,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         };
         const dependencies = Layer.mergeAll(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
             hasReceipt: () => Effect.succeed(false),
             getThreadRecords: (threadId) =>
               Effect.succeed(
@@ -2326,7 +2330,11 @@ describe("OrchestratorMcpService provider resolution", () => {
                       const parent = parentProjection(commands.length > 0 ? [task] : []);
                       return {
                         ...parent,
-                        thread: { ...parent.thread, worktreePath: null, branch: "release" },
+                        thread: {
+                          ...parent.thread,
+                          worktreePath: crossProject ? scratch : null,
+                          branch: "release",
+                        },
                       } as OrchestrationV2ThreadProjection;
                     })()
                   : childProjection,
@@ -2342,22 +2350,34 @@ describe("OrchestratorMcpService provider resolution", () => {
           }),
           ServerSettings.layerTest(),
           providerRegistryLayer([
-            providerSnapshot({
-              instanceId: codexInstanceId,
-              driver: ProviderDriverKind.make("codex"),
-              model: "gpt-5.4",
-            }),
+            {
+              ...providerSnapshot({
+                instanceId: codexInstanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+              workspaceSnapshots: [
+                {
+                  cwd: workspaceRoot,
+                  checkedAt: "2026-09-13T00:00:00.000Z",
+                  slashCommands: [],
+                  skills: [],
+                },
+              ],
+            },
           ]),
           adapterRegistryLayer([codexInstanceId]),
           Layer.mock(ProjectService.ProjectService)({
-            getById: () =>
-              Effect.succeedSome({ id: projectId, title: "parent", workspaceRoot } as never),
+            getById: (id) =>
+              id === targetProjectId
+                ? Effect.succeedSome({ id, title: "target", workspaceRoot } as Project)
+                : Effect.succeedNone,
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-            isNonGitProject: () => Effect.succeed(false),
+            isNonGitProject: (id) => Effect.succeed(id !== targetProjectId),
           }),
           Layer.succeed(GitVcsDriver.GitVcsDriver, git),
         );
@@ -2365,17 +2385,28 @@ describe("OrchestratorMcpService provider resolution", () => {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           yield* service.delegateTask(scope, {
             task: "Change a and b together.",
+            ...(crossProject ? { target: { projectId: targetProjectId } } : {}),
             isolation: "worktree",
             mode: "async",
             clientRequestId: "worktree-parent-branch",
           });
-          const workspaceStrategy = (commands[0] as { workspaceStrategy?: unknown })
-            .workspaceStrategy;
-          assert.include(
-            JSON.stringify(workspaceStrategy),
-            "release",
-            "the child's workspace names only the parent's commit, so other repositories fall back to their default branch",
-          );
+          const head = yield* git.resolveCommit({ cwd: workspaceRoot, revision: "HEAD" });
+          assert.deepInclude(commands[0], {
+            targetProjectId,
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: crossProject ? head.commitSha : "release",
+              startFromOrigin: false,
+            },
+          });
+          const missing = yield* service
+            .delegateTask(scope, {
+              task: "Inspect the missing project.",
+              target: { projectId: ProjectId.make("project:missing") },
+            })
+            .pipe(Effect.flip);
+          assert.equal(missing.code, "invalid_request");
+          assert.lengthOf(commands, 1);
         }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
       }).pipe(
         Effect.provide(
@@ -2394,8 +2425,11 @@ describe("OrchestratorMcpService provider resolution", () => {
       ),
   );
 
-  it.effect("driver-only delegation skips an instance the project turned off", () =>
+  it.effect("selects the target project's enabled instance and workspace model", () =>
     Effect.gen(function* () {
+      const targetProjectId = ProjectId.make("project:shared-target");
+      const workspaceRoot = "/target";
+      const model = "target-only-model";
       const altInstanceId = ProviderInstanceId.make("codex-alt");
       const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const task = {
@@ -2419,6 +2453,13 @@ describe("OrchestratorMcpService provider resolution", () => {
         completedAt: null,
       };
       let delegated = false;
+      const providers = [codexInstanceId, altInstanceId].map((instanceId) =>
+        providerSnapshot({
+          instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          model: "machine-model",
+        }),
+      );
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
@@ -2430,8 +2471,8 @@ describe("OrchestratorMcpService provider resolution", () => {
                 ? parentProjection(delegated ? [task] : [])
                 : childProjection,
             ),
-          isProviderInstanceEnabledForProject: ({ instanceId }) =>
-            Effect.succeed(instanceId !== codexInstanceId),
+          isProviderInstanceEnabledForProject: ({ projectId: id, instanceId }) =>
+            Effect.succeed(id === targetProjectId && instanceId !== codexInstanceId),
           assertProviderInstanceEnabled: ({ projectId, instanceId }) =>
             instanceId === codexInstanceId
               ? Effect.fail(
@@ -2460,20 +2501,40 @@ describe("OrchestratorMcpService provider resolution", () => {
               } as never),
             ),
         }),
-        providerRegistryLayer([
-          providerSnapshot({
-            instanceId: codexInstanceId,
-            driver: ProviderDriverKind.make("codex"),
-            model: "gpt-5.4",
-          }),
-          providerSnapshot({
-            instanceId: altInstanceId,
-            driver: ProviderDriverKind.make("codex"),
-            model: "gpt-5.4",
-          }),
-        ]),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed(providers),
+          refreshWorkspaceSnapshot: ({ instanceId, cwd }) =>
+            Effect.sync(() => {
+              assert.equal(cwd, workspaceRoot);
+              assert.equal(instanceId, altInstanceId);
+              return providers.map((provider) =>
+                provider.instanceId === instanceId
+                  ? {
+                      ...provider,
+                      workspaceSnapshots: [
+                        {
+                          cwd,
+                          checkedAt: provider.checkedAt,
+                          models: [
+                            { slug: model, name: model, isCustom: false, capabilities: null },
+                          ],
+                          skills: [],
+                          slashCommands: [],
+                        },
+                      ],
+                    }
+                  : provider,
+              );
+            }),
+        }),
         adapterRegistryLayer([codexInstanceId, altInstanceId]),
-        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(ProjectService.ProjectService)({
+          workspaceScanDirectory: Effect.succeed,
+          getById: (id) =>
+            id === targetProjectId
+              ? Effect.succeedSome({ id, workspaceRoot } as Project)
+              : Effect.succeedNone,
+        }),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
@@ -2484,7 +2545,11 @@ describe("OrchestratorMcpService provider resolution", () => {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const result = yield* service.delegateTask(scope, {
           task: "Summarize the diff.",
-          target: { driverKind: ProviderDriverKind.make("codex") },
+          target: {
+            projectId: targetProjectId,
+            driverKind: ProviderDriverKind.make("codex"),
+            model,
+          },
           mode: "async",
           clientRequestId: "delegate-driver-skip-disabled-1",
         });
@@ -2494,7 +2559,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         const request = commands[0] as {
           modelSelection: { instanceId: string; model: string };
         };
-        assert.equal(request.modelSelection.instanceId, altInstanceId);
+        assert.deepEqual(request.modelSelection, { instanceId: altInstanceId, model });
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );

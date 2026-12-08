@@ -2151,6 +2151,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const eventSink = yield* EventSink.EventSinkV2;
       const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const now = yield* DateTime.now;
+      const targetProjectId = ProjectId.make("runtime-question-target-project");
+      yield* seedProject({
+        projectId: targetProjectId,
+        title: "Task project",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: modelSelection,
+        createdAt: DateTime.formatIso(now),
+      });
       const delegate = Effect.fnUntraced(function* (parentThreadId: ThreadId) {
         yield* orchestrator.dispatch({
           type: "thread.create",
@@ -2184,6 +2192,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           creationSource: "mcp",
           commandId: CommandId.make(`${parentThreadId}:delegate`),
           parentThreadId,
+          targetProjectId,
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId!,
           task: "Research the sources.",
@@ -2194,7 +2203,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         });
         const childThreadId = (yield* orchestrator.getThreadProjection(parentThreadId))
           .subagents[0]!.childThreadId!;
-        const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+        const child = yield* orchestrator.getThreadProjection(childThreadId);
+        assert.equal(child.thread.projectId, targetProjectId);
+        assert.isNull(child.thread.worktreePath);
+        assert.deepEqual(child.thread.lineage, {
+          parentThreadId,
+          rootThreadId: parentThreadId,
+          relationshipToParent: "subagent",
+        });
+        assert.isUndefined(child.thread.delegatedFrom);
+        const childRun = child.runs[0]!;
         const requestId = RuntimeRequestId.make(`${childThreadId}:question`);
         return {
           wakeMessageId: MessageId.make(

@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   NodeId,
   OrchestratorMcpThreadReadResult,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
@@ -368,6 +369,72 @@ it.effect("rejects an unknown organize target instead of archiving the calling t
             },
           }),
         ),
+      ),
+    ),
+  );
+});
+
+it.effect("lets a parent read and answer a delegated child's question in another project", () => {
+  const parent = McpToolAccessTestkit.liveThreadShell(threadId);
+  const child = {
+    ...McpToolAccessTestkit.liveThreadShell(ThreadId.make("delegated-child")),
+    projectId: ProjectId.make("destination"),
+    lineage: {
+      rootThreadId: parent.id,
+      parentThreadId: parent.id,
+      relationshipToParent: "subagent" as const,
+    },
+  };
+  const requestId = "child-question";
+  const questions = [{ id: "color", header: "Color", question: "Which color?", options: [] }];
+  const answers = { color: "Blue" };
+  const dispatched: unknown[] = [];
+  const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
+    getThreadShell: (id) =>
+      Effect.succeed(id === parent.id ? parent : id === child.id ? child : null),
+    getProjectThreadRecords: (target) => {
+      expect(target).toEqual({ projectId: child.projectId, threadId: child.id });
+      return Effect.succeed({
+        ...McpToolAccessTestkit.idleThreadProjection(child),
+        runtimeRequests: [{ id: requestId, kind: "user_input", status: "pending" }],
+        turnItems: [{ type: "user_input_request", requestId, questions }],
+      } as never);
+    },
+    dispatch: (command) => {
+      dispatched.push(command);
+      return Effect.succeed({ sequence: 7, storedEvents: [] });
+    },
+  });
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = (args: Record<string, unknown>) =>
+      server.callTool({ name: "t3_pending_request", arguments: { threadId: child.id, ...args } });
+    expect((yield* call({ action: "list" })).structuredContent).toEqual({
+      requestIds: [requestId],
+    });
+    expect((yield* call({ action: "read", requestId })).structuredContent).toEqual({
+      requestId,
+      questions,
+    });
+    expect((yield* call({ action: "respond", requestId, answers })).structuredContent).toEqual({
+      sequence: 7,
+    });
+    expect(dispatched).toEqual([
+      expect.objectContaining({
+        type: "runtime-request.respond",
+        threadId: child.id,
+        requestId,
+        answers,
+      }),
+    ]);
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+    Effect.provideService(McpSchema.McpServerClient, client),
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(threads),
       ),
     ),
   );
