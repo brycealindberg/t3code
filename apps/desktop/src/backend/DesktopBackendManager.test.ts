@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
@@ -179,6 +180,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     }),
     input.spawnerLayer,
     input.httpClientLayer ?? layerHealthyHttpClient,
+    NodeCrypto.layerMac,
     Layer.succeed(DesktopObservability.DesktopBackendOutputLogFactory, {
       forInstance: () => Effect.succeed(stubLog),
     } satisfies DesktopObservability.DesktopBackendOutputLogFactory["Service"]),

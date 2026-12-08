@@ -8026,6 +8026,8 @@
   "0a9ab095e055f9f1": "この Mac は Apple Silicon ですが、T3 Code はまだ Rosetta で Intel ビルドを実行しています。ネイティブの Apple Silicon ビルドに切り替えるには、利用可能な更新をダウンロードしてください。",
   "f7fa423b8e364a86": "この Mac は Apple Silicon ですが、T3 Code はまだ Rosetta で Intel ビルドを実行しています。ダウンロードした Apple Silicon ビルドをインストールするには再起動してください。",
   "8f474b265b1c1c18": "この Mac は Apple Silicon ですが、T3 Code はまだ Rosetta で Intel ビルドを実行しています。次回のアプリ更新でネイティブの Apple Silicon ビルドに置き換えられます。",
+  "03b4a96df90888db": "Waiting to check running sessions before installing.",
+  "406073aa0d95e8ad": [["count"], " sessions running, installs when they finish."],
   "58403ab5a809153d": [
     "更新 ",
     ["version"],
@@ -8060,12 +8062,13 @@
   "da7dbb06eb0521bc": "最新の状態です",
   "1d45e88138b4a837": "更新をダウンロードできます",
   "f44a122983fb1952": "更新をインストールできます",
-  "3ac5c5f3a546423a": [
-    "更新 ",
+  "47d07af32a1a93b6": "Install now and restart T3 Code? Any running sessions will be interrupted.",
+  "f6d2fcd68178d5e8": [
+    "Install update ",
     ["version"],
-    " をインストールして T3 Code を再起動しますか？\n\n実行中のタスクはすべて中断されます。準備ができていることを確認してから続行してください。"
+    " and restart T3 Code?\n\nT3 Code will wait for running sessions to finish."
   ],
-  "3675d866837f3ca0": "更新をインストールして T3 Code を再起動しますか？\n\n実行中のタスクはすべて中断されます。準備ができていることを確認してから続行してください。",
+  "12275472880186a3": "Install update and restart T3 Code?\n\nT3 Code will wait for running sessions to finish.",
   "592fa6b64e637926": "このビルドでは自動更新を利用できません。",
   "21f3082feec7a4a3": "更新を利用できません",
   "785d723afe13e35d": "更新を確認",
@@ -18018,6 +18021,7 @@
   "3ef224a6d1edb064": "更新を確認できませんでした",
   "3bd99f4244a51051": "更新の確認に失敗しました。",
   "a2574f8f3909bcee": "ダウンロード",
+  "b163685d371e9562": "Install now",
   "4785cb44c3a35f8c": "最新です",
   "93a0de7f3ff8287b": "更新を確認",
   "68898ceffcc969e0": "更新があります。",

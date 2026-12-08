@@ -130,8 +130,14 @@
   "e53efea34895f488": "Actualización lista",
   "5565c71b971fc3dd": "Una nueva versión de T3 Code está lista para instalarse.",
   "302750b9666e25e9": ["T3 Code ", ["version"], " está listo para instalarse."],
-  "20e91b9d22c2f46f": "T3 Code se reiniciará para instalarla. Las tareas en ejecución se interrumpirán.",
-  "2a756fa33474e953": "Reiniciar",
+  "b287eb2cfb51791b": "T3 Code will restart to install it when running sessions finish.",
+  "d7501e9f33c99b90": "Waiting to check running sessions. Installing now may interrupt them.",
+  "fbcfe91b96e30cef": [
+    ["count"],
+    " sessions running, installs when they finish. Installing now interrupts them."
+  ],
+  "00170ec99e166656": "Install",
+  "b163685d371e9562": "Install now",
   "ff98238d55935e08": "Error al buscar actualizaciones",
   "fd5639b545281ae6": "No se pudo buscar actualizaciones.",
   "e370358afa225f8f": [

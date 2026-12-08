@@ -1,6 +1,7 @@
 import * as Mime from "effect/http/Mime";
 import {
   AuthOrchestrationOperateScope,
+  DESKTOP_UPDATE_ACTIVITY_PATH,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
@@ -26,6 +27,9 @@ import { decodeOtlpTraceRecords } from "@t3tools/shared/observability";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 import * as ByteSize from "effect/ByteSize";
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
+import { isValidDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
+import { ProjectionStoreV2 } from "./orchestration-v2/ProjectionStore.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -454,6 +458,34 @@ export const layerDesktopReadinessProofRoute = HttpRouter.add(
       return HttpServerResponse.empty({ status: 404 });
     }
     return HttpServerResponse.text(yield* desktopReadinessProof(secret, challenge));
+  }),
+);
+
+export const layerDesktopUpdateActivityRoute = HttpRouter.add(
+  "GET",
+  DESKTOP_UPDATE_ACTIVITY_PATH,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const credential = request.headers.authorization;
+    const secret = config.desktopBootstrapSecret;
+    if (config.mode !== "desktop" || secret === undefined || !credential?.startsWith("Bearer ")) {
+      return HttpServerResponse.empty({ status: 404 });
+    }
+    if (
+      !(yield* isValidDesktopBootstrapToken(
+        secret,
+        credential.slice(7),
+        yield* Clock.currentTimeMillis,
+      ))
+    ) {
+      return HttpServerResponse.empty({ status: 403 });
+    }
+    const projection = yield* ProjectionStoreV2;
+    const count = yield* projection.countActiveSessions().pipe(Effect.option);
+    return Option.isSome(count)
+      ? HttpServerResponse.text(String(count.value), { headers: { "cache-control": "no-store" } })
+      : HttpServerResponse.empty({ status: 503 });
   }),
 );
 

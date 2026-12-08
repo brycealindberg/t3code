@@ -111,10 +111,22 @@ export function getArm64IntelBuildWarningDescription(
   );
 }
 
+export function getDeferredInstallMessage(
+  count: number | null,
+  resolve: MessageResolver = m,
+): string {
+  return count === null
+    ? resolve(msg("Waiting to check running sessions before installing."))
+    : resolve(msg`${{ count }} sessions running, installs when they finish.`);
+}
+
 export function getDesktopUpdateButtonTooltip(
   state: DesktopUpdateState,
   resolve: MessageResolver = m,
 ): string {
+  if (state.installDeferred !== undefined) {
+    return getDeferredInstallMessage(state.installDeferred, resolve);
+  }
   if (
     state.notAppliedVersion !== undefined &&
     (state.status === "available" || state.status === "downloaded") &&
@@ -190,6 +202,8 @@ export function getDesktopUpdateCardTitle(
   state: DesktopUpdateState,
   resolve: MessageResolver = m,
 ): string {
+  if (state.installDeferred !== undefined)
+    return getDeferredInstallMessage(state.installDeferred, resolve);
   if (
     state.errorContext === null &&
     state.notAppliedVersion !== getDesktopUpdateDownloadedVersion(state)
@@ -201,25 +215,31 @@ export function getDesktopUpdateCardTitle(
 }
 
 export function getDesktopUpdateInstallConfirmationMessage(
-  state: Pick<DesktopUpdateState, "availableVersion" | "downloadedVersion">,
+  state: Pick<DesktopUpdateState, "availableVersion" | "downloadedVersion" | "installDeferred">,
   resolve: MessageResolver = m,
 ): string {
+  if (state.installDeferred !== undefined) {
+    return resolve(
+      msg("Install now and restart T3 Code? Any running sessions will be interrupted."),
+    );
+  }
   const version = state.downloadedVersion ?? state.availableVersion;
   return version
     ? resolve(
         msg`Install update ${{ version }} and restart T3 Code?
 
-Any running tasks will be interrupted. Make sure you're ready before continuing.`,
+T3 Code will wait for running sessions to finish.`,
       )
     : resolve(
         msg(
-          "Install update and restart T3 Code?\n\nAny running tasks will be interrupted. Make sure you're ready before continuing.",
+          "Install update and restart T3 Code?\n\nT3 Code will wait for running sessions to finish.",
         ),
       );
 }
 
 export function getDesktopUpdateActionError(result: DesktopUpdateActionResult): string | null {
-  if (!result.accepted || result.completed) return null;
+  if (!result.accepted || result.completed || result.state.installDeferred !== undefined)
+    return null;
   if (typeof result.state.message !== "string") return null;
   const message = result.state.message.trim();
   return message.length > 0 ? message : null;
@@ -232,6 +252,7 @@ export function getDesktopUpdateActionError(result: DesktopUpdateActionResult): 
 export async function installDesktopUpdate(
   bridge: Pick<DesktopBridge, "installUpdate" | "onUpdateState">,
   expectedVersion?: string,
+  force?: boolean,
 ): Promise<DesktopUpdateActionResult> {
   let awaitingFailure = false;
   let reportFailure: (state: DesktopUpdateState) => void = () => {};
@@ -242,8 +263,13 @@ export async function installDesktopUpdate(
     if (awaitingFailure && state.errorContext === "install") reportFailure(state);
   });
   try {
-    const result = await bridge.installUpdate(expectedVersion);
-    if (!result.accepted || result.completed || getDesktopUpdateActionError(result) !== null) {
+    const result = await bridge.installUpdate(expectedVersion, force);
+    if (
+      !result.accepted ||
+      result.completed ||
+      result.state.installDeferred !== undefined ||
+      getDesktopUpdateActionError(result) !== null
+    ) {
       return result;
     }
     awaitingFailure = true;

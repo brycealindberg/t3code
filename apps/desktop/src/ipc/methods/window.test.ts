@@ -71,6 +71,7 @@ const defaultWslInstance: DesktopBackendManager.DesktopBackendInstance = {
   label: Effect.succeed("WSL (default distro)"),
   start: Effect.void,
   stop: () => Effect.void,
+  activeSessionCount: Effect.succeed(0),
   currentConfig: Effect.succeedSome(readyWslConfig),
   snapshot: Effect.succeed({
     desiredRunning: true,
@@ -115,6 +116,7 @@ describe("getLocalEnvironmentBootstraps", () => {
         bootstrapsLayer([
           {
             ...defaultWslInstance,
+            activeSessionCount: Effect.succeed(0),
             currentConfig: Effect.succeedSome({
               ...readyWslConfig,
               bootstrap: {
@@ -248,6 +250,7 @@ describe("toLocalBackendPath", () => {
             {
               ...defaultWslInstance,
               id: DesktopBackendManager.BackendInstanceId("primary"),
+              activeSessionCount: Effect.succeed(0),
               currentConfig: Effect.succeedSome(windowsConfig),
             },
             defaultWslInstance,

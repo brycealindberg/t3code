@@ -530,6 +530,17 @@ export const listen: Effect.Effect<
         });
         return;
       }
+      if (result.state.installDeferred !== undefined) {
+        const count = result.state.installDeferred;
+        const reason =
+          count === null
+            ? "Update scheduled; waiting for the desktop to report running sessions."
+            : `Update scheduled; ${count} sessions running, installs when they finish.`;
+        if (yield* recordPreparedFailure(commit.requestId, reason)) {
+          yield* publishReport(result.state, { outcome: "failed", reason }, commit.requestId);
+        }
+        return;
+      }
       if (!result.accepted || result.failed) {
         const reason = result.state.message ?? "The desktop app could not start the install.";
         if (yield* recordPreparedFailure(commit.requestId, reason)) {

@@ -73,6 +73,7 @@ describe("DesktopLocalEnvironmentAuth", () => {
           {
             id: PRIMARY_LOCAL_ENVIRONMENT_ID,
             label: Effect.succeed("Windows"),
+            activeSessionCount: Effect.succeed(0),
             currentConfig: Effect.succeedSome(config),
             waitForReady: (timeout: Duration.Duration) =>
               Deferred.succeed(waiting, undefined).pipe(
@@ -139,6 +140,7 @@ describe("DesktopLocalEnvironmentAuth", () => {
               id: PRIMARY_LOCAL_ENVIRONMENT_ID,
               label: Effect.succeed("Windows"),
               waitForReady: () => Effect.succeed(true),
+              activeSessionCount: Effect.succeed(0),
               currentConfig: Effect.succeedSome({
                 ...config,
                 bootstrap: { ...config.bootstrap, desktopBootstrapSecret: "desktop-secret" },
@@ -188,6 +190,7 @@ describe("DesktopLocalEnvironmentAuth", () => {
       {
         id: PRIMARY_LOCAL_ENVIRONMENT_ID,
         label: Effect.succeed("Windows"),
+        activeSessionCount: Effect.succeed(0),
         currentConfig: Effect.succeedSome(config),
         waitForReady: () => Effect.succeed(true),
       },
@@ -241,6 +244,7 @@ describe("DesktopLocalEnvironmentAuth", () => {
           {
             id: PRIMARY_LOCAL_ENVIRONMENT_ID,
             label: Effect.succeed("Windows"),
+            activeSessionCount: Effect.succeed(0),
             currentConfig: Effect.succeedSome(config),
             waitForReady: () =>
               Ref.get(stopped).pipe(

@@ -46,6 +46,7 @@ import {
   canCheckForUpdate,
   getDesktopUpdateActionError,
   getDesktopUpdateButtonTooltip,
+  getDeferredInstallMessage,
   getDesktopUpdateDisabledReason,
   getDesktopUpdateInstallConfirmationMessage,
   installDesktopUpdate,
@@ -267,7 +268,11 @@ function AboutVersionSection() {
         setIsUpdateActionPending(false);
         return;
       }
-      void installDesktopUpdate(bridge)
+      void installDesktopUpdate(
+        bridge,
+        updateState?.downloadedVersion ?? undefined,
+        updateState?.installDeferred !== undefined,
+      )
         .then((result) => {
           const actionError = getDesktopUpdateActionError(result);
           if (!actionError) return;
@@ -334,7 +339,10 @@ function AboutVersionSection() {
       ? !canCheckForUpdate(updateState)
       : isDesktopUpdateButtonDisabled(updateState);
 
-  const actionLabel: Record<string, string> = { download: gt`Download`, install: gt`Install` };
+  const actionLabel: Record<string, string> = {
+    download: gt`Download`,
+    install: updateState?.installDeferred === undefined ? gt`Install` : gt`Install now`,
+  };
   const statusLabel: Record<string, string> = {
     checking: gt`Checking…`,
     downloading: gt`Downloading…`,
@@ -344,10 +352,12 @@ function AboutVersionSection() {
   const buttonLabel =
     actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
   const description =
-    action === "download" || action === "install"
-      ? gt`Update available.`
-      : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
-        gt`Current version of the application.`);
+    updateState?.installDeferred !== undefined
+      ? getDeferredInstallMessage(updateState.installDeferred, messages)
+      : action === "download" || action === "install"
+        ? gt`Update available.`
+        : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
+          gt`Current version of the application.`);
 
   return (
     <>

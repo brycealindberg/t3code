@@ -223,8 +223,10 @@ export class DesktopUpdates extends Context.Service<
     ) => Effect.Effect<DesktopUpdateCheckResult>;
     readonly download: Effect.Effect<DesktopUpdateActionResult>;
     readonly install: Effect.Effect<DesktopUpdateActionResult>;
+    readonly installNow: Effect.Effect<DesktopUpdateActionResult>;
     readonly installPrepared: (
       expectedVersion: string,
+      force?: boolean,
     ) => Effect.Effect<DesktopPreparedUpdateInstallResult>;
   }
 >()("@t3tools/desktop/updates/DesktopUpdates") {}
@@ -414,6 +416,7 @@ export const make = Effect.gen(function* () {
   const lastLoggedDownloadMilestoneRef = yield* Ref.make(-1);
   const notAppliedVersionRef = yield* Ref.make(Option.none<string>());
   const downloadedFileRef = yield* Ref.make(Option.none<string>());
+  const deferredVersion = yield* Ref.make<string | null>(null);
   // The release a track switch's database check cleared. A build crosses to another track only
   // through such a switch, and never below that release: version order alone cannot tell whether
   // a Stable knows a Nightly's migrations.
@@ -931,7 +934,27 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const installDownloadedUpdate = (expectedVersion?: string) =>
+  const clearDeferredInstall = Effect.gen(function* () {
+    yield* Ref.set(deferredVersion, null);
+    if ((yield* Ref.get(updateStateRef)).installDeferred !== undefined) {
+      yield* updateState(({ installDeferred: _installDeferred, ...state }) => state);
+    }
+  });
+
+  const activeSessionCount = Effect.gen(function* () {
+    const instances = yield* pool.list;
+    const counts = yield* Effect.forEach(instances, (instance) => instance.activeSessionCount, {
+      concurrency: "unbounded",
+    });
+    let total = 0;
+    for (const count of counts) {
+      if (count === null) return null;
+      total += count;
+    }
+    return total;
+  });
+
+  const installDownloadedUpdate = (expectedVersion?: string, force = false) =>
     Effect.scoped(
       Effect.gen(function* () {
         const admission = yield* admitAfterCheck(
@@ -967,6 +990,21 @@ export const make = Effect.gen(function* () {
           return { accepted: false, completed: false, failed: false };
         }
 
+        if (!force) {
+          const count = yield* activeSessionCount.pipe(
+            Effect.onInterrupt(() => finishUpdateAction("install")),
+          );
+          if (count !== 0) {
+            const state = yield* Ref.get(updateStateRef);
+            yield* Ref.set(deferredVersion, state.downloadedVersion);
+            if (state.installDeferred !== count) {
+              yield* updateState((current) => ({ ...current, installDeferred: count }));
+            }
+            yield* finishUpdateAction("install");
+            return { accepted: true, completed: false, failed: false };
+          }
+        }
+        yield* clearDeferredInstall;
         yield* Ref.set(desktopState.quitting, true);
         yield* Ref.set(installRunningBackendsRef, []);
 
@@ -1050,6 +1088,7 @@ export const make = Effect.gen(function* () {
 
   const installWithExpectedVersion = Effect.fn("desktop.updates.install")(function* (
     expectedVersion?: string,
+    force = false,
   ) {
     if (yield* Ref.get(desktopState.quitting)) {
       return {
@@ -1115,7 +1154,7 @@ export const make = Effect.gen(function* () {
         }
       }
     }
-    const result = yield* installDownloadedUpdate(installVersion);
+    const result = yield* installDownloadedUpdate(installVersion, force);
     return {
       accepted: result.accepted,
       completed: result.completed,
@@ -1251,7 +1290,11 @@ export const make = Effect.gen(function* () {
       }),
       cause,
     });
-    if (Option.isSome(activeAction) && activeAction.value === "install") {
+    if (
+      Option.isSome(activeAction) &&
+      activeAction.value === "install" &&
+      (yield* Ref.get(desktopState.quitting))
+    ) {
       yield* recoverFailedInstall(error.message);
       yield* logUpdaterError(error.message, {
         errorTag: error._tag,
@@ -1358,7 +1401,11 @@ export const make = Effect.gen(function* () {
     getState: Ref.get(updateStateRef),
     isActionActive: activeUpdateAction.pipe(Effect.map(Option.isSome)),
     isInstallActive: activeUpdateAction.pipe(
-      Effect.map((action) => Option.isSome(action) && action.value === "install"),
+      Effect.flatMap((action) =>
+        Option.isSome(action) && action.value === "install"
+          ? Ref.get(desktopState.quitting)
+          : Effect.succeed(false),
+      ),
     ),
     subscribe: stateMutex.withPermits(1)(
       Effect.gen(function* () {
@@ -1456,6 +1503,33 @@ export const make = Effect.gen(function* () {
       });
 
       yield* startUpdatePollers;
+      yield* Effect.gen(function* () {
+        yield* Effect.sleep(Duration.seconds(5));
+        const version = yield* Ref.get(deferredVersion);
+        if (version === null || (yield* Ref.get(desktopState.quitting))) return;
+        const state = yield* Ref.get(updateStateRef);
+        if (state.downloadedVersion !== version) {
+          if (Option.isNone(yield* activeUpdateAction)) yield* clearDeferredInstall;
+          return;
+        }
+        if (Option.isSome(yield* activeUpdateAction)) return;
+        const count = yield* activeSessionCount;
+        if (
+          (yield* Ref.get(deferredVersion)) !== version ||
+          (yield* Ref.get(desktopState.quitting))
+        )
+          return;
+        if (count !== 0) {
+          if ((yield* Ref.get(updateStateRef)).installDeferred !== count) {
+            yield* updateState((current) => ({ ...current, installDeferred: count }));
+          }
+          return;
+        }
+        const result = yield* installWithExpectedVersion(version);
+        if (result.failed || (!result.accepted && Option.isNone(yield* activeUpdateAction))) {
+          yield* clearDeferredInstall;
+        }
+      }).pipe(Effect.forever, Effect.forkScoped);
     }).pipe(Effect.withSpan("desktop.updates.configure")),
     setChannel: Effect.fn("desktop.updates.setChannel")(function* (
       nextChannel: DesktopUpdateChannel,
@@ -1514,6 +1588,7 @@ export const make = Effect.gen(function* () {
           return yield* Ref.get(updateStateRef);
         }
 
+        yield* clearDeferredInstall;
         yield* applyAutoUpdaterChannel(nextChannel);
         // Only leaving the running build's track can need an older release.
         yield* checkForUpdates(
@@ -1552,8 +1627,11 @@ export const make = Effect.gen(function* () {
     install: installWithExpectedVersion().pipe(
       Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
     ),
-    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (expectedVersion) {
-      return installWithExpectedVersion(expectedVersion);
+    installNow: installWithExpectedVersion(undefined, true).pipe(
+      Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
+    ),
+    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (expectedVersion, force) {
+      return installWithExpectedVersion(expectedVersion, force);
     }),
   });
 });

@@ -1,4 +1,6 @@
 import * as NodeSqlite from "node:sqlite";
+import * as Clock from "effect/Clock";
+import { DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE } from "@t3tools/contracts";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -48,6 +50,33 @@ const withTempHome = <A, E>(
   }).pipe(Effect.provide(NodeServices.layer));
 
 describe("DesktopHomeOwner.awaitHomeOwnershipRelease", () => {
+  it.effect("allows an update handoff longer than the ordinary ownership grace", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const runtime = path.join(path.dirname(userdata), "runtime");
+        yield* fs.makeDirectory(runtime);
+        const startedAt = yield* Clock.currentTimeMillis;
+        yield* fs.writeFileString(
+          path.join(runtime, DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE),
+          JSON.stringify({ startedAt, expiresAt: startedAt + 60_000 }),
+        );
+        const lock = new NodeSqlite.DatabaseSync(`${userdata}/server-owner.sqlite`);
+        try {
+          lock.exec("BEGIN EXCLUSIVE;");
+          const released = yield* Effect.forkChild(DesktopHomeOwner.awaitHomeOwnershipRelease());
+          yield* TestClock.adjust("45 seconds");
+          lock.exec("ROLLBACK;");
+          yield* TestClock.adjust("1 second");
+          assert.isTrue(yield* Fiber.join(released));
+        } finally {
+          lock.close();
+        }
+      }),
+    ),
+  );
+
   it.effect("waits for a shutting-down owner to release the lock, then gives up", () =>
     withTempHome((userdata) =>
       Effect.gen(function* () {

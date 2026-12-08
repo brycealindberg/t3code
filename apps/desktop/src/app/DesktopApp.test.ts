@@ -180,6 +180,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         Effect.provideService(DesktopBackendPool.DesktopBackendPool, {
           primary: Effect.succeed({
             start: stub.record("backend"),
+            activeSessionCount: Effect.succeed(0),
             currentConfig: Effect.succeedSome({ preflightFailure: Option.none() }),
           }),
           list: Effect.succeed(stub.backends ?? []),

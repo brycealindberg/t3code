@@ -113,6 +113,58 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect("defers installation until all backend sessions finish", () => {
+    let running = 2;
+    const harness = makeHarness({
+      activeSessionCount: Effect.sync(() => running),
+      checkForUpdates: Effect.sync(() => harness.emit("update-not-available")),
+      wslBackend: true,
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* nextPublishedState(() => harness.emit("update-downloaded", { version: "1.2.4" }));
+        const result = yield* updates.install;
+        assert.isTrue(result.accepted);
+        assert.equal(result.state.installDeferred, 4);
+        assert.equal(harness.quitAndInstalls(), 0);
+        assert.isUndefined(harness.updateInProgressMarker());
+        running = 1;
+        yield* TestClock.adjust("5 seconds");
+        assert.equal((yield* updates.getState).installDeferred, 2);
+        assert.equal(harness.quitAndInstalls(), 0);
+        running = 0;
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(harness.quitAndInstalls(), 1);
+        assert.isUndefined((yield* updates.getState).installDeferred);
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("waits on an unknown session count unless the user explicitly installs now", () => {
+    const harness = makeHarness({
+      activeSessionCount: Effect.succeed(null),
+      checkForUpdates: Effect.sync(() => harness.emit("update-not-available")),
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* nextPublishedState(() => harness.emit("update-downloaded", { version: "1.2.4" }));
+        const result = yield* updates.install;
+        assert.isNull(result.state.installDeferred);
+        assert.equal(harness.quitAndInstalls(), 0);
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(harness.quitAndInstalls(), 0);
+        assert.isTrue((yield* updates.installNow).accepted);
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect("preserves a queued installer when the feed has no update", () => {
     const harness = makeHarness();
 
@@ -548,6 +600,7 @@ describe("DesktopUpdates", () => {
       return {
         id,
         label: Effect.succeed(id),
+        activeSessionCount: Effect.succeed(0),
         currentConfig: Effect.succeedNone,
         start: Effect.sync(() => {
           starts.push(id);

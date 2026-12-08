@@ -126,8 +126,14 @@
   "e53efea34895f488": "Update ready",
   "5565c71b971fc3dd": "A new version of T3 Code is ready to install.",
   "302750b9666e25e9": ["T3 Code ", ["version"], " is ready to install."],
-  "20e91b9d22c2f46f": "T3 Code will restart to install it. Any running tasks will be interrupted.",
-  "2a756fa33474e953": "Restart",
+  "b287eb2cfb51791b": "T3 Code will restart to install it when running sessions finish.",
+  "d7501e9f33c99b90": "Waiting to check running sessions. Installing now may interrupt them.",
+  "fbcfe91b96e30cef": [
+    ["count"],
+    " sessions running, installs when they finish. Installing now interrupts them."
+  ],
+  "00170ec99e166656": "Install",
+  "b163685d371e9562": "Install now",
   "ff98238d55935e08": "Update check failed",
   "fd5639b545281ae6": "Could not check for updates.",
   "e370358afa225f8f": [

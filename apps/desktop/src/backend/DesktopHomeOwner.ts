@@ -1,5 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - Probes the server's native SQLite ownership lock.
 import * as NodeSqlite from "node:sqlite";
+import {
+  DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
+  DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -67,15 +72,36 @@ const HOME_OWNERSHIP_RELEASE_POLL_INTERVAL = Duration.millis(250);
 /** Whether the ownership lock is free, or frees within the grace a shutting-down server needs. */
 export const awaitHomeOwnershipRelease = Effect.fn("DesktopHomeOwner.awaitHomeOwnershipRelease")(
   function* () {
-    while (yield* isHomeOwnershipLocked()) {
-      yield* Effect.sleep(HOME_OWNERSHIP_RELEASE_POLL_INTERVAL);
-    }
-    return true;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
+    const marker = yield* fs
+      .readFileString(path.join(baseDir, "runtime", DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE))
+      .pipe(
+        Effect.flatMap(
+          Schema.decodeUnknownEffect(
+            Schema.fromJsonString(
+              Schema.Struct({ startedAt: Schema.Number, expiresAt: Schema.Number }),
+            ),
+          ),
+        ),
+        Effect.option,
+      );
+    const now = yield* Clock.currentTimeMillis;
+    const updateGrace =
+      Option.isSome(marker) && marker.value.startedAt <= now && marker.value.expiresAt > now
+        ? Math.max(0, marker.value.startedAt + DESKTOP_UPDATE_IN_PROGRESS_TTL_MS - now)
+        : 0;
+    const grace = Duration.millis(
+      Math.max(Duration.toMillis(HOME_OWNERSHIP_RELEASE_GRACE), updateGrace),
+    );
+    return yield* Effect.gen(function* () {
+      while (yield* isHomeOwnershipLocked()) {
+        yield* Effect.sleep(HOME_OWNERSHIP_RELEASE_POLL_INTERVAL);
+      }
+      return true;
+    }).pipe(Effect.timeoutOrElse({ duration: grace, orElse: () => Effect.succeed(false) }));
   },
-  Effect.timeoutOrElse({
-    duration: HOME_OWNERSHIP_RELEASE_GRACE,
-    orElse: () => Effect.succeed(false),
-  }),
 );
 
 /** The live server recorded as owning the desktop's T3 home. Only call once the ownership lock is known held: a live PID alone may be reused. */
