@@ -568,7 +568,7 @@ describe("DesktopUpdates", () => {
         // SSH launchers wait on this until the replacement backend publishes its runtime.
         assert.deepEqual(JSON.parse(inProgressAtStop ?? "null"), {
           startedAt: 1_000,
-          expiresAt: 61_000,
+          expiresAt: 121_000,
         });
         assert.isDefined(harness.updateInProgressMarker());
       }),

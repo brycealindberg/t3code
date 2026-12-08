@@ -88,7 +88,7 @@ export const awaitHomeOwnershipRelease = Effect.fn("DesktopHomeOwner.awaitHomeOw
         Effect.option,
         Effect.timeoutOrElse({
           duration: HOME_OWNERSHIP_RELEASE_POLL_INTERVAL,
-          orElse: () => Effect.succeed(Option.none()),
+          orElse: () => Effect.succeedNone,
         }),
       );
     const now = yield* Clock.currentTimeMillis;

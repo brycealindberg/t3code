@@ -972,8 +972,9 @@ export const make = Effect.gen(function* () {
       duration: INSTALL_DRAIN_POLL_INTERVAL,
       orElse: () => Effect.succeed(null),
     }),
-    Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null),
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      () => Effect.succeed(null),
     ),
   );
 
