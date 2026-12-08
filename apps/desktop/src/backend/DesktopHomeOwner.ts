@@ -72,6 +72,7 @@ const HOME_OWNERSHIP_RELEASE_POLL_INTERVAL = Duration.millis(250);
 /** Whether the ownership lock is free, or frees within the grace a shutting-down server needs. */
 export const awaitHomeOwnershipRelease = Effect.fn("DesktopHomeOwner.awaitHomeOwnershipRelease")(
   function* () {
+    if (!(yield* isHomeOwnershipLocked())) return true;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;

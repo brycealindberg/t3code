@@ -461,31 +461,41 @@ export const layerDesktopReadinessProofRoute = HttpRouter.add(
   }),
 );
 
-export const layerDesktopUpdateActivityRoute = HttpRouter.add(
-  "GET",
-  DESKTOP_UPDATE_ACTIVITY_PATH,
+export const layerDesktopUpdateActivityRoute = Layer.unwrap(
   Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const credential = request.headers.authorization;
-    const secret = config.desktopBootstrapSecret;
-    if (config.mode !== "desktop" || secret === undefined || !credential?.startsWith("Bearer ")) {
-      return HttpServerResponse.empty({ status: 404 });
-    }
-    if (
-      !(yield* isValidDesktopBootstrapToken(
-        secret,
-        credential.slice(7),
-        yield* Clock.currentTimeMillis,
-      ))
-    ) {
-      return HttpServerResponse.empty({ status: 403 });
-    }
     const projection = yield* ProjectionStoreV2;
-    const count = yield* projection.countActiveSessions().pipe(Effect.option);
-    return Option.isSome(count)
-      ? HttpServerResponse.text(String(count.value), { headers: { "cache-control": "no-store" } })
-      : HttpServerResponse.empty({ status: 503 });
+    return HttpRouter.add(
+      "GET",
+      DESKTOP_UPDATE_ACTIVITY_PATH,
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const credential = request.headers.authorization;
+        const secret = config.desktopBootstrapSecret;
+        if (
+          config.mode !== "desktop" ||
+          secret === undefined ||
+          !credential?.startsWith("Bearer ")
+        ) {
+          return HttpServerResponse.empty({ status: 404 });
+        }
+        if (
+          !(yield* isValidDesktopBootstrapToken(
+            secret,
+            credential.slice(7),
+            yield* Clock.currentTimeMillis,
+          ))
+        ) {
+          return HttpServerResponse.empty({ status: 403 });
+        }
+        const count = yield* projection.countActiveSessions().pipe(Effect.option);
+        return Option.isSome(count)
+          ? HttpServerResponse.text(String(count.value), {
+              headers: { "cache-control": "no-store" },
+            })
+          : HttpServerResponse.empty({ status: 503 });
+      }),
+    );
   }),
 );
 

@@ -373,7 +373,7 @@ describe("desktop readiness proof", () => {
   );
 });
 
-it.effect("desktop update activity requires the launched desktop's bootstrap credential", () =>
+it.live("desktop update activity requires the launched desktop's bootstrap credential", () =>
   Effect.gen(function* () {
     const secret = ["test", "desktop", "bootstrap", "credential"].join("-");
     let reads = 0;
