@@ -27,6 +27,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import packageJson from "../../package.json" with { type: "json" };
 import { ServiceLauncherHostProcess } from "../cloud/serviceLauncherClient.ts";
+import { persistLastServerPort } from "../serverRuntimeState.ts";
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
@@ -504,6 +505,41 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         yield* resolvePort({ mode: Option.some("desktop" as const), port: Option.none() }),
       ).toBe(3773);
       expect(selected).toHaveLength(2);
+    }),
+  );
+
+  it.effect("asks for the port this home's last server used before the default", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-last-port-" });
+      const { serverRuntimeStatePath } = yield* deriveExplicitServerPaths(baseDir, undefined);
+      const lastPortPath = NodePath.join(NodePath.dirname(serverRuntimeStatePath), "last-port");
+      const selected: Array<number> = [];
+      const resolvePort = resolveServerConfig(
+        { ...minimalWebFlags(baseDir), port: Option.none() },
+        Option.none(),
+        {
+          selectAutomaticPort: (preferred) =>
+            Effect.sync(() => {
+              selected.push(preferred);
+              return preferred;
+            }),
+        },
+      ).pipe(
+        Effect.map((config) => config.port),
+        Effect.provide(
+          Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+        ),
+      );
+
+      expect(yield* resolvePort).toBe(3773);
+      yield* persistLastServerPort(serverRuntimeStatePath, 57_121);
+      expect(yield* resolvePort).toBe(57_121);
+      yield* fs.writeFileString(lastPortPath, "not a port\n");
+      expect(yield* resolvePort).toBe(3773);
+      yield* fs.writeFileString(lastPortPath, "70000\n");
+      expect(yield* resolvePort).toBe(3773);
+      expect(selected).toEqual([3773, 57_121, 3773, 3773]);
     }),
   );
 
