@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -204,4 +205,36 @@ export const readLiveServerRuntimeState = Effect.fn(
   readPersistedServerRuntimeState(path).pipe(
     Effect.map(Option.filter((state) => isProcessAlive(state.pid))),
   ),
+);
+
+const lastPortPath = Effect.fn(function* (runtimeStatePath: string) {
+  const path = yield* Path.Path;
+  return path.join(path.dirname(runtimeStatePath), "last-port");
+});
+
+/**
+ * The port the last server for this home listened on. Unlike the runtime record it
+ * survives shutdown, so a restarted server can ask for the same port again and saved
+ * connections to it keep working.
+ */
+export const readLastServerPort = Effect.fn("serverRuntimeState.readLastServerPort")(function* (
+  runtimeStatePath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const raw = yield* fs
+    .readFileString(yield* lastPortPath(runtimeStatePath))
+    .pipe(Effect.orElseSucceed(() => ""));
+  const port = Number(raw.trim());
+  return Number.isInteger(port) && port > 0 && port <= 65_535
+    ? Option.some(port)
+    : Option.none<number>();
+});
+
+export const persistLastServerPort = Effect.fn("serverRuntimeState.persistLastServerPort")(
+  function* (runtimeStatePath: string, port: number) {
+    yield* writeFileStringAtomically({
+      filePath: yield* lastPortPath(runtimeStatePath),
+      contents: `${port}\n`,
+    });
+  },
 );
