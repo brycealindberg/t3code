@@ -9337,6 +9337,7 @@
   "0a9ab095e055f9f1": "На этом Mac процессор Apple Silicon, но T3 Code всё ещё работает в сборке для Intel через Rosetta. Скачайте доступное обновление, чтобы перейти на нативную сборку для Apple Silicon.",
   "f7fa423b8e364a86": "На этом Mac процессор Apple Silicon, но T3 Code всё ещё работает в сборке для Intel через Rosetta. Перезапустите приложение, чтобы установить скачанную сборку для Apple Silicon.",
   "8f474b265b1c1c18": "На этом Mac процессор Apple Silicon, но T3 Code всё ещё работает в сборке для Intel через Rosetta. Следующее обновление заменит её нативной сборкой для Apple Silicon.",
+  "412ad070558f30bc": "Автоматическая установка приостановлена. Нажмите «Установить сейчас», чтобы перезапустить T3 Code.",
   "03b4a96df90888db": "Waiting to check running sessions before installing.",
   "406073aa0d95e8ad": [["count"], " sessions running, installs when they finish."],
   "58403ab5a809153d": ["Обновление ", ["version"], " не применилось. Нажмите, чтобы повторить."],

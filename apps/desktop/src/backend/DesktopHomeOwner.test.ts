@@ -50,6 +50,37 @@ const withTempHome = <A, E>(
   }).pipe(Effect.provide(NodeServices.layer));
 
 describe("DesktopHomeOwner.awaitHomeOwnershipRelease", () => {
+  it.effect("honors marker expiry and caps an oversized handoff", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const runtime = path.join(path.dirname(userdata), "runtime");
+        const marker = path.join(runtime, DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE);
+        yield* fs.makeDirectory(runtime);
+        const lock = new NodeSqlite.DatabaseSync(`${userdata}/server-owner.sqlite`);
+        try {
+          lock.exec("BEGIN EXCLUSIVE;");
+          for (const [expiresIn, wait] of [
+            [30_000, "31 seconds"],
+            [3_600_000, "121 seconds"],
+          ] as const) {
+            const startedAt = yield* Clock.currentTimeMillis;
+            yield* fs.writeFileString(
+              marker,
+              JSON.stringify({ startedAt, expiresAt: startedAt + expiresIn }),
+            );
+            const result = yield* Effect.forkChild(DesktopHomeOwner.awaitHomeOwnershipRelease());
+            yield* TestClock.adjust(wait);
+            assert.isFalse(yield* Fiber.join(result));
+          }
+        } finally {
+          lock.close();
+        }
+      }),
+    ),
+  );
+
   it.effect("allows an update handoff longer than the ordinary ownership grace", () =>
     withTempHome((userdata) =>
       Effect.gen(function* () {

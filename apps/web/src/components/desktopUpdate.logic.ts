@@ -112,9 +112,12 @@ export function getArm64IntelBuildWarningDescription(
 }
 
 export function getDeferredInstallMessage(
-  count: number | null,
+  count: Exclude<DesktopUpdateState["installDeferred"], undefined>,
   resolve: MessageResolver = m,
 ): string {
+  if (count === "paused") {
+    return resolve(msg("Automatic install paused. Install now to restart T3 Code."));
+  }
   return count === null
     ? resolve(msg("Waiting to check running sessions before installing."))
     : resolve(msg`${{ count }} sessions running, installs when they finish.`);

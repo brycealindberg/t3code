@@ -8549,6 +8549,7 @@
   "0a9ab095e055f9f1": "Ce Mac est équipé d’Apple Silicon, mais T3 Code exécute encore la version Intel sous Rosetta. Téléchargez la mise à jour disponible pour passer à la version native Apple Silicon.",
   "f7fa423b8e364a86": "Ce Mac est équipé d’Apple Silicon, mais T3 Code exécute encore la version Intel sous Rosetta. Redémarrez pour installer la version Apple Silicon téléchargée.",
   "8f474b265b1c1c18": "Ce Mac est équipé d’Apple Silicon, mais T3 Code exécute encore la version Intel sous Rosetta. La prochaine mise à jour de l’app la remplacera par la version native Apple Silicon.",
+  "412ad070558f30bc": "L’installation automatique est en pause. Sélectionnez « Installer maintenant » pour redémarrer T3 Code.",
   "03b4a96df90888db": "Waiting to check running sessions before installing.",
   "406073aa0d95e8ad": [["count"], " sessions running, installs when they finish."],
   "58403ab5a809153d": [

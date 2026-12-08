@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -68,6 +69,13 @@ const AUTO_UPDATE_STARTUP_DELAY = "15 seconds";
 const AUTO_UPDATE_POLL_INTERVAL = "1 hour";
 const AUTO_UPDATE_RETRY_DELAY = "2 minutes";
 const UPDATE_CHECK_WAIT = Duration.seconds(90);
+const INSTALL_DRAIN_POLL_INTERVAL = Duration.seconds(5);
+const INSTALL_DRAIN_WINDOW = Duration.toNanosUnsafe(Duration.minutes(30));
+
+interface DeferredInstall {
+  readonly version: string;
+  readonly deadline: bigint;
+}
 
 type UpdateAction = "check" | "download" | "install" | "install-recovery" | "channel";
 
@@ -416,7 +424,7 @@ export const make = Effect.gen(function* () {
   const lastLoggedDownloadMilestoneRef = yield* Ref.make(-1);
   const notAppliedVersionRef = yield* Ref.make(Option.none<string>());
   const downloadedFileRef = yield* Ref.make(Option.none<string>());
-  const deferredVersion = yield* Ref.make<string | null>(null);
+  const deferredInstall = yield* Ref.make<DeferredInstall | null>(null);
   // The release a track switch's database check cleared. A build crosses to another track only
   // through such a switch, and never below that release: version order alone cannot tell whether
   // a Stable knows a Nightly's migrations.
@@ -935,7 +943,7 @@ export const make = Effect.gen(function* () {
   });
 
   const clearDeferredInstall = Effect.gen(function* () {
-    yield* Ref.set(deferredVersion, null);
+    yield* Ref.set(deferredInstall, null);
     if ((yield* Ref.get(updateStateRef)).installDeferred !== undefined) {
       yield* updateState(({ installDeferred: _installDeferred, ...state }) => state);
     }
@@ -946,15 +954,34 @@ export const make = Effect.gen(function* () {
     const counts = yield* Effect.forEach(instances, (instance) => instance.activeSessionCount, {
       concurrency: "unbounded",
     });
+    const latest = yield* pool.list;
+    if (
+      latest.length !== instances.length ||
+      !instances.every((instance) => latest.includes(instance))
+    ) {
+      return null;
+    }
     let total = 0;
     for (const count of counts) {
       if (count === null) return null;
       total += count;
     }
     return total;
-  });
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: INSTALL_DRAIN_POLL_INTERVAL,
+      orElse: () => Effect.succeed(null),
+    }),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null),
+    ),
+  );
 
-  const installDownloadedUpdate = (expectedVersion?: string, force = false) =>
+  const installDownloadedUpdate = (
+    expectedVersion?: string,
+    force = false,
+    pending?: DeferredInstall,
+  ) =>
     Effect.scoped(
       Effect.gen(function* () {
         const admission = yield* admitAfterCheck(
@@ -990,25 +1017,38 @@ export const make = Effect.gen(function* () {
           return { accepted: false, completed: false, failed: false };
         }
 
-        if (!force) {
-          const count = yield* activeSessionCount.pipe(
-            Effect.onInterrupt(() => finishUpdateAction("install")),
-          );
-          if (count !== 0) {
-            const state = yield* Ref.get(updateStateRef);
-            yield* Ref.set(deferredVersion, state.downloadedVersion);
-            if (state.installDeferred !== count) {
-              yield* updateState((current) => ({ ...current, installDeferred: count }));
-            }
-            yield* finishUpdateAction("install");
-            return { accepted: true, completed: false, failed: false };
-          }
-        }
-        yield* clearDeferredInstall;
-        yield* Ref.set(desktopState.quitting, true);
-        yield* Ref.set(installRunningBackendsRef, []);
-
         return yield* Effect.gen(function* () {
+          const version = (yield* Ref.get(updateStateRef)).downloadedVersion;
+          if (version === null || (expectedVersion !== undefined && version !== expectedVersion)) {
+            yield* finishUpdateAction("install");
+            return { accepted: false, completed: false, failed: false };
+          }
+          if (!force) {
+            const count = yield* activeSessionCount;
+            if ((yield* Ref.get(updateStateRef)).downloadedVersion !== version) {
+              yield* finishUpdateAction("install");
+              return { accepted: false, completed: false, failed: false };
+            }
+            const now = yield* Clock.currentTimeNanos;
+            const previous = pending ?? (yield* Ref.get(deferredInstall));
+            const deferred =
+              previous?.version === version
+                ? previous
+                : { version, deadline: pending?.deadline ?? now + INSTALL_DRAIN_WINDOW };
+            const status = now >= deferred.deadline ? "paused" : count;
+            if (status !== 0) {
+              const state = yield* Ref.get(updateStateRef);
+              yield* Ref.set(deferredInstall, deferred);
+              if (state.installDeferred !== status) {
+                yield* updateState((current) => ({ ...current, installDeferred: status }));
+              }
+              yield* finishUpdateAction("install");
+              return { accepted: true, completed: false, failed: false };
+            }
+          }
+          yield* clearDeferredInstall;
+          yield* Ref.set(desktopState.quitting, true);
+          yield* Ref.set(installRunningBackendsRef, []);
           yield* writeUpdateRestartMarker;
           yield* writeUpdateInProgressMarker;
           const { downloadedVersion } = yield* Ref.get(updateStateRef);
@@ -1053,7 +1093,13 @@ export const make = Effect.gen(function* () {
               },
             ),
           }),
-          Effect.onInterrupt(() => resetInstallAction),
+          Effect.onInterrupt(() =>
+            Ref.get(desktopState.quitting).pipe(
+              Effect.flatMap((quitting) =>
+                quitting ? resetInstallAction : finishUpdateAction("install"),
+              ),
+            ),
+          ),
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
               if (Cause.hasInterruptsOnly(cause)) {
@@ -1089,6 +1135,7 @@ export const make = Effect.gen(function* () {
   const installWithExpectedVersion = Effect.fn("desktop.updates.install")(function* (
     expectedVersion?: string,
     force = false,
+    pending?: DeferredInstall,
   ) {
     if (yield* Ref.get(desktopState.quitting)) {
       return {
@@ -1154,7 +1201,7 @@ export const make = Effect.gen(function* () {
         }
       }
     }
-    const result = yield* installDownloadedUpdate(installVersion, force);
+    const result = yield* installDownloadedUpdate(installVersion, force, pending);
     return {
       accepted: result.accepted,
       completed: result.completed,
@@ -1504,29 +1551,40 @@ export const make = Effect.gen(function* () {
 
       yield* startUpdatePollers;
       yield* Effect.gen(function* () {
-        yield* Effect.sleep(Duration.seconds(5));
-        const version = yield* Ref.get(deferredVersion);
-        if (version === null || (yield* Ref.get(desktopState.quitting))) return;
+        yield* Effect.sleep(INSTALL_DRAIN_POLL_INTERVAL);
+        const deferred = yield* Ref.get(deferredInstall);
+        if (deferred === null || (yield* Ref.get(desktopState.quitting))) return;
         const state = yield* Ref.get(updateStateRef);
-        if (state.downloadedVersion !== version) {
+        if (state.downloadedVersion !== deferred.version) {
           if (Option.isNone(yield* activeUpdateAction)) yield* clearDeferredInstall;
           return;
         }
+        if (state.installDeferred === "paused") return;
         if (Option.isSome(yield* activeUpdateAction)) return;
-        const count = yield* activeSessionCount;
+        const count =
+          (yield* Clock.currentTimeNanos) < deferred.deadline ? yield* activeSessionCount : null;
         if (
-          (yield* Ref.get(deferredVersion)) !== version ||
-          (yield* Ref.get(desktopState.quitting))
+          (yield* Ref.get(deferredInstall)) !== deferred ||
+          (yield* Ref.get(desktopState.quitting)) ||
+          Option.isSome(yield* activeUpdateAction)
         )
           return;
-        if (count !== 0) {
-          if ((yield* Ref.get(updateStateRef)).installDeferred !== count) {
-            yield* updateState((current) => ({ ...current, installDeferred: count }));
+        const status = (yield* Clock.currentTimeNanos) >= deferred.deadline ? "paused" : count;
+        if (status !== 0) {
+          if ((yield* Ref.get(updateStateRef)).installDeferred !== status) {
+            yield* updateState((current) =>
+              current.downloadedVersion === deferred.version
+                ? { ...current, installDeferred: status }
+                : current,
+            );
           }
           return;
         }
-        const result = yield* installWithExpectedVersion(version);
-        if (result.failed || (!result.accepted && Option.isNone(yield* activeUpdateAction))) {
+        const result = yield* installWithExpectedVersion(deferred.version, false, deferred);
+        if (
+          (yield* Ref.get(deferredInstall)) === deferred &&
+          (result.failed || (!result.accepted && Option.isNone(yield* activeUpdateAction)))
+        ) {
           yield* clearDeferredInstall;
         }
       }).pipe(Effect.forever, Effect.forkScoped);

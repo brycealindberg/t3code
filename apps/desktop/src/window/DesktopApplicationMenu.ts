@@ -125,11 +125,17 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       detail:
         updateState.installDeferred === undefined
           ? m(msg("T3 Code will restart to install it when running sessions finish."))
-          : updateState.installDeferred === null
-            ? m(msg("Waiting to check running sessions. Installing now may interrupt them."))
-            : m(
-                msg`${{ count: updateState.installDeferred }} sessions running, installs when they finish. Installing now interrupts them.`,
-              ),
+          : updateState.installDeferred === "paused"
+            ? m(
+                msg(
+                  "Automatic install paused. Install now to restart T3 Code. Running sessions may be interrupted.",
+                ),
+              )
+            : updateState.installDeferred === null
+              ? m(msg("Waiting to check running sessions. Installing now may interrupt them."))
+              : m(
+                  msg`${{ count: updateState.installDeferred }} sessions running, installs when they finish. Installing now interrupts them.`,
+                ),
       buttons: [
         updateState.installDeferred === undefined ? m(msg("Install")) : m(msg("Install now")),
         m(msg("Later")),

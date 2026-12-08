@@ -165,6 +165,61 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect(
+    "pauses a stuck drain without stopping sessions and keeps Install now available",
+    () => {
+      let active = 1;
+      let probes = 0;
+      const harness = makeHarness({
+        activeSessionCount: Effect.sync(() => {
+          probes += 1;
+          return active;
+        }),
+        checkForUpdates: Effect.sync(() => harness.emit("update-not-available")),
+      });
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* nextPublishedState(() => harness.emit("update-downloaded", { version: "1.2.4" }));
+          assert.equal((yield* updates.install).state.installDeferred, 1);
+          yield* TestClock.adjust("30 minutes");
+          assert.equal((yield* updates.getState).installDeferred, "paused");
+          assert.equal(harness.quitAndInstalls(), 0);
+          assert.isUndefined(harness.updateInProgressMarker());
+          const probesAtPause = probes;
+          active = 0;
+          yield* TestClock.adjust("10 seconds");
+          assert.equal(probes, probesAtPause);
+          assert.equal(harness.quitAndInstalls(), 0);
+          assert.isTrue((yield* updates.installNow).accepted);
+          assert.equal(probes, probesAtPause);
+          assert.equal(harness.quitAndInstalls(), 1);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
+  it.effect("bounds an unanswered activity check and bypasses it for Install now", () => {
+    const harness = makeHarness({
+      activeSessionCount: Effect.never,
+      checkForUpdates: Effect.sync(() => harness.emit("update-not-available")),
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        yield* nextPublishedState(() => harness.emit("update-downloaded", { version: "1.2.4" }));
+        const install = yield* Effect.forkChild(updates.install);
+        yield* TestClock.adjust("5 seconds");
+        assert.isNull((yield* Fiber.join(install)).state.installDeferred);
+        assert.equal(harness.quitAndInstalls(), 0);
+        assert.isTrue((yield* updates.installNow).accepted);
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect("preserves a queued installer when the feed has no update", () => {
     const harness = makeHarness();
 

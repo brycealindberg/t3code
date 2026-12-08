@@ -8026,6 +8026,7 @@
   "0a9ab095e055f9f1": "この Mac は Apple Silicon ですが、T3 Code はまだ Rosetta で Intel ビルドを実行しています。ネイティブの Apple Silicon ビルドに切り替えるには、利用可能な更新をダウンロードしてください。",
   "f7fa423b8e364a86": "この Mac は Apple Silicon ですが、T3 Code はまだ Rosetta で Intel ビルドを実行しています。ダウンロードした Apple Silicon ビルドをインストールするには再起動してください。",
   "8f474b265b1c1c18": "この Mac は Apple Silicon ですが、T3 Code はまだ Rosetta で Intel ビルドを実行しています。次回のアプリ更新でネイティブの Apple Silicon ビルドに置き換えられます。",
+  "412ad070558f30bc": "自動インストールを一時停止しました。「今すぐインストール」を選択すると T3 Code が再起動します。",
   "03b4a96df90888db": "Waiting to check running sessions before installing.",
   "406073aa0d95e8ad": [["count"], " sessions running, installs when they finish."],
   "58403ab5a809153d": [

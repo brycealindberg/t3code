@@ -127,6 +127,7 @@
   "5565c71b971fc3dd": "A new version of T3 Code is ready to install.",
   "302750b9666e25e9": ["T3 Code ", ["version"], " is ready to install."],
   "b287eb2cfb51791b": "T3 Code will restart to install it when running sessions finish.",
+  "3bab22b99ee11912": "Automatic install paused. Install now to restart T3 Code. Running sessions may be interrupted.",
   "d7501e9f33c99b90": "Waiting to check running sessions. Installing now may interrupt them.",
   "fbcfe91b96e30cef": [
     ["count"],

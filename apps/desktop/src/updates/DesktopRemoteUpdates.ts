@@ -533,9 +533,11 @@ export const listen: Effect.Effect<
       if (result.state.installDeferred !== undefined) {
         const count = result.state.installDeferred;
         const reason =
-          count === null
-            ? "Update scheduled; waiting for the desktop to report running sessions."
-            : `Update scheduled; ${count} sessions running, installs when they finish.`;
+          count === "paused"
+            ? "Automatic install paused. Use Install now on the desktop to proceed."
+            : count === null
+              ? "Update scheduled. Waiting for the desktop to report running sessions."
+              : `Update scheduled. ${count} sessions running, installs when they finish.`;
         if (yield* recordPreparedFailure(commit.requestId, reason)) {
           yield* publishReport(result.state, { outcome: "failed", reason }, commit.requestId);
         }

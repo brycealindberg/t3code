@@ -86,11 +86,18 @@ export const awaitHomeOwnershipRelease = Effect.fn("DesktopHomeOwner.awaitHomeOw
           ),
         ),
         Effect.option,
+        Effect.timeoutOrElse({
+          duration: HOME_OWNERSHIP_RELEASE_POLL_INTERVAL,
+          orElse: () => Effect.succeed(Option.none()),
+        }),
       );
     const now = yield* Clock.currentTimeMillis;
     const updateGrace =
       Option.isSome(marker) && marker.value.startedAt <= now && marker.value.expiresAt > now
-        ? Math.max(0, marker.value.startedAt + DESKTOP_UPDATE_IN_PROGRESS_TTL_MS - now)
+        ? Math.min(
+            marker.value.expiresAt,
+            marker.value.startedAt + DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
+          ) - now
         : 0;
     const grace = Duration.millis(
       Math.max(Duration.toMillis(HOME_OWNERSHIP_RELEASE_GRACE), updateGrace),
