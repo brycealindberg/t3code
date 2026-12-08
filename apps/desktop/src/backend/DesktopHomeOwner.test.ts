@@ -4,6 +4,7 @@ import { DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE } from "@t3tools/contracts";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -49,6 +50,23 @@ const withTempHome = <A, E>(
     );
   }).pipe(Effect.provide(NodeServices.layer));
 
+const startOwnershipWaitAfterMarkerRead = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const markerRead = yield* Deferred.make<void>();
+  const release = yield* DesktopHomeOwner.awaitHomeOwnershipRelease().pipe(
+    Effect.provideService(FileSystem.FileSystem, {
+      ...fs,
+      readFileString: (file, encoding) =>
+        fs
+          .readFileString(file, encoding)
+          .pipe(Effect.ensuring(Deferred.succeed(markerRead, undefined))),
+    }),
+    Effect.forkChild,
+  );
+  yield* Deferred.await(markerRead);
+  return release;
+});
+
 describe("DesktopHomeOwner.awaitHomeOwnershipRelease", () => {
   it.effect("honors marker expiry and caps an oversized handoff", () =>
     withTempHome((userdata) =>
@@ -70,7 +88,7 @@ describe("DesktopHomeOwner.awaitHomeOwnershipRelease", () => {
               marker,
               JSON.stringify({ startedAt, expiresAt: startedAt + expiresIn }),
             );
-            const result = yield* Effect.forkChild(DesktopHomeOwner.awaitHomeOwnershipRelease());
+            const result = yield* startOwnershipWaitAfterMarkerRead;
             yield* TestClock.adjust(wait);
             assert.isFalse(yield* Fiber.join(result));
           }
@@ -96,7 +114,7 @@ describe("DesktopHomeOwner.awaitHomeOwnershipRelease", () => {
         const lock = new NodeSqlite.DatabaseSync(`${userdata}/server-owner.sqlite`);
         try {
           lock.exec("BEGIN EXCLUSIVE;");
-          const released = yield* Effect.forkChild(DesktopHomeOwner.awaitHomeOwnershipRelease());
+          const released = yield* startOwnershipWaitAfterMarkerRead;
           yield* TestClock.adjust("45 seconds");
           lock.exec("ROLLBACK;");
           yield* TestClock.adjust("1 second");
