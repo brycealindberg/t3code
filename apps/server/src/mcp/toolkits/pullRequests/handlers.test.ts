@@ -35,6 +35,7 @@ import { PullRequestProviderError } from "@t3tools/source-control-core/server/Pu
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 
 import * as GitManager from "../../../git/GitManager.ts";
+import * as GitWorkflowService from "../../../git/GitWorkflowService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import {
   type PullRequestTestThread,
@@ -44,6 +45,7 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
+import type { AddressedProject } from "../../../pullRequest/pullRequestTarget.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
@@ -164,6 +166,7 @@ interface HarnessOptions {
   >;
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
+  readonly localBranches?: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
 }
 
@@ -226,6 +229,9 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
         options.pullRequests?.detail?.({ ...reference, allowStale: false }) ??
         Effect.die("pullRequests.detail is not mocked"),
       ...options.git,
+    }),
+    Layer.mock(GitWorkflowService.GitWorkflowService)({
+      listLocalBranchNames: (cwd) => Effect.succeed([...(options.localBranches?.[cwd] ?? [])]),
     }),
     Layer.mock(WorkspaceFolders.WorkspaceFolders)({
       forThread: () =>
@@ -785,6 +791,32 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect("reads a tracked repository's PR from a project root with no remote", () =>
+    Effect.gen(function* () {
+      const asked: Array<PullRequestRef> = [];
+      const group: AddressedProject = {
+        ...makeProject(null),
+        trackedRepositories: [makeProject().repositoryIdentity!],
+      };
+      const harness = yield* makeHarness({
+        project: group,
+        pullRequests: {
+          detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
+          activity: () => Effect.succeed(activity),
+        },
+      });
+      yield* harness.call("pull_request_read", { repository: "T3Tools/T3Code", number: 7 });
+      expect(asked).toMatchObject([
+        { host: "github.com", repository: "t3tools/t3code", number: 7 },
+      ]);
+      const untracked = yield* harness
+        .call("pull_request_read", { repository: "acme/other", number: 7 })
+        .pipe(Effect.flip);
+      expect(untracked.message).toContain("Pass repository");
+      expect(untracked.message).not.toMatch(/\b(url|host)\b/i);
+    }),
+  );
+
   it.effect("reads an Azure DevOps PR by number at its organization and project", () =>
     Effect.gen(function* () {
       const asked: Array<PullRequestRef> = [];
@@ -815,6 +847,115 @@ describe("source control tools", () => {
       });
       expect(asked).toMatchObject([
         { host: "dev.azure.com", repository: "contoso/project/_git/repo", number: 123 },
+      ]);
+    }),
+  );
+
+  it.effect("reads a PR of another project's repository on that project's forge", () =>
+    Effect.gen(function* () {
+      const asked: Array<PullRequestRef> = [];
+      const gitlab = {
+        ...makeProject({
+          canonicalKey: "gitlab.com/example-team/service",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://gitlab.com/example-team/service.git",
+          },
+          provider: SourceControlProviderKind.make("gitlab"),
+          displayName: "example-team/service",
+          owner: "example-team",
+          name: "service",
+        }),
+        id: ProjectId.make("project-gitlab"),
+      };
+      const harness = yield* makeHarness({
+        projects: [makeProject(), gitlab],
+        pullRequests: {
+          detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
+          activity: () => Effect.succeed(activity),
+        },
+      });
+      const result = yield* harness.call("pull_request_read", {
+        number: 123,
+        repository: "example-team/service",
+      });
+      expect(result).toMatchObject({
+        host: "gitlab.com",
+        url: "https://gitlab.com/example-team/service/-/merge_requests/123",
+      });
+      expect(asked).toMatchObject([{ host: "gitlab.com", repository: "example-team/service" }]);
+    }),
+  );
+
+  it.effect("reads a PR of a repository named by its URL on that URL's forge", () =>
+    Effect.gen(function* () {
+      const asked: Array<PullRequestRef> = [];
+      const gitlab = {
+        ...makeProject({
+          canonicalKey: "gitlab.com/example-team/service",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "https://gitlab.com/example-team/service.git",
+          },
+          provider: SourceControlProviderKind.make("gitlab"),
+          displayName: "example-team/service",
+          owner: "example-team",
+          name: "service",
+        }),
+        id: ProjectId.make("project-gitlab"),
+      };
+      const harness = yield* makeHarness({
+        projects: [makeProject(), gitlab],
+        pullRequests: {
+          detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
+          activity: () => Effect.succeed(activity),
+        },
+      });
+      const result = yield* harness.call("pull_request_read", {
+        number: 123,
+        repository: "https://gitlab.com/example-team/service",
+      });
+      expect(result).toMatchObject({
+        host: "gitlab.com",
+        url: "https://gitlab.com/example-team/service/-/merge_requests/123",
+      });
+      expect(asked).toMatchObject([{ host: "gitlab.com", repository: "example-team/service" }]);
+    }),
+  );
+
+  it.effect("keeps .git in an Azure DevOps repository named by its URL", () =>
+    Effect.gen(function* () {
+      const asked: Array<PullRequestRef> = [];
+      const azure = (name: string) => ({
+        ...makeProject({
+          canonicalKey: `dev.azure.com/org/project/_git/${name}`,
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: `https://dev.azure.com/org/project/_git/${name}`,
+          },
+          provider: SourceControlProviderKind.make("azure-devops"),
+          displayName: `org/project/_git/${name}`,
+          owner: "org",
+          name,
+        }),
+        id: ProjectId.make(`project-${name}`),
+      });
+      const harness = yield* makeHarness({
+        projects: [makeProject(), azure("web"), azure("web.git")],
+        pullRequests: {
+          detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
+          activity: () => Effect.succeed(activity),
+        },
+      });
+      yield* harness.call("pull_request_read", {
+        number: 9,
+        repository: "https://dev.azure.com/org/project/_git/web.git",
+      });
+      expect(asked).toMatchObject([
+        { projectId: "project-web.git", repository: "org/project/_git/web.git" },
       ]);
     }),
   );
@@ -1176,6 +1317,53 @@ describe("source control tools", () => {
         harness.call("pull_request_create", { title: "Add tools", body: "Adds tools." }),
       );
       expect(error.message).toContain("(site, api)");
+    }),
+  );
+
+  it.effect("opens a PR from the repository holding head in a folder that holds several", () =>
+    Effect.gen(function* () {
+      const opened: Array<{ readonly cwd: string; readonly head: string | undefined }> = [];
+      const harness = yield* makeHarness({
+        project: {
+          ...makeProject(null),
+          trackedFolders: [
+            { path: "/workspace/project/site", name: "site", discovered: true },
+            { path: "/workspace/project/api", name: "api", discovered: true },
+          ],
+        },
+        localBranches: {
+          "/workspace/project/site": ["main"],
+          "/workspace/project/api": ["main", "tools"],
+        },
+        git: {
+          createPullRequest: (input) =>
+            Effect.sync(() => opened.push({ cwd: input.cwd, head: input.headBranch })).pipe(
+              Effect.as({
+                status: "created" as const,
+                url: "https://github.com/t3tools/t3code/pull/43",
+                number: 43,
+                baseBranch: "main",
+                headBranch: "tools",
+                title: input.title,
+              }),
+            ),
+        },
+      });
+      yield* harness.call("pull_request_create", {
+        title: "Add tools",
+        body: "Adds tools.",
+        head: "tools",
+      });
+      expect(opened).toEqual([{ cwd: "/workspace/project/api", head: "tools" }]);
+      const shared = yield* Effect.flip(
+        harness.call("pull_request_create", {
+          title: "Add tools",
+          body: "Adds tools.",
+          head: "main",
+        }),
+      );
+      expect(shared.message).toContain("Pass head as a branch only one of them has.");
+      expect(opened).toHaveLength(1);
     }),
   );
 

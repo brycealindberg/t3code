@@ -19,6 +19,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
+import { parseGitRemoteRepository } from "@t3tools/shared/git";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -29,6 +30,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as GitManager from "../../../git/GitManager.ts";
+import * as GitWorkflowService from "../../../git/GitWorkflowService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
@@ -278,6 +280,20 @@ function projectForPullRequest(
   return projects.find(matches);
 }
 
+/** The project whose own repositories, on any of their hosts, include `repository`. */
+function projectHoldingRepository(
+  projects: ReadonlyArray<OrchestrationProjectShell>,
+  repository: string,
+  preferred: OrchestrationProjectShell,
+): OrchestrationProjectShell | undefined {
+  const holds = (project: OrchestrationProjectShell) =>
+    ownPullRequestRepositories(project.repositoryIdentity).some(({ key }) =>
+      projectForPullRequest([project], { host: key.host, repository }, undefined),
+    );
+  if (holds(preferred)) return preferred;
+  return projects.find(holds);
+}
+
 const isPushHooksUnapproved = Schema.is(GitManager.GitPushHooksUnapprovedError);
 const isPullRequestProviderError = Schema.is(PullRequestProviderError);
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
@@ -400,6 +416,7 @@ const make = Effect.gen(function* () {
   const watches = yield* PullRequestWatchService.PullRequestWatchService;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const git = yield* GitManager.GitManager;
+  const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -455,6 +472,7 @@ const make = Effect.gen(function* () {
   const pullRequestCwd = Effect.fn("PullRequestsToolkit.pullRequestCwd")(function* (
     thread: OrchestrationV2ThreadShell,
     project: OrchestrationProjectShell,
+    head: string | undefined,
   ) {
     const own = thread.worktreePath ?? project.workspaceRoot;
     if (project.repositoryIdentity != null) return own;
@@ -468,10 +486,22 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(forgeFailure));
     const repositories = folders.filter((folder) => folder.isGitRepository);
     if (repositories.length <= 1) return repositories[0]?.path ?? own;
+    const holding =
+      head === undefined
+        ? []
+        : yield* Effect.filter(repositories, (folder) =>
+            gitWorkflow.listLocalBranchNames(folder.path).pipe(
+              Effect.map((names) => names.includes(head)),
+              Effect.orElseSucceed(() => false),
+            ),
+          );
+    if (holding.length === 1) return holding[0]!.path;
     return yield* new PullRequestForgeError({
       detail: `This project's folder is not a repository and holds several (${repositories
         .map((folder) => folder.name)
-        .join(", ")}), so pull_request_create cannot tell which one to open a PR from.`,
+        .join(
+          ", ",
+        )}), so pull_request_create cannot tell which one to open a PR from. Pass head as a branch only one of them has.`,
     });
   });
 
@@ -684,12 +714,40 @@ const make = Effect.gen(function* () {
     return comments.map((comment) => placed.get(comment)!);
   });
 
+  const projectRemoteUnresolved = new PullRequestForgeError({
+    detail:
+      "This thread's project has no recognised remote. Pass repository as owner/repo of a repository this project tracks.",
+  });
+
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
     const thread = yield* requireThread(PullRequestForgeError, undefined);
     const project = yield* projectOf(thread, PullRequestForgeError);
     if (project === undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
+    }
+    // A repository named by URL is on that URL's host. One another registered project holds is on
+    // that project's host and forge.
+    // The key is spelled as the forge spells project keys: Azure DevOps keeps `.git` in a name.
+    const remoteKey =
+      input.repository === undefined || parseGitRemoteRepository(input.repository) === null
+        ? null
+        : sourceControlDefinitions.repositoryKeyFromRemote(input.repository);
+    const [remoteHost, ...remotePath] = remoteKey?.split("/") ?? [];
+    const remote =
+      remoteHost === undefined || remotePath.length === 0
+        ? null
+        : { host: remoteHost, path: remotePath.join("/") };
+    const repository = remote?.path ?? input.repository;
+    let holder = project;
+    if (input.number !== undefined && repository !== undefined) {
+      const known = yield* projects
+        .listShells()
+        .pipe(Effect.mapError((cause) => new PullRequestForgeError({ cause })));
+      holder =
+        (remote === null
+          ? projectHoldingRepository(known, repository, project)
+          : projectForPullRequest(known, { host: remote.host, repository }, project)) ?? project;
     }
     // Status sync sets branchPullRequest later, so a PR this thread just opened counts too,
     // unless it is another branch's.
@@ -708,14 +766,27 @@ const make = Effect.gen(function* () {
         : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
     const named =
       input.number !== undefined
-        ? { number: input.number, repository: input.repository ?? branchRepository }
+        ? { number: input.number, repository: repository ?? branchRepository, host: remote?.host }
         : branchPullRequest === null
           ? null
           : { number: branchPullRequest.number, repository: branchPullRequest.repository };
     if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, project);
+    // resolveTarget's errors suggest url and host, which these tools do not take.
+    const target = yield* resolveTarget(named, holder).pipe(
+      Effect.catchTags({
+        PullRequestTargetIncompleteError: () => Effect.fail(projectRemoteUnresolved),
+        PullRequestHostRequiredError: () => Effect.fail(projectRemoteUnresolved),
+        PullRequestUrlUnavailableError: () =>
+          Effect.fail(
+            new PullRequestForgeError({
+              detail:
+                "This thread's project is on a forge whose pull request links are unknown, so its pull requests cannot be read here.",
+            }),
+          ),
+      }),
+    );
     const ref: PullRequestRef = {
-      projectId: project.id,
+      projectId: holder.id,
       host: target.host,
       repository: target.repository,
       number: target.number,
@@ -1238,7 +1309,7 @@ const make = Effect.gen(function* () {
         if (project === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
-        const cwd = yield* pullRequestCwd(thread, project);
+        const cwd = yield* pullRequestCwd(thread, project, input.head);
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
