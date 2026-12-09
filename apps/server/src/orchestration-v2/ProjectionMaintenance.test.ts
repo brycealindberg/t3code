@@ -566,6 +566,17 @@ it.effect("a deletion's failed subtree stop gets more passes, then stops holding
     assert.deepEqual(yield* stop, [{ status: "pending", attempt_count: 5 }]);
     assert.isAbove(yield* contentRowCount(deleted.id), 0);
 
+    const lastRetry = ProjectionMaintenance.DELETION_STOP_MAX_ATTEMPTS - 1;
+    yield* sql`
+      UPDATE orchestration_v2_effect_outbox
+      SET status = 'failed', attempt_count = ${lastRetry}
+      WHERE effect_id = 'effect:failed-stop'
+    `;
+    assert.equal(yield* maintenance.purgeDeletedThread(deleted.id), 0);
+    yield* maintenance.pruneEventStore();
+    assert.deepEqual(yield* stop, [{ status: "pending", attempt_count: lastRetry }]);
+    assert.isAbove(yield* contentRowCount(deleted.id), 0);
+
     yield* sql`
       UPDATE orchestration_v2_effect_outbox
       SET status = 'failed', attempt_count = ${ProjectionMaintenance.DELETION_STOP_MAX_ATTEMPTS},
