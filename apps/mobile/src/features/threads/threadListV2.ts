@@ -389,7 +389,7 @@ export function getThreadListV2SectionRows(input: ThreadListV2SectionInput): {
   const ordered =
     input.section === "pinned"
       ? sortPinnedThreadsByOrderKey(threads)
-      : sortActiveThreadsByOrderKey(threads);
+      : sortActiveThreadsByOrderKey(threads, undefined, visible);
   if (input.section !== "active" || validCustomGroupIds === null)
     return { ordered, listed: ordered };
   return {
@@ -410,7 +410,8 @@ export function getThreadListV2OrderedSection(
     input.pendingOrder?.section === input.section
       ? reconcilePendingThreadOrder(input.pendingOrder, ordered)
       : null;
-  return applyPendingThreadOrder(listed, input.section, pending);
+  // Moves plan against the visible order, which keeps group members together.
+  return [...adjacentGroupMembers(applyPendingThreadOrder(listed, input.section, pending))];
 }
 
 export function getThreadListV2ArrangementSections(
