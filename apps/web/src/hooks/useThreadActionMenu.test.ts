@@ -35,7 +35,7 @@ function recordEffect(action: string) {
   state.completed.resolve();
 }
 
-vi.mock("../components/CustomSnoozeDialog", () => ({ requestCustomSnooze: vi.fn() }));
+vi.mock("../components/customSnoozeDialogStore", () => ({ requestCustomSnooze: vi.fn() }));
 vi.mock("../components/sidebar/CustomGroupNameDialog", () => ({
   requestCustomGroupName: vi.fn(),
 }));
@@ -46,6 +46,12 @@ vi.mock("./useSidebarCustomGroups", () => ({
     assignThreads: vi.fn(),
     createGroup: vi.fn(),
   }),
+}));
+vi.mock("../components/ThreadGroupDialog", () => ({
+  joinableGroups: () => [],
+  openThreadGroupDialog: vi.fn(),
+  ungrouped: vi.fn(),
+  useSetThreadGroups: () => vi.fn(),
 }));
 vi.mock("react", () => ({
   useCallback: (callback: unknown) => callback,

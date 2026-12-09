@@ -1,375 +1,175 @@
+import { resolveSidebarRowLayout, type SidebarRowLayout } from "../threadRowLayout.ts";
+import type { ThreadGroup } from "@t3tools/contracts";
 import {
-  MAX_SIDEBAR_THREAD_GROUPS,
-  MAX_SIDEBAR_THREAD_GROUP_NAME_LENGTH,
-  type SidebarThreadGroup,
-} from "@t3tools/contracts";
-
-import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
+  legacyThreadPullRequestKey,
+  resolveThreadCurrentPullRequestLink,
+  threadPullRequestKeyOf,
+  visibleThreadPullRequests,
+} from "../threadPullRequests.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
-import { toSortableTimestamp } from "./threadSort.ts";
-import {
-  hasUnseenCompletion,
-  resolveEffectiveThreadLastVisitedAt,
-  resolveThreadListRowStatus,
-  resolveThreadStatusBucket,
-  type ThreadStatusBucketInput,
-  type ThreadStatusFilterBucket,
-} from "./threadStatus.ts";
 
-const SIDEBAR_CUSTOM_GROUP_SECTION_PREFIX = "custom-group:" as const;
+type Grouped = { readonly group?: ThreadGroup | null | undefined };
 
-export type SidebarCustomGroupSection = `${typeof SIDEBAR_CUSTOM_GROUP_SECTION_PREFIX}${string}`;
-
-export interface SidebarThreadGroupState {
-  readonly groups: ReadonlyArray<SidebarThreadGroup>;
-  readonly assignments: Readonly<Record<string, string>>;
+export function threadGroups<T extends Grouped>(threads: readonly T[]) {
+  const groups = new Map<string, T[]>();
+  for (const thread of threads) {
+    if (!thread.group) continue;
+    const members = groups.get(thread.group.id);
+    if (members) members.push(thread);
+    else groups.set(thread.group.id, [thread]);
+  }
+  return groups;
 }
 
-export type CustomGroupStatusDot = "attention" | "failed" | "unread" | "working" | null;
-
-export function sidebarCustomGroupSection(groupId: string): SidebarCustomGroupSection {
-  return `${SIDEBAR_CUSTOM_GROUP_SECTION_PREFIX}${groupId}`;
-}
-
-export function customGroupIdFromSection(section: string): string | null {
-  if (!section.startsWith(SIDEBAR_CUSTOM_GROUP_SECTION_PREFIX)) return null;
-  const groupId = section.slice(SIDEBAR_CUSTOM_GROUP_SECTION_PREFIX.length);
-  return groupId.length > 0 ? groupId : null;
-}
-
-export function normalizeSidebarThreadGroupName(rawName: string): string | null {
-  const trimmed = rawName.trim();
-  if (trimmed.length === 0) return null;
-  return trimmed.slice(0, MAX_SIDEBAR_THREAD_GROUP_NAME_LENGTH).trim() || null;
-}
-
-function generateSidebarThreadGroupId(existingIds: ReadonlySet<string>): string {
-  if (
-    typeof globalThis.crypto !== "undefined" &&
-    typeof globalThis.crypto.getRandomValues === "function"
-  ) {
-    const bytes = new Uint8Array(8);
-    globalThis.crypto.getRandomValues(bytes);
-    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-    const candidate = `grp-${hex}`;
-    if (!existingIds.has(candidate)) {
-      return candidate;
+// Each block takes its highest member's position in the normal shelf order.
+export function adjacentGroupMembers<T extends Grouped>(threads: readonly T[]): readonly T[] {
+  const groups = threadGroups(threads);
+  if (groups.size === 0) return threads;
+  const result: T[] = [];
+  for (const thread of threads) {
+    if (!thread.group) result.push(thread);
+    else {
+      const members = groups.get(thread.group.id);
+      if (members) result.push(...members);
+      groups.delete(thread.group.id);
     }
   }
-  let suffix = existingIds.size + 1;
-  while (existingIds.has(`grp-${suffix}`)) {
-    suffix += 1;
-  }
-  return `grp-${suffix}`;
+  return result;
 }
 
-export function sanitizeSidebarThreadGroupState(input: {
-  readonly groups: unknown;
-  readonly assignments: unknown;
-}): SidebarThreadGroupState {
-  const groups: SidebarThreadGroup[] = [];
-  const seenIds = new Set<string>();
-  if (Array.isArray(input.groups)) {
-    for (const candidate of input.groups) {
-      if (groups.length >= MAX_SIDEBAR_THREAD_GROUPS) break;
-      if (typeof candidate !== "object" || candidate === null) continue;
-      const rawId = (candidate as { readonly id?: unknown }).id;
-      const rawName = (candidate as { readonly name?: unknown }).name;
-      if (typeof rawId !== "string" || typeof rawName !== "string") continue;
-      const id = rawId.trim().slice(0, 64);
-      const name = normalizeSidebarThreadGroupName(rawName);
-      if (id.length === 0 || name === null || seenIds.has(id)) continue;
-      seenIds.add(id);
-      groups.push({ id, name });
-    }
+// A pinned member keeps the whole group in Pinned. Snoozed and settled members are not passed in:
+// those decisions stay per thread.
+export function placePinnedGroups<T extends Grouped>(pinned: T[], active: T[]) {
+  const pinnedGroups = new Set<string>();
+  for (const thread of pinned) if (thread.group) pinnedGroups.add(thread.group.id);
+  if (pinnedGroups.size === 0) return;
+  const stay: T[] = [];
+  for (const thread of active.splice(0)) {
+    (thread.group && pinnedGroups.has(thread.group.id) ? pinned : stay).push(thread);
   }
-  const assignments: Record<string, string> = {};
-  if (
-    typeof input.assignments === "object" &&
-    input.assignments !== null &&
-    !Array.isArray(input.assignments)
-  ) {
-    for (const [threadKey, rawGroupId] of Object.entries(input.assignments)) {
-      const normalizedKey = threadKey.trim();
-      if (normalizedKey.length === 0 || typeof rawGroupId !== "string") continue;
-      const groupId = rawGroupId.trim();
-      if (!seenIds.has(groupId)) continue;
-      assignments[normalizedKey] = groupId;
-    }
-  }
-  return { groups, assignments };
+  active.push(...stay);
 }
 
-export function createSidebarThreadGroup(
-  state: SidebarThreadGroupState,
-  input: {
-    readonly id?: string | undefined;
-    readonly name: string;
-    readonly assignThreadKeys?: ReadonlyArray<string> | undefined;
-  },
-): { readonly state: SidebarThreadGroupState; readonly group: SidebarThreadGroup | null } {
-  const name = normalizeSidebarThreadGroupName(input.name);
-  if (name === null || state.groups.length >= MAX_SIDEBAR_THREAD_GROUPS) {
-    return { state, group: null };
+type GroupMember = Pick<
+  EnvironmentThreadShell,
+  | "environmentId"
+  | "projectId"
+  | "modelSelection"
+  | "pullRequests"
+  | "linkedPullRequest"
+  | "branchPullRequest"
+>;
+
+function pullRequestIdentity(thread: GroupMember) {
+  // Every shown link counts: a row with a second pull request shows a badge its sibling does not.
+  if (thread.pullRequests && resolveThreadCurrentPullRequestLink(thread.pullRequests)) {
+    return visibleThreadPullRequests(thread.pullRequests)
+      .map(threadPullRequestKeyOf)
+      .sort()
+      .join("\n");
   }
-  const existingIds = new Set(state.groups.map((group) => group.id));
-  const candidateId = input.id?.trim().slice(0, 64);
-  const id =
-    candidateId && candidateId.length > 0 && !existingIds.has(candidateId)
-      ? candidateId
-      : generateSidebarThreadGroupId(existingIds);
-  const group: SidebarThreadGroup = { id, name };
-  const nextAssignments = { ...state.assignments };
-  for (const threadKey of input.assignThreadKeys ?? []) {
-    const trimmed = threadKey.trim();
-    if (trimmed.length > 0) {
-      nextAssignments[trimmed] = id;
-    }
-  }
+  const legacy = thread.linkedPullRequest ?? thread.branchPullRequest;
+  return legacy ? threadPullRequestKeyOf(legacyThreadPullRequestKey(legacy)) : null;
+}
+
+/** The traits that differ between the members of a group. Rows show only these. */
+export interface GroupDifferences {
+  readonly environment: boolean;
+  readonly model: boolean;
+  readonly pullRequest: boolean;
+  readonly project: boolean;
+  /** Two or more traits differ, so they take a line under the title. */
+  readonly multiline: boolean;
+  readonly layout: SidebarRowLayout;
+}
+
+// One shared object for each combination, so a row re-renders only when its traits change.
+const DIFFERENCES: readonly GroupDifferences[] = Array.from({ length: 16 }, (_, mask) => {
+  const [environment, model, pullRequest, project] = [1, 2, 4, 8].map((bit) => (mask & bit) !== 0);
+  const multiline = Number(environment) + Number(model) + Number(pullRequest) > 1;
+  const top = [
+    ...(project ? ["projectIcon"] : []),
+    "title",
+    ...(pullRequest ? ["pullRequest"] : []),
+  ];
+  const detail = [...(environment ? ["environment:wide"] : []), ...(model ? ["agents"] : [])];
   return {
-    group,
-    state: {
-      groups: [...state.groups, group],
-      assignments: nextAssignments,
-    },
+    environment: environment!,
+    model: model!,
+    pullRequest: pullRequest!,
+    project: project!,
+    multiline,
+    // An item takes its first place, so a trait placed above is not hidden.
+    layout: resolveSidebarRowLayout({
+      top: multiline ? top : [...top, ...detail],
+      bottom: multiline ? detail : [],
+      keep: multiline ? ["bottom"] : [],
+      hidden: [
+        "projectIcon",
+        "projectName",
+        "environment",
+        "branch",
+        "terminals",
+        "subagents",
+        "pullRequest",
+        "issues",
+        "agents",
+        "time",
+      ],
+    }),
   };
+});
+
+export function groupDifferences<T extends GroupMember>(
+  members: readonly T[],
+  projectKey: (thread: T) => string,
+): GroupDifferences {
+  const first = members[0]!;
+  const pullRequest = pullRequestIdentity(first);
+  const differs = (same: (thread: T) => boolean) => members.some((thread) => !same(thread));
+  return DIFFERENCES[
+    (differs((t) => t.environmentId === first.environmentId) ? 1 : 0) |
+      (differs(
+        (t) =>
+          t.modelSelection.model === first.modelSelection.model &&
+          t.modelSelection.instanceId === first.modelSelection.instanceId,
+      )
+        ? 2
+        : 0) |
+      (differs((t) => pullRequestIdentity(t) === pullRequest) ? 4 : 0) |
+      (differs((t) => projectKey(t) === projectKey(first)) ? 8 : 0)
+  ]!;
 }
 
-export function renameSidebarThreadGroup(
-  state: SidebarThreadGroupState,
-  groupId: string,
-  rawName: string,
-): SidebarThreadGroupState {
-  const name = normalizeSidebarThreadGroupName(rawName);
-  if (name === null) return state;
-  let changed = false;
-  const groups = state.groups.map((group) => {
-    if (group.id !== groupId || group.name === name) return group;
-    changed = true;
-    return { ...group, name };
-  });
-  return changed ? { ...state, groups } : state;
+export interface ThreadGroupRow {
+  /** The group name and member count, on the first row of the group only. */
+  readonly heading: string | null;
+  readonly differences: GroupDifferences;
 }
 
-export function deleteSidebarThreadGroup(
-  state: SidebarThreadGroupState,
-  groupId: string,
-): SidebarThreadGroupState {
-  const groups = state.groups.filter((group) => group.id !== groupId);
-  if (groups.length === state.groups.length) return state;
-  const assignments = Object.fromEntries(
-    Object.entries(state.assignments).filter(([, assignedId]) => assignedId !== groupId),
-  );
-  return { groups, assignments };
+export function groupRowsEqual(a: ThreadGroupRow | undefined, b: ThreadGroupRow | undefined) {
+  return a === b || (a?.heading === b?.heading && a?.differences === b?.differences);
 }
 
-export function reorderSidebarThreadGroup(
-  state: SidebarThreadGroupState,
-  groupId: string,
-  direction: "up" | "down",
-): SidebarThreadGroupState {
-  const index = state.groups.findIndex((group) => group.id === groupId);
-  if (index === -1) return state;
-  const targetIndex = direction === "up" ? index - 1 : index + 1;
-  if (targetIndex < 0 || targetIndex >= state.groups.length) return state;
-  const groups = [...state.groups];
-  const [moved] = groups.splice(index, 1);
-  if (!moved) return state;
-  groups.splice(targetIndex, 0, moved);
-  return { ...state, groups };
-}
-
-export function moveSidebarThreadGroupTo(
-  state: SidebarThreadGroupState,
-  groupId: string,
-  targetGroupId: string,
-): SidebarThreadGroupState {
-  if (groupId === targetGroupId) return state;
-  const fromIndex = state.groups.findIndex((group) => group.id === groupId);
-  const toIndex = state.groups.findIndex((group) => group.id === targetGroupId);
-  if (fromIndex === -1 || toIndex === -1) return state;
-  const groups = [...state.groups];
-  const [moved] = groups.splice(fromIndex, 1);
-  if (!moved) return state;
-  groups.splice(toIndex, 0, moved);
-  return { ...state, groups };
-}
-
-export function assignThreadsToSidebarGroup(
-  state: SidebarThreadGroupState,
-  threadKeys: ReadonlyArray<string>,
-  groupId: string | null,
-): SidebarThreadGroupState {
-  if (threadKeys.length === 0) return state;
-  if (groupId !== null && !state.groups.some((group) => group.id === groupId)) {
-    return state;
-  }
-  const nextAssignments = { ...state.assignments };
-  let changed = false;
-  for (const rawKey of threadKeys) {
-    const threadKey = rawKey.trim();
-    if (threadKey.length === 0) continue;
-    if (groupId === null) {
-      if (Object.hasOwn(nextAssignments, threadKey)) {
-        delete nextAssignments[threadKey];
-        changed = true;
-      }
-    } else if (nextAssignments[threadKey] !== groupId) {
-      nextAssignments[threadKey] = groupId;
-      changed = true;
+// Native virtual lists render a heading with the first row so that shelf offsets
+// and swipe targets still refer to individual threads. `loaded` is every loaded thread of the
+// shelf when `threads` is one page of it: a group with members below the page counts as "3+".
+export function threadGroupRows(
+  threads: readonly EnvironmentThreadShell[],
+  loaded: readonly EnvironmentThreadShell[] = threads,
+) {
+  const rows = new Map<EnvironmentThreadShell, ThreadGroupRow>();
+  const loadedGroups = loaded === threads ? null : threadGroups(loaded);
+  for (const [id, members] of threadGroups(threads)) {
+    const differences = groupDifferences(members, (t) => `${t.environmentId}:${t.projectId}`);
+    const more = (loadedGroups?.get(id)?.length ?? 0) > members.length ? "+" : "";
+    for (const thread of members) {
+      rows.set(thread, {
+        heading:
+          thread === members[0] ? `${thread.group!.name}  ·  ${members.length}${more}` : null,
+        differences,
+      });
     }
   }
-  return changed ? { ...state, assignments: nextAssignments } : state;
-}
-
-export function ungroupAllThreadsInSidebarGroup(
-  state: SidebarThreadGroupState,
-  groupId: string,
-): SidebarThreadGroupState {
-  let changed = false;
-  const assignments: Record<string, string> = {};
-  for (const [threadKey, assignedId] of Object.entries(state.assignments)) {
-    if (assignedId === groupId) {
-      changed = true;
-      continue;
-    }
-    assignments[threadKey] = assignedId;
-  }
-  return changed ? { ...state, assignments } : state;
-}
-
-export function sidebarThreadGroupStatesEqual(
-  left: SidebarThreadGroupState,
-  right: SidebarThreadGroupState,
-): boolean {
-  if (left.groups.length !== right.groups.length) return false;
-  for (let index = 0; index < left.groups.length; index += 1) {
-    if (
-      left.groups[index]?.id !== right.groups[index]?.id ||
-      left.groups[index]?.name !== right.groups[index]?.name
-    ) {
-      return false;
-    }
-  }
-  const leftKeys = Object.keys(left.assignments);
-  const rightKeys = Object.keys(right.assignments);
-  if (leftKeys.length !== rightKeys.length) return false;
-  for (const key of leftKeys) {
-    if (left.assignments[key] !== right.assignments[key]) return false;
-  }
-  return true;
-}
-
-export type SortableCustomGroupThread = ThreadStatusBucketInput &
-  Pick<
-    EnvironmentThreadShell,
-    "environmentId" | "id" | "createdAt" | "updatedAt" | "unsettledAt" | "latestRun"
-  >;
-
-const CUSTOM_GROUP_BUCKET_RANK: Record<ThreadStatusFilterBucket, number> = {
-  attention: 0,
-  failed: 1,
-  done: 2,
-  idle: 3,
-  waiting: 4,
-  working: 5,
-};
-
-export interface SortCustomGroupThreadsOptions<T extends SortableCustomGroupThread> {
-  readonly now: string;
-  readonly lastVisitedAtByThreadKey?: Readonly<Record<string, string>> | undefined;
-  readonly includeSeenFailures?: boolean | undefined;
-  readonly isWorking?: ((thread: T) => boolean) | undefined;
-  readonly inboxReturnAt?: ((thread: T) => number | undefined) | undefined;
-}
-
-export function sortCustomGroupThreads<T extends SortableCustomGroupThread>(
-  threads: readonly T[],
-  options: SortCustomGroupThreadsOptions<T>,
-): T[] {
-  if (threads.length <= 1) return [...threads];
-  const metadata = new Map<T, { readonly rank: number; readonly timestamp: number }>();
-  for (const thread of threads) {
-    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-    const lastVisitedAt = resolveEffectiveThreadLastVisitedAt(
-      thread.lastVisitedAt,
-      options.lastVisitedAtByThreadKey?.[key],
-    );
-    let bucket = resolveThreadStatusBucket({
-      thread,
-      lastVisitedAt: lastVisitedAt ?? null,
-      now: options.now,
-      includeSeenFailures: options.includeSeenFailures ?? true,
-    });
-    if (
-      options.isWorking?.(thread) === true &&
-      bucket !== "attention" &&
-      bucket !== "failed" &&
-      bucket !== "waiting"
-    ) {
-      bucket = "working";
-    }
-    const timestamp = Math.max(
-      toSortableTimestamp(thread.createdAt) ?? 0,
-      toSortableTimestamp(thread.updatedAt) ?? 0,
-      toSortableTimestamp(thread.unsettledAt ?? undefined) ?? 0,
-      toSortableTimestamp(thread.latestRun?.requestedAt ?? undefined) ?? 0,
-      toSortableTimestamp(thread.latestRun?.completedAt ?? undefined) ?? 0,
-      options.inboxReturnAt?.(thread) ?? 0,
-    );
-    metadata.set(thread, {
-      rank: CUSTOM_GROUP_BUCKET_RANK[bucket],
-      timestamp,
-    });
-  }
-  return [...threads].sort((left, right) => {
-    const leftMeta = metadata.get(left)!;
-    const rightMeta = metadata.get(right)!;
-    return (
-      leftMeta.rank - rightMeta.rank ||
-      rightMeta.timestamp - leftMeta.timestamp ||
-      left.id.localeCompare(right.id) ||
-      left.environmentId.localeCompare(right.environmentId)
-    );
-  });
-}
-
-export function resolveCustomGroupStatusDot<
-  T extends ThreadStatusBucketInput & Pick<EnvironmentThreadShell, "environmentId" | "id">,
->(
-  threads: readonly T[],
-  options: {
-    readonly lastVisitedAtByThreadKey?: Readonly<Record<string, string>> | undefined;
-    readonly now: string;
-  },
-): CustomGroupStatusDot {
-  let hasFailed = false;
-  let hasUnread = false;
-  let hasWorking = false;
-  for (const thread of threads) {
-    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-    const lastVisitedAt = resolveEffectiveThreadLastVisitedAt(
-      thread.lastVisitedAt,
-      options.lastVisitedAtByThreadKey?.[key],
-    );
-    const bucket = resolveThreadStatusBucket({
-      thread,
-      lastVisitedAt: lastVisitedAt ?? null,
-      now: options.now,
-      includeSeenFailures: false,
-    });
-    if (bucket === "attention") return "attention";
-    const rowStatus = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
-    if (rowStatus === "limited") return "attention";
-    if (rowStatus === "failed") hasFailed = true;
-    else if (rowStatus === "ready" && hasUnseenCompletion({ ...thread, lastVisitedAt })) {
-      hasUnread = true;
-    } else if (rowStatus === "working" || rowStatus === "preparing") {
-      hasWorking = true;
-    }
-  }
-  if (hasFailed) return "failed";
-  if (hasUnread) return "unread";
-  if (hasWorking) return "working";
-  return null;
+  return rows;
 }

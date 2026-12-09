@@ -10,7 +10,7 @@ import {
   sidebarThreadGroupStatesEqual,
   ungroupAllThreadsInSidebarGroup,
   type SidebarThreadGroupState,
-} from "@t3tools/client-runtime/state/thread-groups";
+} from "@t3tools/client-runtime/state/sidebar-custom-groups";
 import {
   type EnvironmentId,
   type ServerSettings,
@@ -21,11 +21,11 @@ import { msg, useMessages } from "gt-react-native";
 import { useMemo } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
-import type { SavedRemoteConnection } from "../../lib/connection";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { savedConnectionsByIdAtom } from "../../state/use-remote-environment-registry";
 
 interface PendingMobileCustomGroupWrite {
   readonly token: number;
@@ -53,14 +53,15 @@ function hasCustomGroupEntries(state: SidebarThreadGroupState): boolean {
   return state.groups.length > 0 || Object.keys(state.assignments).length > 0;
 }
 
-export function useMobileCustomThreadGroups(
-  savedConnectionsById: Readonly<Record<string, SavedRemoteConnection>>,
-) {
+// Only the first saved environment's id, so host reconnects don't re-render the list.
+const primaryEnvironmentIdAtom = Atom.make((get): EnvironmentId | null => {
+  const connections = Object.values(get(savedConnectionsByIdAtom));
+  return connections[0]?.environmentId ?? null;
+}).pipe(Atom.withLabel("mobile:custom-thread-groups-primary-environment"));
+
+export function useMobileCustomThreadGroups() {
   const m = useMessages();
-  const primaryEnvironmentId = useMemo<EnvironmentId | null>(() => {
-    const connections = Object.values(savedConnectionsById);
-    return connections[0]?.environmentId ?? null;
-  }, [savedConnectionsById]);
+  const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
 
   const primarySettings = useAtomValue(
     primaryEnvironmentId === null
