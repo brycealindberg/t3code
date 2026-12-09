@@ -1574,7 +1574,10 @@ const make = Effect.gen(function* () {
         let finished = 0;
         // Whatever the project put at a skipped path also stands for the repositories inside it.
         const skipped: string[] = [];
-        const optional = new Set(taskPlan.optionalRepositories ?? []);
+        const everyRepositoryRequired = input.checkout !== undefined;
+        const optional = new Set(
+          everyRepositoryRequired ? [] : (taskPlan.optionalRepositories ?? []),
+        );
         const leftOut: Array<{ name: string; path: string; detail: string }> = [];
         let firstLeftOutCause: Cause.Cause<TaskFolderError> | undefined;
         // A repository inside another waits for the one that holds it.

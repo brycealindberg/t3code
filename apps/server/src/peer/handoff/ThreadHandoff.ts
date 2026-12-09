@@ -1190,8 +1190,13 @@ const make = Effect.gen(function* () {
           Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot),
           Effect.orElseSucceed(() => undefined),
         ));
+      const movesAsFolderOfRepositories = nestedRepositories(records.thread).pipe(
+        Effect.map((folder) => folder !== null),
+        Effect.orElseSucceed(() => true),
+      );
       // The move would refuse it once accepted, so no destination is offered.
-      const notGit = cwd !== undefined && !(yield* git.canPack(cwd));
+      const notGit =
+        cwd !== undefined && !(yield* git.canPack(cwd)) && !(yield* movesAsFolderOfRepositories);
       return yield* Effect.forEach(
         listed,
         (link) =>
