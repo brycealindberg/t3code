@@ -39,7 +39,6 @@ import {
   threadArrangementOpenAtom,
 } from "../../state/thread-order";
 import { queuedThreadKeysAtom } from "../../state/use-thread-outbox";
-import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useThreadListActions } from "../home/useThreadListActions";
 import {
   createThreadMovePlanner,
@@ -205,8 +204,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const holdingRows = useAtomValue(steadyShellsHoldingAtom);
   const { moveThread } = useThreadListActions();
   const { workingShelfEnabled, boringSidebarEnabled } = useThreadListV2ShelfPreferences();
-  const { savedConnectionsById } = useSavedRemoteConnections();
-  const threadGroups = useMobileCustomThreadGroups(savedConnectionsById);
+  const threadGroups = useMobileCustomThreadGroups();
   const { groups: customGroups, assignments: threadGroupByThreadKey } = threadGroups;
   const now = useThreadListNow(threads);
   const [expanded, setExpanded] = useState({ snoozed: false, settled: false });

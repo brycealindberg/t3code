@@ -53,10 +53,7 @@ import {
 } from "../../state/use-pending-new-tasks";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { useWorkspaceState } from "../../state/workspace";
-import {
-  useSavedEnvironmentLabels,
-  useSavedRemoteConnections,
-} from "../../state/use-remote-environment-registry";
+import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import {
   useThreadListProjectFolders,
   useThreadListV2,
@@ -188,7 +185,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const environmentLabelsById = useSavedEnvironmentLabels();
-  const { savedConnectionsById } = useSavedRemoteConnections();
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const sidebarScrollGesture = useNativeGesture();
   const threadListActions = useThreadListActions();
@@ -369,7 +365,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
-  const customGroups = useMobileCustomThreadGroups(savedConnectionsById);
+  const customGroups = useMobileCustomThreadGroups();
   const pendingOrder = usePendingThreadOrder();
   const {
     layout: threadListV2Layout,

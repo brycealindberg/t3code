@@ -52,10 +52,7 @@ import {
 import { EmptyState } from "../../components/ui/EmptyState";
 import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspaceModel";
-import {
-  useSavedEnvironmentLabels,
-  useSavedRemoteConnections,
-} from "../../state/use-remote-environment-registry";
+import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { nativeHeaderScrollEdgeEffects } from "../../native/scrollEdgeEffects";
@@ -530,8 +527,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
-  const { savedConnectionsById } = useSavedRemoteConnections();
-  const customGroups = useMobileCustomThreadGroups(savedConnectionsById);
+  const customGroups = useMobileCustomThreadGroups();
   const pendingOrder = usePendingThreadOrder();
   const {
     layout: threadListV2Layout,
