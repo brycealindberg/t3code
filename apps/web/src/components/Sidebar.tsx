@@ -428,13 +428,18 @@ function SidebarSortableContext({
   settledOrder,
   settledExpanded,
   settledVisibleCount,
-  expandedCustomGroupIds,
+  expandedCustomGroupKey,
   routeThreadKey,
   snoozedThreadCount,
 }: Required<
-  Omit<Parameters<typeof createSidebarSortingStrategy>[0], "cardHeight" | "slimHeight">
+  Omit<
+    Parameters<typeof createSidebarSortingStrategy>[0],
+    "cardHeight" | "slimHeight" | "expandedCustomGroupIds"
+  >
 > & {
   children: ReactNode;
+  /** The expanded custom group ids joined by NUL, so the strategy only changes with them. */
+  expandedCustomGroupKey: string;
 }) {
   const strategy = createSidebarSortingStrategy({
     items,
@@ -442,7 +447,9 @@ function SidebarSortableContext({
     settledOrder,
     settledExpanded,
     settledVisibleCount,
-    expandedCustomGroupIds,
+    expandedCustomGroupIds: new Set(
+      expandedCustomGroupKey === "" ? [] : expandedCustomGroupKey.split("\0"),
+    ),
     routeThreadKey,
     snoozedThreadCount,
   });
@@ -2821,11 +2828,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     dragState === null
       ? NO_DRAGGED_ORDER
       : resolveDraggedSettledOrder(dragState, threadByKey, settledThreads);
-  const expandedCustomGroupIds = new Set(
-    visibleCustomGroupSections
-      .filter((section) => section.expanded)
-      .map((section) => section.group.id),
-  );
+  const expandedCustomGroupKey = visibleCustomGroupSections
+    .filter((section) => section.expanded)
+    .map((section) => section.group.id)
+    .join("\0");
   const operableEnvironments = useEnvironmentsWithScope(
     connectedEnvironmentIds.map((environmentId) => ({ environmentId })),
     AuthOrchestrationOperateScope,
@@ -4622,7 +4628,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 settledOrder={draggedSettledOrder}
                 settledExpanded={settledShelfExpanded}
                 settledVisibleCount={settledVisibleCount}
-                expandedCustomGroupIds={expandedCustomGroupIds}
+                expandedCustomGroupKey={expandedCustomGroupKey}
                 routeThreadKey={routeRowThreadKey}
                 snoozedThreadCount={snoozedThreads.length}
               >
