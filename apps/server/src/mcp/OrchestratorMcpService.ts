@@ -94,6 +94,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -122,6 +123,7 @@ import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTit
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { assertNotLinked } from "./linkOrigin.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -3150,6 +3152,13 @@ const make = Effect.gen(function* () {
           : readTask(scope, taskId, false, true);
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
+      const sameProject = targetProjectId === parent.thread.projectId;
+      if (!sameProject) {
+        yield* assertNotLinked({ scope, caller: parent.thread }, "delegate to another project");
+      }
+      const targetProject =
+        input.target?.projectId !== undefined ? yield* requireProject(targetProjectId) : undefined;
       const parentRun =
         ThreadManagementService.latestActiveRun(parent) ??
         (yield* backgroundSubagentRun(scope, parent.thread.id));
@@ -3170,30 +3179,40 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
-      const sameProject = targetProjectId === parent.thread.projectId;
-      const targetProject =
-        input.target?.projectId !== undefined && !isRetryOfAcceptedDelegation
-          ? yield* requireProject(targetProjectId)
-          : undefined;
+      const committedChild = isRetryOfAcceptedDelegation
+        ? yield* threadManagement
+            .getThreadShell(IdAllocator.derive.delegatedTaskThread({ commandId }))
+            .pipe(Effect.mapError(threadManagementFailure))
+        : null;
+      if (isRetryOfAcceptedDelegation && committedChild === null) {
+        return yield* failure(
+          "orchestration_error",
+          "The accepted delegated task's child thread was not found.",
+        );
+      }
       const worktreePath = sameProject ? parent.thread.worktreePath : null;
       const branch = sameProject ? parent.thread.branch : null;
-      const cwd =
-        worktreePath ??
-        targetProject?.workspaceRoot ??
-        (yield* workspaceCwd({ projectId: targetProjectId, worktreePath }));
-      const target = yield* resolveTargetRechecking({
-        parent,
-        target: input.target,
-        projectId: targetProjectId,
-        providers: yield* loadProviders,
-        cwd,
-        ...(!sameProject && !isRetryOfAcceptedDelegation && cwd !== undefined
-          ? { scanCwd: cwd }
-          : {}),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-      });
+      const target =
+        committedChild === null
+          ? yield* Effect.gen(function* () {
+              const cwd =
+                worktreePath ??
+                targetProject?.workspaceRoot ??
+                (yield* workspaceCwd({ projectId: targetProjectId, worktreePath }));
+              return yield* resolveTargetRechecking({
+                parent,
+                target: input.target,
+                projectId: targetProjectId,
+                providers: yield* loadProviders,
+                cwd,
+                ...(!sameProject && cwd !== undefined ? { scanCwd: cwd } : {}),
+              });
+            })
+          : {
+              modelSelection: committedChild.modelSelection,
+              // Receipt replays start no work; only the parent-mode ceiling applies.
+              supportedRuntimeModes: undefined,
+            };
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3231,14 +3250,54 @@ const make = Effect.gen(function* () {
         };
       } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
         const project = targetProject ?? (yield* requireProject(targetProjectId));
+        let revision = "HEAD";
+        if (!sameProject) {
+          const unresolvedDefaultBranch = () =>
+            failure("invalid_request", "Unable to resolve the target project's default branch.");
+          const remotes = yield* gitDriver
+            .execute({
+              operation: "OrchestratorMcpService.delegateTask",
+              cwd: project.workspaceRoot,
+              args: ["remote"],
+            })
+            .pipe(Effect.mapError(unresolvedDefaultBranch));
+          if (remotes.stdout.trim() !== "") {
+            const defaultRef = yield* gitDriver
+              .resolvePrimaryRemoteName(project.workspaceRoot)
+              .pipe(
+                Effect.flatMap((remote) =>
+                  gitDriver
+                    .resolveDefaultBranchName(project.workspaceRoot, remote)
+                    .pipe(
+                      Effect.map((defaultBranch) =>
+                        defaultBranch === null ? null : `refs/remotes/${remote}/${defaultBranch}`,
+                      ),
+                    ),
+                ),
+                Effect.mapError(unresolvedDefaultBranch),
+              );
+            if (defaultRef === null) {
+              return yield* failure(
+                "invalid_request",
+                "The target project's default branch was not found.",
+              );
+            }
+            revision = defaultRef;
+          }
+        }
         const base = yield* gitDriver
           .resolveCommit({
             cwd: worktreePath ?? project.workspaceRoot,
-            revision: "HEAD",
+            revision,
           })
           .pipe(
             Effect.mapError(() =>
-              failure("invalid_request", "Unable to resolve the source checkout commit."),
+              failure(
+                "invalid_request",
+                sameProject
+                  ? "Unable to resolve the source checkout commit."
+                  : "Unable to resolve the target default branch commit.",
+              ),
             ),
           );
         // Launch preparation creates the worktree from the project root, so a

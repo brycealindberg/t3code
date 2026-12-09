@@ -129,7 +129,7 @@ export const OrchestratorMcpTarget = Schema.Struct({
   projectId: Schema.optional(
     ProjectId.annotate({
       description:
-        "Registered project for delegate_task. Defaults to yours locally or its matching repo remotely.",
+        "Project locally or on `environmentId`. Defaults: parent project locally; matching repository remotely. Another local project: worktree uses its cached primary-remote default branch (no fetch; HEAD if no remote); shared uses its root.",
     }),
   ),
 });

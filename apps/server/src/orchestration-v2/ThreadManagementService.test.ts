@@ -223,6 +223,42 @@ it.effect(
   },
 );
 
+it.effect(
+  "hasReceipt counts an accepted receipt as a replay and a rejected one as new work",
+  () => {
+    const threadId = ThreadId.make("thread:thread-management:chokepoint");
+    const acceptedCommandId = CommandId.make("command:thread-management:chokepoint-accepted");
+    const rejectedCommandId = CommandId.make("command:thread-management:chokepoint-rejected");
+    const layerTest = layerDispatchChokepointTest(ServerSettings.layerTest())([]);
+
+    return Effect.gen(function* () {
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      yield* receipts.insertIfAbsent({
+        commandId: acceptedCommandId,
+        threadId,
+        commandType: "message.dispatch",
+        acceptedAt: yield* DateTime.now,
+        resultSequence: 1,
+        status: "accepted",
+        error: null,
+      });
+      yield* receipts.insertIfAbsent({
+        commandId: rejectedCommandId,
+        threadId,
+        commandType: "message.dispatch",
+        acceptedAt: yield* DateTime.now,
+        resultSequence: 2,
+        status: "rejected",
+        error: "rejected",
+      });
+
+      expect(yield* threads.hasReceipt(acceptedCommandId)).toBe(true);
+      expect(yield* threads.hasReceipt(rejectedCommandId)).toBe(false);
+    }).pipe(Effect.provide(layerTest));
+  },
+);
+
 it.effect.each([
   { label: "fails a send that starts a turn", running: false },
   { label: "still steers a running turn", running: true },

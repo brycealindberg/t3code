@@ -1142,6 +1142,7 @@ it.effect("prepares and controls a local task in its target project from a Gener
         ProjectStore.layer.pipe(Layer.provide(harness.layer)),
         NodeCrypto.layer,
         Layer.mock(GitVcsDriver.GitVcsDriver)({
+          execute: () => Effect.succeed({ stdout: "" } as never),
           resolveCommit: ({ cwd, revision }) =>
             Effect.sync(() => {
               assert.equal(cwd, otherProject.workspaceRoot);
