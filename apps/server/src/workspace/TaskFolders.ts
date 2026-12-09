@@ -1670,6 +1670,11 @@ const make = Effect.gen(function* () {
         ) {
           return yield* Effect.failCause(firstLeftOutCause);
         }
+        const planOrder = taskPlan.repositories.map((repository) => repository.path);
+        created.sort(
+          (left, right) =>
+            planOrder.indexOf(left.repositoryPath) - planOrder.indexOf(right.repositoryPath),
+        );
         yield* linkAliases(empty, taskPlan.aliases, created);
         const taskFolder = current();
         yield* store.put(taskFolder);

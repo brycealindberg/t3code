@@ -492,6 +492,44 @@ it.live("adds a repository on the branch of the first checkout that is on one", 
   ),
 );
 
+it.live("keeps the plan's repository order when a later checkout finishes first", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(api, web);
+      const plan = yield* taskFolders.plan({
+        projectId,
+        repositories: [{ path: api }, { path: web }],
+      });
+      assert.isNotNull(plan);
+      const webCheckedOut = yield* Deferred.make<void>();
+      const { taskFolder } = yield* taskFolders.create({
+        plan: plan!,
+        branch: "feature",
+        projectStart: { refName: "main", baseRefName: "main" },
+        startFromOrigin: false,
+        projectCommands: "permitted",
+        checkout: (moved, worktreePath) =>
+          moved.path === api
+            ? Deferred.await(webCheckedOut).pipe(
+                Effect.andThen(onOwnBranch(run)(moved, worktreePath)),
+              )
+            : onOwnBranch(run)(moved, worktreePath).pipe(
+                Effect.tap(() => Deferred.succeed(webCheckedOut, undefined)),
+              ),
+      });
+      assert.deepEqual(
+        taskFolder.repositories.map((entry) => entry.name),
+        ["api", "web"],
+      );
+    }),
+  ),
+);
+
 it.live(
   "adds a repository to an ordinary folder on the thread's branch when its first checkout is on none",
   () =>
