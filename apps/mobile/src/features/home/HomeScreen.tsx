@@ -6,6 +6,7 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
+import type { ThreadMoveOptions } from "./useThreadListActions";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { THREAD_LIST_ROW_LAYOUT } from "../threads/threadListAnimations";
@@ -15,8 +16,8 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import type { ThreadStatusFilterBucket } from "@t3tools/client-runtime/state/thread-status";
 import type { ThreadSelectionState } from "@t3tools/client-runtime/state/thread-selection";
+import type { ThreadStatusFilterBucket } from "@t3tools/client-runtime/state/thread-status";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -81,8 +82,8 @@ import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout } from "../threads/thread-row-layout";
 import {
-  ThreadListV2CustomGroupHeader,
   renderThreadListV2ProjectFolderRow,
+  ThreadListV2CustomGroupHeader,
   ThreadListV2PendingRow,
   ThreadListV2Row,
   ThreadListV2SettledShelfHeader,
@@ -185,6 +186,7 @@ interface HomeScreenProps {
   readonly onMoveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
+    options?: ThreadMoveOptions,
   ) => Promise<boolean>;
   readonly onRenameThread: (thread: EnvironmentThreadShell) => void;
   readonly onRegenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -878,7 +880,9 @@ export function HomeScreen(props: HomeScreenProps) {
         onPinThread={handlePinThread}
         onUnpinThread={handleUnpinThread}
         onSetThreadAutoSettle={handleSetThreadAutoSettle}
-        onMoveThread={handleMoveThread}
+        onMoveThread={(targetThread, direction) =>
+          handleMoveThread(targetThread, direction, { groups: customGroups })
+        }
         onSwipeableClose={handleSwipeableClose}
         onSwipeableWillOpen={handleSwipeableWillOpen}
         simultaneousSwipeGesture={homeScrollGesture}

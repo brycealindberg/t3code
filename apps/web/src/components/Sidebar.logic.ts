@@ -363,42 +363,35 @@ export function resolveSidebarDropTarget(
     const next = items[overIndex + 1];
     if (!inGroup(next, over.group) || (next?.kind === "thread" && next.hidden)) at += 1;
   }
-  // Custom sidebar groups sit between Pinned and the divider. With any of them listed, the
-  // divider itself is the top of Active.
-  const hasCustomGroupTargets = items.some(
-    (item) =>
-      item.kind === "marker" &&
-      (customGroupIdFromMarker(item.marker) !== null || item.marker === "new-custom-group-drop"),
+  let section: SidebarDropTargetSection = sectionAtSidebarSlot(
+    [...rest.slice(0, at), ...block, ...rest.slice(at)],
+    at,
   );
-  if (
-    active.kind === "thread" &&
-    over.kind === "marker" &&
-    over.marker === "pinned-divider" &&
-    hasCustomGroupTargets
-  ) {
-    at = rest.findIndex((item) => item.kind === "marker" && item.marker === "pinned-divider") + 1;
+  if (active.kind === "thread") {
+    const overCustomGroupId =
+      over.kind === "marker"
+        ? customGroupIdFromMarker(over.marker)
+        : customGroupIdFromSection(over.section);
+    if (over.kind === "marker" && over.marker === "new-custom-group-drop") {
+      section = "new-custom-group";
+    } else if (overCustomGroupId !== null) {
+      section = sidebarCustomGroupSection(overCustomGroupId);
+    } else if (
+      over.kind === "marker" &&
+      over.marker === "pinned-divider" &&
+      items.some(
+        (item) =>
+          item.kind === "marker" &&
+          (customGroupIdFromMarker(item.marker) !== null ||
+            item.marker === "new-custom-group-drop"),
+      )
+    ) {
+      // Custom groups sit between Pinned and the Active label, so the label always means Active.
+      section = "active";
+      at = rest.findIndex((item) => item.kind === "marker" && item.marker === "pinned-divider") + 1;
+    }
   }
   const moved = [...rest.slice(0, at), ...block, ...rest.slice(at)];
-  const overCustomGroupId =
-    over.kind === "marker"
-      ? customGroupIdFromMarker(over.marker)
-      : customGroupIdFromSection(over.section);
-  const section: SidebarDropTargetSection =
-    active.kind === "thread" && over.kind === "marker" && over.marker === "new-custom-group-drop"
-      ? "new-custom-group"
-      : active.kind === "thread" && overCustomGroupId !== null
-        ? sidebarCustomGroupSection(overCustomGroupId)
-        : sectionAtSidebarSlot(moved, at);
-  if (section === "new-custom-group" || customGroupIdFromSection(section) !== null) {
-    if (active.kind === "group") return null;
-    return {
-      section: section as SidebarCustomGroupSection | "new-custom-group",
-      pinnedOrder: [],
-      activeOrder: [],
-      rows: [],
-      group: null,
-    };
-  }
   if (section === "working" || section === "snoozed") return null;
   if (active.kind === "group" && (section !== active.section || section === "settled")) return null;
   const pinnedOrder: string[] = [];
@@ -422,6 +415,8 @@ export function resolveSidebarDropTarget(
       continue;
     }
     if (currentSection !== "pinned" && currentSection !== "active") continue;
+    // A thread dropped on a custom group's heading lands next to it, outside the group's rows.
+    if (item.key === activeKey && section !== currentSection) continue;
     (currentSection === "pinned" ? pinnedRows : activeRows).push(item.key);
     if (item.kind === "thread")
       (currentSection === "pinned" ? pinnedOrder : activeOrder).push(item.key);
@@ -431,7 +426,9 @@ export function resolveSidebarDropTarget(
   const after = moved[at + block.length];
   const own = active.kind === "group" ? active.group : (active.group ?? null);
   const group =
-    active.kind === "group" || section === "settled" || overIndex === activeIndex
+    active.kind === "group" ||
+    (section !== "pinned" && section !== "active") ||
+    overIndex === activeIndex
       ? own
       : before?.kind === "group"
         ? before.group
@@ -476,7 +473,7 @@ export function resolveSidebarDropTarget(
     activeOrder,
     rows: section === "pinned" ? pinnedRows : section === "active" ? activeRows : [],
     group,
-    ...(listsGroup && section !== "settled"
+    ...(listsGroup && (section === "pinned" || section === "active")
       ? {
           bounds: {
             before:
@@ -492,7 +489,7 @@ export function resolveSidebarDropTarget(
   };
 }
 
-export type SidebarThreadDropPlan =
+type SidebarThreadDropPlan =
   | { readonly kind: "none" }
   | {
       readonly kind: "reorder-pinned";
@@ -507,7 +504,7 @@ export type SidebarThreadDropPlan =
     }
   | {
       readonly kind: "move-active";
-      readonly order: readonly string[];
+      readonly order: readonly string[] | null;
       readonly assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>;
       readonly unpin: boolean;
       readonly unsettle: boolean;
@@ -778,7 +775,7 @@ export function planSidebarThreadDrop(input: {
         return ungroup
           ? {
               kind: "move-active",
-              order,
+              order: null,
               assignments: [],
               unpin: activePinned,
               unsettle: activeSettled,

@@ -112,6 +112,7 @@ import {
   resolveThreadListV2SwipeActions,
   layoutThreadListV2RowMenuActions,
   threadListV2RowAccessibilityLabel,
+  isThreadListV2CustomGroupRow,
   type ThreadListV2Status,
 } from "./threadListV2";
 import { QueuedMessageIcon } from "./queued-message-icon";
@@ -1308,6 +1309,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const selectionMode = props.selectionMode === true;
   const multiSelected = selectionMode && props.multiSelected === true;
   const inFolder = variant === "folder";
+  const inCustomGroup = isThreadListV2CustomGroupRow({
+    variant,
+    pinned: pinnedRow,
+    snoozed: snoozedRow,
+    customGroupId: currentCustomGroupId ?? null,
+  });
   const dormant = useSwipeRowDormant(props.activationKey);
 
   const selectThread = () => onSelectThread(thread);
@@ -1561,10 +1568,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               attributes: { disabled: props.canMoveDown !== true },
             } satisfies MenuAction,
           ]
-        : props.pinningSupported
+        : props.pinningSupported && !inCustomGroup
           ? [{ id: "arrange", title: gt`Arrange threads…`, image: "line.3.horizontal" }]
           : [],
-    [gt, props.canMoveDown, props.canMoveUp, props.pinningSupported, props.reorderSupported],
+    [
+      gt,
+      inCustomGroup,
+      props.canMoveDown,
+      props.canMoveUp,
+      props.pinningSupported,
+      props.reorderSupported,
+    ],
   );
   const pinMenuItems = useMemo<MenuAction[]>(
     () =>

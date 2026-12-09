@@ -49,15 +49,14 @@ const syncAtom = Atom.make<MobileCustomGroupSyncState>({
 
 const emptyServerSettingsAtom = Atom.make<ServerSettings | null>(null).pipe(Atom.keepAlive);
 
+const primaryEnvironmentIdAtom = Atom.make(
+  (get): EnvironmentId | null =>
+    Object.values(get(savedConnectionsByIdAtom))[0]?.environmentId ?? null,
+).pipe(Atom.withLabel("mobile:custom-thread-groups:primary-environment"));
+
 function hasCustomGroupEntries(state: SidebarThreadGroupState): boolean {
   return state.groups.length > 0 || Object.keys(state.assignments).length > 0;
 }
-
-// Only the first saved environment's id, so host reconnects don't re-render the list.
-const primaryEnvironmentIdAtom = Atom.make((get): EnvironmentId | null => {
-  const connections = Object.values(get(savedConnectionsByIdAtom));
-  return connections[0]?.environmentId ?? null;
-}).pipe(Atom.withLabel("mobile:custom-thread-groups-primary-environment"));
 
 export function useMobileCustomThreadGroups() {
   const m = useMessages();

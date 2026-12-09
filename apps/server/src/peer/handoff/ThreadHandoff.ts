@@ -878,11 +878,13 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       );
       const cwd = thread.worktreePath ?? project?.workspaceRoot;
+      const nested = cwd === undefined ? null : yield* nestedRepositories(thread);
+      if (nested !== null) yield* requireFolderImport(handoff.environmentId);
       // The other repositories the thread works in: its task folder's worktrees, or the
       // project's folders when it runs in the project folder itself. A retry confirming an
       // import skips them: the attempt that sent it already found them clean.
       const taskFolder =
-        thread.worktreePath === null || handoff.confirmingImport === true
+        thread.worktreePath === null || handoff.confirmingImport === true || nested !== null
           ? null
           : yield* taskFolders
               .find(thread.worktreePath)
@@ -892,7 +894,7 @@ const make = Effect.gen(function* () {
                 ),
               );
       const trackedFolders =
-        handoff.confirmingImport === true
+        handoff.confirmingImport === true || nested !== null
           ? []
           : taskFolder !== null
             ? taskFolder.repositories.map(({ worktreePath, name }) => ({
@@ -917,8 +919,6 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-      const nested = cwd === undefined ? null : yield* nestedRepositories(thread);
-      if (nested !== null) yield* requireFolderImport(handoff.environmentId);
       const subagents = yield* subagentsOf(threadId);
       const checkouts = new Map<string, string>();
       for (const { child } of subagents.listed.toReversed()) {
@@ -970,6 +970,11 @@ const make = Effect.gen(function* () {
               })),
               Effect.catch(orSentBundle),
             );
+      const bundle = uploaded ?? handoff.sentBundle;
+      const extras = packed?.extras ?? [];
+      const subagentBranches = extras.flatMap(({ branch, commit }) =>
+        commit === null ? [] : [{ branch, commit }],
+      );
       const packedNested =
         nested === null
           ? undefined
@@ -1025,21 +1030,17 @@ const make = Effect.gen(function* () {
                 })),
               ),
             );
-      const bundle = uploaded ?? handoff.sentBundle;
-      const extras = packed?.extras ?? [];
-      const subagentBranches = extras.flatMap(({ branch, commit }) =>
-        commit === null ? [] : [{ branch, commit }],
-      );
       const continuation =
         handoff.continuationPrompt ??
         (bundle === undefined && repositories === undefined
           ? "This thread was moved here with its conversation. Continue where it left off."
           : DEFAULT_CONTINUATION);
-      const lfsNotice = packed?.lfs
-        ? ` Git LFS files in this checkout arrived as pointers. ${LFS_DOWNLOAD_GUIDANCE}`
-        : extras.some((extra) => extra.commit !== null && extra.lfs)
-          ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
-          : "";
+      const lfsNotice =
+        packed?.lfs || packedNested?.some(({ bundle }) => bundle.lfs)
+          ? ` Git LFS files in this checkout arrived as pointers. ${LFS_DOWNLOAD_GUIDANCE}`
+          : extras.some((extra) => extra.commit !== null && extra.lfs)
+            ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
+            : "";
       const importArgs = {
         source: {
           environmentId: hereId,
@@ -1189,15 +1190,16 @@ const make = Effect.gen(function* () {
           Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot),
           Effect.orElseSucceed(() => undefined),
         ));
-      // The move would refuse it once accepted, so no destination is offered. A folder of
-      // repositories moves each one instead; its own refusals surface per destination below.
-      const notGit =
-        cwd !== undefined &&
-        !(yield* git.canPack(cwd)) &&
-        (yield* nestedRepositories(records.thread).pipe(
-          Effect.map((nested) => nested === null),
-          Effect.orElseSucceed(() => false),
-        ));
+      const notGitReason =
+        "This thread's folder is not a Git repository with a commit, so it cannot move.";
+      // The move would refuse it once accepted, so no destination is offered.
+      const refusal =
+        cwd === undefined || (yield* git.canPack(cwd))
+          ? null
+          : yield* nestedRepositories(records.thread).pipe(
+              Effect.map((folder) => (folder === null ? notGitReason : null)),
+              Effect.catch((error) => Effect.succeed(error.message)),
+            );
       return yield* Effect.forEach(
         listed,
         (link) =>
@@ -1215,13 +1217,8 @@ const make = Effect.gen(function* () {
                       : "This link is read-only, so nothing can be moved over it.",
               };
             }
-            if (notGit) {
-              return {
-                ...destination,
-                projectId: null,
-                reason:
-                  "This thread's folder is not a Git repository with a commit, so it cannot move.",
-              };
+            if (refusal !== null) {
+              return { ...destination, projectId: null, reason: refusal };
             }
             return yield* inspectRemoteProject(
               scopeFor(records.thread),

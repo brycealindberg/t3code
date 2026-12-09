@@ -1896,9 +1896,8 @@ export const layerWithOptions = (
           const hasListeningAgentServer = runtimeProcessBound
             ? false
             : yield* hasListeningAgentServerFor(entry.attachedThreadIds);
-          const hasPendingWork =
-            hasPendingRuntimeWork ||
-            hasListeningAgentServer ||
+          const hasChildAwaitingDelivery =
+            !hasPendingRuntimeWork &&
             // Closing now would skip the archive of a child whose parent has not taken its result.
             Option.isSome(
               yield* Effect.findFirst(entry.idleThreadUnloads.values(), ({ threadId }) =>
@@ -1907,6 +1906,8 @@ export const layerWithOptions = (
                 ),
               ),
             );
+          const hasPendingWork =
+            hasPendingRuntimeWork || hasListeningAgentServer || hasChildAwaitingDelivery;
           if (hasPendingWork) {
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
@@ -1934,9 +1935,9 @@ export const layerWithOptions = (
                 ? yield* (probedRuntime.pendingBackgroundWorkReasons ?? Effect.succeed({})).pipe(
                     Effect.catchCause(() => Effect.succeed({})),
                   )
-                : hasListeningAgentServer
-                  ? {}
-                  : { delegated_child_awaiting_delivery: 1 };
+                : hasChildAwaitingDelivery
+                  ? { delegated_child_awaiting_delivery: 1 }
+                  : {};
               yield* Effect.logInfo("orchestration-v2.driver-session.idle-release-deferred", {
                 providerSessionId: input.providerSessionId,
                 pinnedForMs: now - pinnedSinceMs,

@@ -264,7 +264,6 @@ import {
   type SidebarDropTargetSection,
   type SidebarListItem,
   type SidebarSection,
-  type SidebarThreadDropPlan,
 } from "./Sidebar.logic";
 import {
   createSidebarCollisionDetection,
@@ -439,7 +438,7 @@ function SidebarSortableContext({
   >
 > & {
   children: ReactNode;
-  /** The expanded custom groups' ids, one per line. A string keeps the strategy memoized. */
+  /** The expanded custom group ids joined by NUL, so the strategy only changes with them. */
   expandedCustomGroupKey: string;
 }) {
   const strategy = createSidebarSortingStrategy({
@@ -449,7 +448,7 @@ function SidebarSortableContext({
     settledExpanded,
     settledVisibleCount,
     expandedCustomGroupIds: new Set(
-      expandedCustomGroupKey === "" ? [] : expandedCustomGroupKey.split("\n"),
+      expandedCustomGroupKey === "" ? [] : expandedCustomGroupKey.split("\0"),
     ),
     routeThreadKey,
     snoozedThreadCount,
@@ -2607,15 +2606,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         Number.parseFloat(getComputedStyle(document.documentElement).fontSize)) /
       16;
     // dnd-kit compensates for the headers above the lifted row once, on pickup.
-    dragScrollRef.current =
-      viewport && projectFolders === null && activeSection !== "working" && !draggedGroup
-        ? {
-            viewport,
-            top: viewport.scrollTop,
-            labelHeight: labelHeight * (activeSection === "pinned" ? 1 : 2),
-            outside: false,
-          }
-        : null;
+    dragScrollRef.current = viewport
+      ? {
+          viewport,
+          top: viewport.scrollTop,
+          labelHeight:
+            projectFolders !== null || activeSection === "working" || draggedGroup
+              ? 0
+              : labelHeight *
+                (activeSection === "pinned" || customGroupIdFromSection(activeSection) !== null
+                  ? 1
+                  : 2),
+          outside: false,
+        }
+      : null;
     // The lifted row stops under the label of the first section it can drop in.
     const header = list?.querySelector<HTMLElement>(
       draggedGroup && activeSection === "active"
@@ -2655,7 +2659,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       scopedProjectGroups.length > 0 ||
       scopedEnvironmentIds !== null ||
       scopedStatusBuckets !== null);
-  // A status filter hides drafts, so they do not keep the empty state away.
   const showEmptyState = useComposerDraftStore(
     (store) =>
       canShowEmptyState &&
@@ -2776,7 +2779,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const listMotionAnimate =
     dragState === null &&
     draggedGroupState === null &&
-    sidebarListItems.length + listedDraftIds.length > 0;
+    sidebarListItems.length + draftIds.length > 0;
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
   const shelfLayoutKey = [
@@ -2813,7 +2816,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const targetGroup = target?.group ?? null;
     setDragState((current) =>
       current === null ||
-      current.activeKey !== String(event.active.id) ||
+      current.activeKey !== activeId ||
       (current.targetSection === targetSection && current.targetGroup === targetGroup)
         ? current
         : { ...current, targetSection, targetGroup },
@@ -2825,6 +2828,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     dragState === null
       ? NO_DRAGGED_ORDER
       : resolveDraggedSettledOrder(dragState, threadByKey, settledThreads);
+  const expandedCustomGroupKey = visibleCustomGroupSections
+    .filter((section) => section.expanded)
+    .map((section) => section.group.id)
+    .join("\0");
   const operableEnvironments = useEnvironmentsWithScope(
     connectedEnvironmentIds.map((environmentId) => ({ environmentId })),
     AuthOrchestrationOperateScope,
@@ -2835,10 +2842,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return thread && operableEnvironments.has(thread.environmentId);
     }),
   );
-  const expandedCustomGroupKey = visibleCustomGroupSections
-    .filter((section) => section.expanded)
-    .map((section) => section.group.id)
-    .join("\n");
   const draggedKey = dragState?.activeKey;
   const dragActivationY = dragState?.activationY;
   // What dropping the dragged row on `overId` does. Null when the drop changes nothing.
@@ -2875,6 +2878,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               unpin: false,
               unsettle: false,
               unsnooze: false,
+              ungroup: false,
             } as const),
       };
     }
@@ -2921,30 +2925,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
         return null;
     }
+    // Project folders list no Pinned or Active order, so only sidebar group moves apply there.
+    if (
+      projectFolders !== null &&
+      plan.kind !== "assign-group" &&
+      plan.kind !== "create-group-and-assign" &&
+      !(plan.kind === "move-active" && plan.ungroup)
+    )
+      return null;
     return { target, thread, source, group, plan };
   };
-  // Project folders list no Pinned or Active order, so a drop there only changes a custom group.
-  const changesCustomGroup = (plan: SidebarThreadDropPlan) =>
-    plan.kind === "assign-group" ||
-    plan.kind === "create-group-and-assign" ||
-    (plan.kind === "move-active" && plan.ungroup === true);
   const dndCollisionDetection =
     draggedGroupState !== null
       ? createSidebarCollisionDetection(() => true, { items: sidebarListItems })
       : draggedKey === undefined
         ? createSidebarCollisionDetection(() => true)
-        : createSidebarCollisionDetection(
-            (id) => {
-              const planned = planDrop(draggedKey, id);
-              return (
-                planned !== null && (projectFolders === null || changesCustomGroup(planned.plan))
-              );
-            },
-            {
-              items: sidebarListItems,
-              activationY: dragActivationY ?? null,
-            },
-          );
+        : createSidebarCollisionDetection((id) => planDrop(draggedKey, id) !== null, {
+            items: sidebarListItems,
+            activationY: dragActivationY ?? null,
+          });
   const handleThreadDragEnd = (event: DragEndEvent) => {
     const activeGroupId = customGroupIdFromListItemId(String(event.active.id));
     if (activeGroupId !== null) {
@@ -2958,11 +2957,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
     const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));
     if (planned === null) return;
-    if (projectFolders !== null && !changesCustomGroup(planned.plan)) return;
     const { plan, target, thread: activeThread, group } = planned;
     const activeKey = threadShellKey(activeThread);
-    const activeSection = planned.source;
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    const activeSection = planned.source;
     const selectedThreadKeys = useThreadSelectionStore.getState().selectedThreadKeys;
     const isMultiDrag = selectedThreadKeys.has(activeKey) && selectedThreadKeys.size > 1;
     const draggedKeys = isMultiDrag
@@ -3469,13 +3467,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 })
               : selectedThreads;
       if (clicked.value === "settle" && actionTargets.length === 0) return;
-      if (clicked.value.startsWith("group:")) {
-        if (clicked.value === "group:remove") {
+      if (clicked.value.startsWith("sidebar-group:")) {
+        if (clicked.value === "sidebar-group:remove") {
           customGroups.assignThreads(threadKeys, null);
           clearSelection();
           return;
         }
-        if (clicked.value === "group:new") {
+        if (clicked.value === "sidebar-group:new") {
           const name = await requestCustomGroupName({ mode: "create" });
           if (name) {
             customGroups.createGroup(name, threadKeys);
@@ -3483,8 +3481,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }
           return;
         }
-        if (clicked.value.startsWith("group:set:")) {
-          customGroups.assignThreads(threadKeys, clicked.value.slice("group:set:".length));
+        if (clicked.value.startsWith("sidebar-group:set:")) {
+          customGroups.assignThreads(threadKeys, clicked.value.slice("sidebar-group:set:".length));
           clearSelection();
           return;
         }
@@ -3786,20 +3784,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value))
         )
           return;
-        if (clicked.value?.startsWith("group:")) {
-          if (clicked.value === "group:remove") {
+        if (clicked.value?.startsWith("sidebar-group:")) {
+          if (clicked.value === "sidebar-group:remove") {
             customGroups.assignThreads([threadKey], null);
             return;
           }
-          if (clicked.value === "group:new") {
+          if (clicked.value === "sidebar-group:new") {
             const name = await requestCustomGroupName({ mode: "create" });
             if (name) {
               customGroups.createGroup(name, [threadKey]);
             }
             return;
           }
-          if (clicked.value.startsWith("group:set:")) {
-            customGroups.assignThreads([threadKey], clicked.value.slice("group:set:".length));
+          if (clicked.value.startsWith("sidebar-group:set:")) {
+            customGroups.assignThreads(
+              [threadKey],
+              clicked.value.slice("sidebar-group:set:".length),
+            );
             return;
           }
         }

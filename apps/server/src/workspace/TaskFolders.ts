@@ -1574,7 +1574,10 @@ const make = Effect.gen(function* () {
         let finished = 0;
         // Whatever the project put at a skipped path also stands for the repositories inside it.
         const skipped: string[] = [];
-        const optional = new Set(taskPlan.optionalRepositories ?? []);
+        const everyRepositoryRequired = input.checkout !== undefined;
+        const optional = new Set(
+          everyRepositoryRequired ? [] : (taskPlan.optionalRepositories ?? []),
+        );
         const leftOut: Array<{ name: string; path: string; detail: string }> = [];
         let firstLeftOutCause: Cause.Cause<TaskFolderError> | undefined;
         // A repository inside another waits for the one that holds it.
@@ -1667,6 +1670,11 @@ const make = Effect.gen(function* () {
         ) {
           return yield* Effect.failCause(firstLeftOutCause);
         }
+        const planOrder = taskPlan.repositories.map((repository) => repository.path);
+        created.sort(
+          (left, right) =>
+            planOrder.indexOf(left.repositoryPath) - planOrder.indexOf(right.repositoryPath),
+        );
         yield* linkAliases(empty, taskPlan.aliases, created);
         const taskFolder = current();
         yield* store.put(taskFolder);

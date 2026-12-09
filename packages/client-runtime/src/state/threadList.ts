@@ -15,6 +15,7 @@ import {
   sortCustomGroupThreads,
   type SidebarCustomGroupSection,
 } from "./sidebarCustomGroups.ts";
+import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
 import {
   isThreadWorking,
   sortInboxThreadsByReturn,
@@ -25,7 +26,6 @@ import {
   threadSearchSubject,
   type ThreadSearchShell,
 } from "./threadSearch.ts";
-import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { isShownUnderParent, movedThreadCopyKeys } from "./threadShell.ts";
 import {
@@ -422,13 +422,15 @@ export function partitionThreadList<T extends PartitionableThread>(
   const pinnedThreads = adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned));
   const customGroupSections: ThreadListCustomGroupSection<T>[] = customGroups.map((group) => ({
     group,
-    threads: sortCustomGroupThreads(customGroupBuckets.get(group.id) ?? [], {
-      now: input.now,
-      lastVisitedAtByThreadKey: input.lastVisitedAtByThreadKey,
-      includeSeenFailures: input.includeSeenFailures,
-      isWorking: checkWorking,
-      inboxReturnAt: input.inboxReturnAt,
-    }),
+    threads: adjacentGroupMembers(
+      sortCustomGroupThreads(customGroupBuckets.get(group.id) ?? [], {
+        now: input.now,
+        lastVisitedAtByThreadKey: input.lastVisitedAtByThreadKey,
+        includeSeenFailures: input.includeSeenFailures,
+        isWorking: checkWorking,
+        inboxReturnAt: input.inboxReturnAt,
+      }),
+    ),
   }));
   const activeThreads = adjacentGroupMembers(
     input.sortActiveBySend

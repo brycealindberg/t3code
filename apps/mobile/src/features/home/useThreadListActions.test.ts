@@ -205,6 +205,7 @@ vi.mock("../../state/threads", () => ({
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { composerDraftsAtom } from "../../state/use-composer-drafts";
+import { getThreadListV2OrderedSection } from "../threads/threadListV2";
 import { dismissThreadUndoNotice, readThreadUndoNotice } from "./thread-undo-notice";
 import { useThreadListActions } from "./useThreadListActions";
 
@@ -363,6 +364,151 @@ describe("thread reorder connection availability", () => {
     expect(await useThreadListActions().moveThread(moved, "up")).toBe(true);
     expect(state.requests).toEqual([
       expect.objectContaining({ action: "reorderActive", environmentId: primaryEnvironmentId }),
+    ]);
+  });
+});
+
+describe("group-aware thread moves", () => {
+  const group = { id: "g1", name: "Launch" };
+  const keyOf = (thread: EnvironmentThreadShell) => `${thread.environmentId}:${thread.id}`;
+  const activeThread = (id: string, activeOrderKey: string, environmentId = primaryEnvironmentId) =>
+    makeThread({ id: ThreadId.make(id), environmentId, activeOrderKey });
+  const written = () =>
+    state.shells.map((shell) => {
+      const orderKey = state.requests
+        .filter(
+          ({ action, environmentId, input }) =>
+            action === "reorderActive" &&
+            environmentId === shell.environmentId &&
+            input.threadId === shell.id,
+        )
+        .at(-1)?.input.orderKey;
+      return orderKey === undefined ? shell : { ...shell, activeOrderKey: orderKey };
+    });
+  const visibleOrder = (
+    threads: readonly EnvironmentThreadShell[],
+    assignments: Readonly<Record<string, string>>,
+  ) =>
+    getThreadListV2OrderedSection({
+      threads,
+      section: "active",
+      now: "2026-09-03T00:00:00.000Z",
+      customGroups: [group],
+      threadGroupByThreadKey: assignments,
+    }).map((thread) => thread.id);
+
+  it("moves B above A past a hidden grouped thread without writing the grouped thread", async () => {
+    const a = activeThread("a", "b");
+    const grouped = activeThread("grouped", "m");
+    const b = activeThread("b", "t");
+    state.shells = [a, grouped, b];
+    const assignments = { [keyOf(grouped)]: group.id };
+    const assignThread = vi.fn();
+
+    expect(
+      await useThreadListActions().moveThread(b, "up", {
+        groups: { groups: [group], assignments, assignThread },
+      }),
+    ).toBe(true);
+
+    expect(state.requests.map(({ action, input }) => [action, input.threadId])).toEqual([
+      ["reorderActive", "b"],
+    ]);
+    expect(visibleOrder(written(), assignments)).toEqual(["b", "a"]);
+    expect(written().find((shell) => shell.id === grouped.id)?.activeOrderKey).toBe("m");
+    expect(assignThread).not.toHaveBeenCalled();
+  });
+
+  it("saves a tied-key drop onto B without rewriting a grouped thread on a disconnected environment", async () => {
+    const a = activeThread("thread-1", "m");
+    const grouped = activeThread("thread-2", "m", otherEnvironmentId);
+    const b = activeThread("thread-3", "m");
+    const c = activeThread("thread-4", "m");
+    state.shells = [a, grouped, b, c];
+    state.scopes.get(otherEnvironmentId)?.add(AuthOrchestrationOperateScope);
+    state.connectedEnvironmentIds = [primaryEnvironmentId];
+    const assignments = { [keyOf(grouped)]: group.id };
+
+    expect(
+      await useThreadListActions().moveThread(
+        c,
+        { section: "active", targetId: keyOf(b), placement: "before" },
+        { groups: { groups: [group], assignments, assignThread: vi.fn() } },
+      ),
+    ).toBe(true);
+
+    expect(state.requests.length).toBeGreaterThan(0);
+    expect(
+      state.requests.filter(({ environmentId }) => environmentId !== primaryEnvironmentId),
+    ).toEqual([]);
+    expect(written().find((shell) => shell.id === grouped.id)?.activeOrderKey).toBe("m");
+    expect(visibleOrder(written(), assignments)).toEqual(["thread-1", "thread-4", "thread-3"]);
+  });
+
+  it.each([
+    ["pinned", { pinnedAt: "2026-09-02T00:00:00.000Z", pinOrderKey: "m" }, "unpin"],
+    ["settled", { settledOverride: "settled" }, "unsettle"],
+  ] as const)(
+    "unassigns a grouped %s thread dropped into Active and places it at the drop index",
+    async (_section, parked, lifecycleAction) => {
+      const a = activeThread("a", "b");
+      const b = activeThread("b", "t");
+      const dropped = makeThread({ id: ThreadId.make("dropped"), ...parked });
+      state.shells = [a, b, dropped];
+      const grouped = { [keyOf(dropped)]: group.id };
+      let assignments: Readonly<Record<string, string>> = grouped;
+      const assignThread = vi.fn((threadKey: string, groupId: string | null) => {
+        assignments = Object.fromEntries(
+          Object.entries({ ...assignments, [threadKey]: groupId }).filter(
+            (entry): entry is [string, string] => entry[1] !== null,
+          ),
+        );
+      });
+
+      expect(
+        await useThreadListActions().moveThread(
+          dropped,
+          { section: "active", targetId: keyOf(b), placement: "before" },
+          { groups: { groups: [group], assignments, assignThread } },
+        ),
+      ).toBe(true);
+
+      expect(assignThread).toHaveBeenCalledExactlyOnceWith(keyOf(dropped), null);
+      expect(state.requests.map(({ action, input }) => [action, input.threadId])).toEqual([
+        [lifecycleAction, "dropped"],
+        ["reorderActive", "dropped"],
+      ]);
+      const landed = written().map((shell) =>
+        shell.id === dropped.id ? { ...shell, pinnedAt: null, settledOverride: null } : shell,
+      );
+      expect(visibleOrder(landed, assignments)).toEqual(["a", "dropped", "b"]);
+      expect(visibleOrder(landed, grouped)).toEqual(["a", "b"]);
+    },
+  );
+
+  it("keeps a grouped pinned thread in its group when the drop into Active fails", async () => {
+    const a = activeThread("a", "b");
+    const b = activeThread("b", "t");
+    const dropped = makeThread({
+      id: ThreadId.make("dropped"),
+      pinnedAt: "2026-09-02T00:00:00.000Z",
+      pinOrderKey: "m",
+    });
+    state.shells = [a, b, dropped];
+    state.failedAction = "unpin";
+    const assignThread = vi.fn();
+
+    expect(
+      await useThreadListActions().moveThread(
+        dropped,
+        { section: "active", targetId: keyOf(b), placement: "before" },
+        { groups: { groups: [group], assignments: { [keyOf(dropped)]: group.id }, assignThread } },
+      ),
+    ).toBe(false);
+
+    expect(assignThread.mock.calls).toEqual([
+      [keyOf(dropped), null],
+      [keyOf(dropped), group.id],
     ]);
   });
 });

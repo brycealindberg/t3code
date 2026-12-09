@@ -64,6 +64,8 @@ const PURGE_BATCH_SIZE = 50;
 const LEGACY_RECEIPTS_THROUGH = "legacy-receipts-through";
 // Titles default to the first message, so a tombstone cannot keep the real one.
 export const DELETED_THREAD_TITLE = "Deleted thread";
+// Fork divergence from https://github.com/pingdotgg/t3code/pull/28859 (it never retries a failed deletion stop).
+export const DELETION_STOP_MAX_ATTEMPTS = 10;
 
 // Every thread_id table that holds conversation text. The thread row stays as the tombstone, and
 // the metadata that storage cleanup and usage history still read (checkpoints, provider sessions,
@@ -346,6 +348,17 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             -- Title generation has its own lane and needs nothing the purge removes.
             AND effect.effect_type NOT IN ('thread-content.purge', 'thread-title.generate')
         )
+        -- A failed subtree stop retains ownership for retry, including across server restarts.
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+          WHERE effect.thread_id = thread.thread_id
+            AND effect.effect_type = 'delegated-tasks.stop'
+            AND json_extract(effect.payload_json, '$.deletion') = 1
+            AND effect.status <> 'succeeded'
+            AND NOT (
+              effect.status = 'failed' AND effect.attempt_count >= ${DELETION_STOP_MAX_ATTEMPTS}
+            )
+        )
         -- A live parent settles its delegated task from this child's runs.
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_subagents AS task
@@ -534,6 +547,18 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       return purged;
     });
 
+    const requeueFailedDeletionStops = (now: DateTime.Utc) => {
+      const nowIso = DateTime.formatIso(now);
+      return sql`
+        UPDATE orchestration_v2_effect_outbox
+        SET status = 'pending', available_at = ${nowIso}, completed_at = NULL, updated_at = ${nowIso}
+        WHERE effect_type = 'delegated-tasks.stop'
+          AND json_extract(payload_json, '$.deletion') = 1
+          AND status = 'failed'
+          AND attempt_count < ${DELETION_STOP_MAX_ATTEMPTS}
+      `;
+    };
+
     const purgeDeletedThread: ProjectionMaintenanceV2Shape["purgeDeletedThread"] = (threadId) =>
       purgeThreads(threadId, Effect.void).pipe(
         Effect.withSpan("ProjectionMaintenance.purgeDeletedThread"),
@@ -582,6 +607,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         }
         if (mark === undefined || markIsDue) yield* writeMetadata(EVENT_LOG_PRUNE_MARK, head, now);
 
+        yield* requeueFailedDeletionStops(now);
         // Catches threads deleted before purging existed, and any purge a crash interrupted.
         // It runs first so the legacy prune below takes the v1 events of threads it marks.
         const purgedRowCount = yield* purgeThreads(undefined, betweenPages);

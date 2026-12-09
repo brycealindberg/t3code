@@ -46,11 +46,12 @@ import {
   type ThreadMoveDestination,
 } from "./threadOrder";
 import {
-  getThreadListV2OrderedSection,
+  getThreadListV2ArrangementSections,
   THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
   threadListInboxReturns,
 } from "./threadListV2";
+import { useMobileCustomThreadGroups } from "./use-custom-thread-groups";
 import { useThreadListNow } from "./use-thread-list-now";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -203,6 +204,8 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const holdingRows = useAtomValue(steadyShellsHoldingAtom);
   const { moveThread } = useThreadListActions();
   const { workingShelfEnabled, boringSidebarEnabled } = useThreadListV2ShelfPreferences();
+  const threadGroups = useMobileCustomThreadGroups();
+  const { groups: customGroups, assignments: threadGroupByThreadKey } = threadGroups;
   const now = useThreadListNow(threads);
   const [expanded, setExpanded] = useState({ snoozed: false, settled: false });
   const [settledVisibleCount, setSettledVisibleCount] = useState(
@@ -215,20 +218,16 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     visibleCount: settledVisibleCount,
   });
   const sections = useMemo(() => {
-    const shared = {
+    const { pinned, active, parked } = getThreadListV2ArrangementSections({
       threads,
       now,
       queuedThreadKeys,
       pendingOrder,
       settlementEnvironmentIds: new Set(configs.keys()),
       snoozeEnvironmentIds: new Set(configs.keys()),
-    };
-    const pinned = getThreadListV2OrderedSection({ ...shared, section: "pinned" });
-    const active = getThreadListV2OrderedSection({ ...shared, section: "active" });
-    const visible = new Set([...pinned, ...active].map(keyOf));
-    const parked = threads.filter(
-      (thread) => thread.archivedAt === null && !visible.has(keyOf(thread)),
-    );
+      customGroups,
+      threadGroupByThreadKey,
+    });
     return {
       pinned,
       active: boringSidebarEnabled
@@ -247,6 +246,8 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     pendingOrder,
     workingShelfEnabled,
     boringSidebarEnabled,
+    customGroups,
+    threadGroupByThreadKey,
   ]);
   const listedSettled = sections.settled.filter(olderSettledShelf.isListed);
   useOlderSettledShelfGrowth(olderSettledShelf, listedSettled);
@@ -293,9 +294,9 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const frame = useRef<number | null>(null);
   const [preview, setPreview] = useState<Drag | null>(null);
   const [translateY] = useState(() => new Animated.Value(0));
-  const latest = useRef({ rows, planners, configs, moveThread, activeAutoSorted });
+  const latest = useRef({ rows, planners, configs, moveThread, activeAutoSorted, threadGroups });
   // oxlint-disable-next-line react/refs -- The autoscroll rAF loop started at drag start reads the current rows and planners on every frame.
-  latest.current = { rows, planners, configs, moveThread, activeAutoSorted };
+  latest.current = { rows, planners, configs, moveThread, activeAutoSorted, threadGroups };
 
   function stop() {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
@@ -549,15 +550,18 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                                     targetId: null,
                                     placement: "before",
                                   },
-                                  section === "active" && activeAutoSorted
-                                    ? { skipActiveReorder: true }
-                                    : undefined,
+                                  {
+                                    skipActiveReorder: section === "active" && activeAutoSorted,
+                                    groups: latest.current.threadGroups,
+                                  },
                                 );
                               }}
                               canMoveUp={planner?.(item.key, "up") != null}
                               canMoveDown={planner?.(item.key, "down") != null}
                               onStep={(direction) => {
-                                void moveThread(thread, direction);
+                                void moveThread(thread, direction, {
+                                  groups: latest.current.threadGroups,
+                                });
                               }}
                               onStart={() => start(item)}
                               onMove={update}
@@ -570,14 +574,12 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                                 if (frame.current !== null) cancelAnimationFrame(frame.current);
                                 frame.current = null;
                                 drag.current = null;
-                                void moveThread(
-                                  current.thread,
-                                  current.destination,
-                                  current.destination.section === "active" &&
-                                    latest.current.activeAutoSorted
-                                    ? { skipActiveReorder: true }
-                                    : undefined,
-                                ).finally(stop);
+                                void moveThread(current.thread, current.destination, {
+                                  skipActiveReorder:
+                                    current.destination.section === "active" &&
+                                    latest.current.activeAutoSorted,
+                                  groups: latest.current.threadGroups,
+                                }).finally(stop);
                               }}
                             />
                           </>

@@ -538,6 +538,59 @@ it.effect("the maintenance pass purges threads deleted before purging existed", 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a deletion's failed subtree stop gets more passes, then stops holding the purge", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const deleted = makeThread(ThreadId.make("thread:purge-failed-stop"), now);
+    yield* writeThread(deleted, now);
+    yield* deleteThread(deleted, now);
+    yield* sql`
+      INSERT INTO orchestration_v2_effect_outbox (
+        effect_id, command_id, thread_id, effect_type, payload_json, status, attempt_count,
+        available_at, created_at, updated_at, completed_at, last_error
+      ) VALUES (
+        'effect:failed-stop', 'command:failed-stop', ${deleted.id}, 'delegated-tasks.stop',
+        '{"type":"delegated-tasks.stop","deletion":true}', 'failed', 5,
+        '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z',
+        '2026-11-01T00:00:00.000Z', 'linked environment unreachable'
+      )
+    `;
+    const stop = sql<{ readonly status: string; readonly attempt_count: number }>`
+      SELECT status, attempt_count FROM orchestration_v2_effect_outbox
+      WHERE effect_id = 'effect:failed-stop'
+    `;
+
+    yield* maintenance.pruneEventStore();
+    assert.deepEqual(yield* stop, [{ status: "pending", attempt_count: 5 }]);
+    assert.isAbove(yield* contentRowCount(deleted.id), 0);
+
+    const lastRetry = ProjectionMaintenance.DELETION_STOP_MAX_ATTEMPTS - 1;
+    yield* sql`
+      UPDATE orchestration_v2_effect_outbox
+      SET status = 'failed', attempt_count = ${lastRetry}
+      WHERE effect_id = 'effect:failed-stop'
+    `;
+    assert.equal(yield* maintenance.purgeDeletedThread(deleted.id), 0);
+    yield* maintenance.pruneEventStore();
+    assert.deepEqual(yield* stop, [{ status: "pending", attempt_count: lastRetry }]);
+    assert.isAbove(yield* contentRowCount(deleted.id), 0);
+
+    yield* sql`
+      UPDATE orchestration_v2_effect_outbox
+      SET status = 'failed', attempt_count = ${ProjectionMaintenance.DELETION_STOP_MAX_ATTEMPTS},
+        last_error = 'linked environment unreachable'
+      WHERE effect_id = 'effect:failed-stop'
+    `;
+    assert.isAbove((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
+    assert.equal(yield* contentRowCount(deleted.id), 0);
+    assert.deepEqual(yield* stop, [
+      { status: "failed", attempt_count: ProjectionMaintenance.DELETION_STOP_MAX_ATTEMPTS },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("an interrupted purge leaves a stream that still decodes", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;

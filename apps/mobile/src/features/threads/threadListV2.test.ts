@@ -14,10 +14,12 @@ import {
   toggleThreadSelection,
 } from "@t3tools/client-runtime/state/thread-selection";
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
+import { getThreadListV2OrderedSection as getHeldOrderSection } from "@t3tools/client-runtime/state/thread-list";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
 import {
+  createListedPendingThreadOrder,
   createPendingThreadOrder,
   createThreadMovePlanner,
   threadOrderAfterMove,
@@ -44,7 +46,10 @@ import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
+  getThreadListV2ArrangementSections,
   getThreadListV2OrderedSection,
+  getThreadListV2SectionRows,
+  isThreadListV2CustomGroupRow,
   layoutThreadListV2RowMenuActions,
   resolveThreadListV2RowStatus,
   resolveThreadListV2Status,
@@ -327,6 +332,142 @@ describe("getThreadListV2OrderedSection", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["pinned-first", "pinned-later"]);
+  });
+});
+
+describe("custom groups in thread arrangement", () => {
+  const customGroups = [{ id: "g1", name: "Launch" }];
+  const threadGroupByThreadKey = {
+    [`${environmentId}:grouped`]: "g1",
+    [`${environmentId}:grouped-pinned`]: "g1",
+    [`${environmentId}:grouped-settled`]: "g1",
+    [`${environmentId}:stale-group`]: "deleted",
+  };
+  const threads = [
+    makeThread({ id: ThreadId.make("grouped"), title: "Grouped", activeOrderKey: "a" }),
+    makeThread({ id: ThreadId.make("active"), title: "Active", activeOrderKey: "f" }),
+    makeThread({ id: ThreadId.make("stale-group"), title: "Stale group", activeOrderKey: "t" }),
+    makeThread({
+      id: ThreadId.make("grouped-pinned"),
+      title: "Grouped pinned",
+      pinnedAt: NOW,
+      pinOrderKey: "f",
+    }),
+    makeThread({
+      id: ThreadId.make("grouped-settled"),
+      title: "Grouped settled",
+      settledOverride: "settled",
+    }),
+  ];
+  const ids = (rows: readonly EnvironmentThreadShell[]) => rows.map((thread) => thread.id);
+
+  it("leaves custom-group threads out of the Active rows the arrangement sheet reorders", () => {
+    const sections = getThreadListV2ArrangementSections({
+      threads,
+      now: NOW,
+      customGroups,
+      threadGroupByThreadKey,
+    });
+
+    expect(ids(sections.pinned)).toEqual(["grouped-pinned"]);
+    expect(ids(sections.active)).toEqual(["active", "stale-group"]);
+    expect(ids(sections.parked)).toEqual(["grouped-settled"]);
+  });
+
+  it("arranges every Active thread when there are no custom groups", () => {
+    const sections = getThreadListV2ArrangementSections({ threads, now: NOW });
+
+    expect(ids(sections.active)).toEqual(["grouped", "active", "stale-group"]);
+    expect(ids(sections.parked)).toEqual(["grouped-settled"]);
+  });
+
+  it("holds an Active move past a hidden grouped thread for the hold, the sheet and the list", () => {
+    const rows = [
+      makeThread({ id: ThreadId.make("a"), title: "A", activeOrderKey: "b" }),
+      makeThread({ id: ThreadId.make("g"), title: "G", activeOrderKey: "m" }),
+      makeThread({ id: ThreadId.make("b"), title: "B", activeOrderKey: "t" }),
+    ];
+    const groups = { customGroups, threadGroupByThreadKey: { [`${environmentId}:g`]: "g1" } };
+    const { ordered, listed } = getThreadListV2SectionRows({
+      threads: rows,
+      section: "active",
+      now: NOW,
+      ...groups,
+    });
+    const movedId = `${environmentId}:b`;
+    const assignments = createThreadMovePlanner({
+      ordered: listed,
+      allThreads: rows,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+    })(movedId, "up")!;
+    const pending = createListedPendingThreadOrder({
+      section: "active",
+      ordered,
+      listed,
+      movedId,
+      direction: "up",
+      assignments,
+    });
+    const written = rows.map((row) =>
+      row.id === "b" ? { ...row, activeOrderKey: assignments[0]!.orderKey } : row,
+    );
+
+    expect(ids(ordered)).toEqual(["a", "g", "b"]);
+    expect(assignments.map(({ id }) => id)).toEqual([movedId]);
+    for (const current of [rows, written]) {
+      const held = reconcilePendingThreadOrder(
+        pending,
+        getHeldOrderSection({ threads: current, section: "active", now: NOW }),
+      );
+      expect(held).not.toBeNull();
+      expect(
+        ids(
+          getThreadListV2ArrangementSections({
+            threads: current,
+            now: NOW,
+            pendingOrder: held,
+            ...groups,
+          }).active,
+        ),
+      ).toEqual(["b", "a"]);
+      expect(
+        buildThreadListV2Items({
+          threads: current,
+          pendingOrder: held,
+          environmentId: null,
+          searchQuery: "",
+          now: NOW,
+          ...groups,
+        }).items.map((item) => item.thread.id),
+      ).toEqual(["g", "b", "a"]);
+    }
+    expect(
+      ids(
+        getThreadListV2OrderedSection({ threads: written, section: "active", now: NOW, ...groups }),
+      ),
+    ).toEqual(["b", "a"]);
+  });
+
+  it("offers Arrange threads… to no row listed inside a custom group", () => {
+    const layout = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      customGroups,
+      threadGroupByThreadKey,
+    });
+
+    expect(
+      layout.items.map((item) => [item.thread.id, isThreadListV2CustomGroupRow(item)]),
+    ).toEqual([
+      ["grouped-pinned", false],
+      ["grouped", true],
+      ["active", false],
+      ["stale-group", false],
+      ["grouped-settled", false],
+    ]);
   });
 });
 
@@ -874,6 +1015,61 @@ describe("pending mobile thread moves", () => {
     expect(layout(rows, pending)).toEqual(["B", "A", "C"]);
     expect(layout(saved, null)).toEqual(["B", "A", "C"]);
   });
+
+  it.each([
+    ["a row up past a whole group", ["G1", "G2", "Y"], "Y", "up", ["Y", "G1", "G2"]],
+    [
+      "a group's last member down past the next row",
+      ["X", "G1", "G2", "Y"],
+      "G2",
+      "down",
+      ["X", "Y", "G1", "G2"],
+    ],
+  ] as const)(
+    "holds the order the planner saves when moving %s",
+    (_case, order, moved, direction, desired) => {
+      const group = { id: "g", name: "Group" };
+      const modelSelection = makeRawThreadShell({}).modelSelection;
+      const rows = order.map((id, index) =>
+        makeThread({
+          id: ThreadId.make(id),
+          title: id,
+          modelSelection,
+          pinnedAt: NOW,
+          pinOrderKey: String.fromCharCode(97 + index),
+          ...(id.startsWith("G") ? { group } : {}),
+        }),
+      );
+      const { ordered, listed } = getThreadListV2SectionRows({
+        threads: rows,
+        section: "pinned",
+        now: NOW,
+      });
+      const movedId = `${environmentId}:${moved}`;
+      const assignments = createThreadMovePlanner({
+        ordered: listed,
+        allThreads: rows,
+        section: "pinned",
+        reorderableEnvironmentIds: new Set([environmentId]),
+      })(movedId, direction)!;
+      const pending = createListedPendingThreadOrder({
+        section: "pinned",
+        ordered,
+        listed,
+        movedId,
+        direction,
+        assignments,
+      });
+      const saved = rows.map((row) => ({
+        ...row,
+        pinOrderKey:
+          assignments.find((a) => a.id === `${row.environmentId}:${row.id}`)?.orderKey ??
+          row.pinOrderKey,
+      }));
+      expect(layout(saved, null)).toEqual(desired);
+      expect(layout(rows, pending)).toEqual(desired);
+    },
+  );
 
   it("moves an active group member down past a later member, then lists new members below", () => {
     const group = { id: "g", name: "Group" };

@@ -26,6 +26,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  linkOriginIsFenced,
   type ChatAttachment,
   CommandId,
   type GuestMessageId,
@@ -10960,15 +10961,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const projectId = command.targetProjectId ?? parentProjection.thread.projectId;
       const crossProject = projectId !== parentProjection.thread.projectId;
-      if (
-        crossProject &&
-        Option.isNone(yield* projects.get(projectId).pipe(mapDispatchError(command)))
-      ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Project ${projectId} was not found.`,
-        });
+      if (crossProject) {
+        const targetProject = yield* projects.get(projectId).pipe(mapDispatchError(command));
+        if (Option.isNone(targetProject)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Project ${projectId} was not found.`,
+          });
+        }
+        if (
+          targetProject.value.deletedAt !== null ||
+          (parentProjection.thread.linkOrigin !== undefined &&
+            linkOriginIsFenced(parentProjection.thread.linkOrigin))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Cannot delegate to a missing project or outside a fenced link.",
+          });
+        }
       }
       if (
         command.createdBy === "agent" &&

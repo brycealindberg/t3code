@@ -194,23 +194,23 @@ export function useThreadActionMenu(input: {
         );
         return;
       }
-      if (action.startsWith("group:")) {
+      if (action.startsWith("sidebar-group:")) {
         const threadKey = scopedThreadKey(threadRef);
-        if (action === "group:remove") {
+        if (action === "sidebar-group:remove") {
           customGroups.assignThreads([threadKey], null);
           return;
         }
-        if (action === "group:new") {
+        if (action === "sidebar-group:new") {
           const name = await requestCustomGroupName({ mode: "create" });
           if (name) {
             customGroups.createGroup(name, [threadKey]);
           }
           return;
         }
-        if (action.startsWith("group:set:")) {
-          customGroups.assignThreads([threadKey], action.slice("group:set:".length));
-          return;
+        if (action.startsWith("sidebar-group:set:")) {
+          customGroups.assignThreads([threadKey], action.slice("sidebar-group:set:".length));
         }
+        return;
       }
       if (action.startsWith("snooze:")) {
         const preset =

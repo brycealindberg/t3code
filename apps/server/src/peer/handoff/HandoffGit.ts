@@ -204,7 +204,6 @@ export class HandoffGit extends Context.Service<
       {
         readonly branch: string | null;
         readonly undo: Effect.Effect<void>;
-        /** Takes back only the branch changes, leaving any checkout where it is. */
         readonly undoBranch: Effect.Effect<void>;
       },
       HandoffGitError
@@ -1142,11 +1141,11 @@ const make = Effect.gen(function* () {
     readonly indexPath: string;
     readonly message: string;
     readonly extra?: boolean;
-    /** Repositories below `topLevel` that move in their own bundles. */
     readonly leaveOut?: ReadonlyArray<string>;
     readonly env: NodeJS.ProcessEnv;
   }) {
     const { topLevel, tip, indexPath } = input;
+    const leaveOut = input.leaveOut ?? [];
     const forceAddedPathsFile = `${indexPath}-force-added`;
     return yield* Effect.gen(function* () {
       const env = { ...input.env, GIT_INDEX_FILE: indexPath, ...IDENTITY };
@@ -1170,6 +1169,21 @@ const make = Effect.gen(function* () {
           ? fileSystem.copyFile(userIndex, indexPath)
           : fileSystem.remove(indexPath, { force: true })
       ).pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "index", cause })));
+      // Repositories that move on their own keep their staged entries out of this one's index.
+      if (stat && leaveOut.length > 0) {
+        yield* git(
+          topLevel,
+          [
+            ...NO_HOOKS_ARGS,
+            "reset",
+            "--quiet",
+            tip,
+            "--",
+            ...leaveOut.map((place) => `:(top,literal)${place}`),
+          ],
+          { env },
+        );
+      }
       const indexGitlinks = yield* listIndexGitlinks(topLevel, env);
       if (indexGitlinks.unmerged.length > 0) {
         return yield* new HandoffGitStepError({
@@ -1223,7 +1237,7 @@ const make = Effect.gen(function* () {
           "--all",
           "--",
           ":/",
-          ...(input.leaveOut ?? []).map((place) => `:(top,exclude,literal)${place}`),
+          ...leaveOut.map((place) => `:(top,exclude,literal)${place}`),
         ],
         { env },
       );
@@ -2399,7 +2413,7 @@ const make = Effect.gen(function* () {
           Effect.suspend(() =>
             rolledBack
               ? Effect.void
-              : Effect.forEach([...branchUndos].reverse(), (step) => step, { discard: true }),
+              : Effect.forEach(branchUndos.toReversed(), (step) => step, { discard: true }),
           ),
         ),
       };

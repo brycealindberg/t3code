@@ -36,14 +36,23 @@ import {
   threadDropBusyAtom,
 } from "../../state/thread-order";
 import {
-  createPendingThreadOrder,
+  createListedPendingThreadOrder,
   createThreadMovePlanner,
   threadDropLifecycle,
 } from "../threads/threadOrder";
-import { getThreadListV2OrderedSection } from "../threads/threadListV2";
+import { getThreadListV2SectionRows } from "../threads/threadListV2";
+import type { useMobileCustomThreadGroups } from "../threads/use-custom-thread-groups";
 import { threadCanArchive } from "./threadArchive";
 import { resolveThreadTitleRename } from "../threads/thread-title-rename";
 import { useStableCallback } from "../../lib/useStableCallback";
+
+export interface ThreadMoveOptions {
+  readonly skipActiveReorder?: boolean;
+  readonly groups?: Pick<
+    ReturnType<typeof useMobileCustomThreadGroups>,
+    "groups" | "assignments" | "assignThread"
+  >;
+}
 
 function environmentConfigLoaded(environmentId: EnvironmentThreadShell["environmentId"]) {
   return appAtomRegistry.get(environmentServerConfigsAtom).has(environmentId);
@@ -284,7 +293,7 @@ export function useThreadListActions(): {
   readonly moveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
-    options?: { readonly skipActiveReorder?: boolean },
+    options?: ThreadMoveOptions,
   ) => Promise<boolean>;
   readonly renameThread: (thread: EnvironmentThreadShell) => void;
   readonly regenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -823,7 +832,7 @@ export function useThreadListActions(): {
   const moveThread = async (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
-    options?: { readonly skipActiveReorder?: boolean },
+    options?: ThreadMoveOptions,
   ) => {
     if (!checkThreadOperationPermission(thread, m(msg("Could not move thread")))) return false;
     if (getPendingThreadOrder() !== null || appAtomRegistry.get(threadDropBusyAtom)) return false;
@@ -837,6 +846,16 @@ export function useThreadListActions(): {
     );
     if (!current || current.archivedAt !== null) return false;
     thread = current;
+    const movedKey = scopedThreadKey(thread.environmentId, thread.id);
+    const groups = options?.groups;
+    // Returns how to rejoin, so a move that fails keeps the thread in its group.
+    const leaveGroup = () => {
+      const groupId = groups?.assignments[movedKey];
+      if (groupId === undefined || !groups?.groups.some((group) => group.id === groupId))
+        return () => {};
+      groups.assignThread(movedKey, null);
+      return () => groups.assignThread(movedKey, groupId);
+    };
     const section =
       typeof direction === "object" && direction.section !== undefined
         ? direction.section
@@ -854,12 +873,14 @@ export function useThreadListActions(): {
       if (!environmentConfigLoaded(thread.environmentId)) return false;
       const lifecycle = threadDropLifecycle(thread, "active", new Date().toISOString());
       if (!lifecycle.unpin && !lifecycle.unsettle && !lifecycle.unsnooze) return false;
+      const rejoinGroup = leaveGroup();
       appAtomRegistry.set(threadDropBusyAtom, true);
       const moved =
         (!lifecycle.unpin || (await unpinThread(thread))) &&
         (!lifecycle.unsettle || (await unsettleThread(thread))) &&
         (!lifecycle.unsnooze || (await unsnoozeThread(thread)));
       appAtomRegistry.set(threadDropBusyAtom, false);
+      if (!moved) rejoinGroup();
       return moved;
     }
     const configs = appAtomRegistry.get(environmentServerConfigsAtom);
@@ -878,17 +899,20 @@ export function useThreadListActions(): {
       );
       return false;
     }
-    const ordered = getThreadListV2OrderedSection({
+    const { ordered, listed } = getThreadListV2SectionRows({
       threads: shells,
       section,
       now: new Date().toISOString(),
       queuedThreadKeys: appAtomRegistry.get(queuedThreadKeysAtom),
       settlementEnvironmentIds: new Set(configs.keys()),
       snoozeEnvironmentIds: new Set(configs.keys()),
+      ...(groups === undefined
+        ? {}
+        : { customGroups: groups.groups, threadGroupByThreadKey: groups.assignments }),
     });
     const assignments = createThreadMovePlanner({
       allThreads: shells,
-      ordered,
+      ordered: listed,
       section,
       reorderableEnvironmentIds: new Set(
         [...configs.keys()].filter((environmentId) => connectedEnvironmentIds.has(environmentId)),
@@ -896,7 +920,7 @@ export function useThreadListActions(): {
     })(scopedThreadKey(thread.environmentId, thread.id), direction);
     if (assignments === null) return false;
     const lifecycle = threadDropLifecycle(thread, section, new Date().toISOString());
-    const crossSection = !ordered.some(
+    const crossSection = !listed.some(
       (row) => row.id === thread.id && row.environmentId === thread.environmentId,
     );
     const shellByKey = new Map(
@@ -907,15 +931,17 @@ export function useThreadListActions(): {
       if (target && !checkThreadOperationPermission(target, m(msg("Could not move thread"))))
         return false;
     }
+    const rejoinGroup = section === "active" && crossSection ? leaveGroup() : () => {};
     selectionHaptic();
     appAtomRegistry.set(threadDropBusyAtom, true);
     const pending = crossSection
       ? null
       : beginPendingThreadOrder(
-          createPendingThreadOrder({
+          createListedPendingThreadOrder({
             section,
             ordered,
-            movedId: scopedThreadKey(thread.environmentId, thread.id),
+            listed,
+            movedId: movedKey,
             direction,
             assignments,
           }),
@@ -976,7 +1002,10 @@ export function useThreadListActions(): {
       pending?.complete();
       return true;
     })();
-    if (!moved) pending?.cancel();
+    if (!moved) {
+      pending?.cancel();
+      rejoinGroup();
+    }
     appAtomRegistry.set(threadDropBusyAtom, false);
     return moved;
   };

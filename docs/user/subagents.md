@@ -13,7 +13,7 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 
 ## Delegate into another local project
 
-A thread in General or any other project can delegate to a project registered on the same machine. Pass its ID in `target.projectId` to `delegate_task`. With shared isolation, the child works in that project's root folder. Use `isolation: "worktree"` for a separate checkout based on the target repository's current commit. The child reports questions and results to the thread that delegated it.
+A thread in General or any other project can delegate to a project registered on the same machine. Pass its ID in `target.projectId` to `delegate_task`. With shared isolation, the child works in that project's root folder. Use `isolation: "worktree"` for a separate checkout. It starts from the target repository's default branch as last fetched from its primary remote, without fetching, or from its current commit when the repository has no remote. The child reports questions and results to the thread that delegated it.
 
 ## Follow and manage subagents
 
