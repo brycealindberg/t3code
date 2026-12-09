@@ -848,10 +848,13 @@ export function useThreadListActions(): {
     thread = current;
     const movedKey = scopedThreadKey(thread.environmentId, thread.id);
     const groups = options?.groups;
+    // Returns how to rejoin, so a move that fails keeps the thread in its group.
     const leaveGroup = () => {
       const groupId = groups?.assignments[movedKey];
-      if (groupId !== undefined && groups?.groups.some((group) => group.id === groupId))
-        groups.assignThread(movedKey, null);
+      if (groupId === undefined || !groups?.groups.some((group) => group.id === groupId))
+        return () => {};
+      groups.assignThread(movedKey, null);
+      return () => groups.assignThread(movedKey, groupId);
     };
     const section =
       typeof direction === "object" && direction.section !== undefined
@@ -870,13 +873,14 @@ export function useThreadListActions(): {
       if (!environmentConfigLoaded(thread.environmentId)) return false;
       const lifecycle = threadDropLifecycle(thread, "active", new Date().toISOString());
       if (!lifecycle.unpin && !lifecycle.unsettle && !lifecycle.unsnooze) return false;
-      leaveGroup();
+      const rejoinGroup = leaveGroup();
       appAtomRegistry.set(threadDropBusyAtom, true);
       const moved =
         (!lifecycle.unpin || (await unpinThread(thread))) &&
         (!lifecycle.unsettle || (await unsettleThread(thread))) &&
         (!lifecycle.unsnooze || (await unsnoozeThread(thread)));
       appAtomRegistry.set(threadDropBusyAtom, false);
+      if (!moved) rejoinGroup();
       return moved;
     }
     const configs = appAtomRegistry.get(environmentServerConfigsAtom);
@@ -927,7 +931,7 @@ export function useThreadListActions(): {
       if (target && !checkThreadOperationPermission(target, m(msg("Could not move thread"))))
         return false;
     }
-    if (section === "active" && crossSection) leaveGroup();
+    const rejoinGroup = section === "active" && crossSection ? leaveGroup() : () => {};
     selectionHaptic();
     appAtomRegistry.set(threadDropBusyAtom, true);
     const pending = crossSection
@@ -998,7 +1002,10 @@ export function useThreadListActions(): {
       pending?.complete();
       return true;
     })();
-    if (!moved) pending?.cancel();
+    if (!moved) {
+      pending?.cancel();
+      rejoinGroup();
+    }
     appAtomRegistry.set(threadDropBusyAtom, false);
     return moved;
   };

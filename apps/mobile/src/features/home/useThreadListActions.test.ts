@@ -485,6 +485,32 @@ describe("group-aware thread moves", () => {
       expect(visibleOrder(landed, grouped)).toEqual(["a", "b"]);
     },
   );
+
+  it("keeps a grouped pinned thread in its group when the drop into Active fails", async () => {
+    const a = activeThread("a", "b");
+    const b = activeThread("b", "t");
+    const dropped = makeThread({
+      id: ThreadId.make("dropped"),
+      pinnedAt: "2026-09-02T00:00:00.000Z",
+      pinOrderKey: "m",
+    });
+    state.shells = [a, b, dropped];
+    state.failedAction = "unpin";
+    const assignThread = vi.fn();
+
+    expect(
+      await useThreadListActions().moveThread(
+        dropped,
+        { section: "active", targetId: keyOf(b), placement: "before" },
+        { groups: { groups: [group], assignments: { [keyOf(dropped)]: group.id }, assignThread } },
+      ),
+    ).toBe(false);
+
+    expect(assignThread.mock.calls).toEqual([
+      [keyOf(dropped), null],
+      [keyOf(dropped), group.id],
+    ]);
+  });
 });
 
 describe("thread action undo", () => {

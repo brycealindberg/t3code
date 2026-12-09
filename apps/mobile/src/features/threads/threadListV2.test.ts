@@ -1016,6 +1016,61 @@ describe("pending mobile thread moves", () => {
     expect(layout(saved, null)).toEqual(["B", "A", "C"]);
   });
 
+  it.each([
+    ["a row up past a whole group", ["G1", "G2", "Y"], "Y", "up", ["Y", "G1", "G2"]],
+    [
+      "a group's last member down past the next row",
+      ["X", "G1", "G2", "Y"],
+      "G2",
+      "down",
+      ["X", "Y", "G1", "G2"],
+    ],
+  ] as const)(
+    "holds the order the planner saves when moving %s",
+    (_case, order, moved, direction, desired) => {
+      const group = { id: "g", name: "Group" };
+      const modelSelection = makeRawThreadShell({}).modelSelection;
+      const rows = order.map((id, index) =>
+        makeThread({
+          id: ThreadId.make(id),
+          title: id,
+          modelSelection,
+          pinnedAt: NOW,
+          pinOrderKey: String.fromCharCode(97 + index),
+          ...(id.startsWith("G") ? { group } : {}),
+        }),
+      );
+      const { ordered, listed } = getThreadListV2SectionRows({
+        threads: rows,
+        section: "pinned",
+        now: NOW,
+      });
+      const movedId = `${environmentId}:${moved}`;
+      const assignments = createThreadMovePlanner({
+        ordered: listed,
+        allThreads: rows,
+        section: "pinned",
+        reorderableEnvironmentIds: new Set([environmentId]),
+      })(movedId, direction)!;
+      const pending = createListedPendingThreadOrder({
+        section: "pinned",
+        ordered,
+        listed,
+        movedId,
+        direction,
+        assignments,
+      });
+      const saved = rows.map((row) => ({
+        ...row,
+        pinOrderKey:
+          assignments.find((a) => a.id === `${row.environmentId}:${row.id}`)?.orderKey ??
+          row.pinOrderKey,
+      }));
+      expect(layout(saved, null)).toEqual(desired);
+      expect(layout(rows, pending)).toEqual(desired);
+    },
+  );
+
   it("moves an active group member down past a later member, then lists new members below", () => {
     const group = { id: "g", name: "Group" };
     const modelSelection = makeRawThreadShell({}).modelSelection;
