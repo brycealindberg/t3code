@@ -1190,13 +1190,16 @@ const make = Effect.gen(function* () {
           Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot),
           Effect.orElseSucceed(() => undefined),
         ));
-      const movesAsFolderOfRepositories = nestedRepositories(records.thread).pipe(
-        Effect.map((folder) => folder !== null),
-        Effect.orElseSucceed(() => true),
-      );
+      const notGitReason =
+        "This thread's folder is not a Git repository with a commit, so it cannot move.";
       // The move would refuse it once accepted, so no destination is offered.
-      const notGit =
-        cwd !== undefined && !(yield* git.canPack(cwd)) && !(yield* movesAsFolderOfRepositories);
+      const refusal =
+        cwd === undefined || (yield* git.canPack(cwd))
+          ? null
+          : yield* nestedRepositories(records.thread).pipe(
+              Effect.map((folder) => (folder === null ? notGitReason : null)),
+              Effect.catch((error) => Effect.succeed(error.message)),
+            );
       return yield* Effect.forEach(
         listed,
         (link) =>
@@ -1214,13 +1217,8 @@ const make = Effect.gen(function* () {
                       : "This link is read-only, so nothing can be moved over it.",
               };
             }
-            if (notGit) {
-              return {
-                ...destination,
-                projectId: null,
-                reason:
-                  "This thread's folder is not a Git repository with a commit, so it cannot move.",
-              };
+            if (refusal !== null) {
+              return { ...destination, projectId: null, reason: refusal };
             }
             return yield* inspectRemoteProject(
               scopeFor(records.thread),
