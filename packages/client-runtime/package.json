@@ -492,13 +492,13 @@
       "types": "./src/state/threadGroups.ts",
       "default": "./src/state/threadGroups.ts"
     },
-    "./state/sidebar-thread-groups": {
-      "types": "./src/state/sidebarThreadGroups.ts",
-      "default": "./src/state/sidebarThreadGroups.ts"
-    },
     "./state/thread-list": {
       "types": "./src/state/threadList.ts",
       "default": "./src/state/threadList.ts"
+    },
+    "./state/sidebar-custom-groups": {
+      "types": "./src/state/sidebarCustomGroups.ts",
+      "default": "./src/state/sidebarCustomGroups.ts"
     },
     "./state/thread-selection": {
       "types": "./src/state/threadSelection.ts",

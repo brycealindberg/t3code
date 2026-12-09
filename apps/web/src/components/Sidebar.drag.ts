@@ -3,7 +3,7 @@ import type { SortingStrategy } from "@dnd-kit/sortable";
 import {
   customGroupIdFromSection,
   sidebarCustomGroupSection,
-} from "@t3tools/client-runtime/state/sidebar-thread-groups";
+} from "@t3tools/client-runtime/state/sidebar-custom-groups";
 import type { ThreadListSection } from "@t3tools/client-runtime/state/thread-list";
 import {
   customGroupIdFromListItemId,

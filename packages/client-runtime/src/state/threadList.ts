@@ -14,7 +14,7 @@ import {
   customGroupIdFromSection,
   sortCustomGroupThreads,
   type SidebarCustomGroupSection,
-} from "./sidebarThreadGroups.ts";
+} from "./sidebarCustomGroups.ts";
 import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
 import {
   isThreadWorking,

@@ -1,4 +1,4 @@
-import { normalizeSidebarThreadGroupName } from "@t3tools/client-runtime/state/sidebar-thread-groups";
+import { normalizeSidebarThreadGroupName } from "@t3tools/client-runtime/state/sidebar-custom-groups";
 import { MAX_SIDEBAR_THREAD_GROUP_NAME_LENGTH } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { useId, useState, useSyncExternalStore } from "react";

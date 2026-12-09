@@ -27,7 +27,7 @@ import { createInboxReturnTracker } from "@t3tools/client-runtime/state/thread-i
 import {
   resolveCustomGroupStatusDot,
   type CustomGroupStatusDot,
-} from "@t3tools/client-runtime/state/sidebar-thread-groups";
+} from "@t3tools/client-runtime/state/sidebar-custom-groups";
 import {
   buildProjectFolderSections,
   createMemoizedSettledThreadSorter,

@@ -10,7 +10,7 @@ import {
   sidebarThreadGroupStatesEqual,
   ungroupAllThreadsInSidebarGroup,
   type SidebarThreadGroupState,
-} from "@t3tools/client-runtime/state/sidebar-thread-groups";
+} from "@t3tools/client-runtime/state/sidebar-custom-groups";
 import {
   AuthSettingsWriteScope,
   type EnvironmentId,

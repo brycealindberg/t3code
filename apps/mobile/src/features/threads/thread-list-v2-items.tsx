@@ -35,7 +35,7 @@ import {
   type EnvironmentMachineKind,
   type SidebarThreadGroup,
 } from "@t3tools/contracts";
-import type { CustomGroupStatusDot } from "@t3tools/client-runtime/state/sidebar-thread-groups";
+import type { CustomGroupStatusDot } from "@t3tools/client-runtime/state/sidebar-custom-groups";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";

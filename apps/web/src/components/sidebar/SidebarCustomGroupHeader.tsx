@@ -1,7 +1,7 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { resolveCustomGroupStatusDot } from "@t3tools/client-runtime/state/sidebar-thread-groups";
+import { resolveCustomGroupStatusDot } from "@t3tools/client-runtime/state/sidebar-custom-groups";
 import type { ContextMenuSource, SidebarThreadGroup } from "@t3tools/contracts";
 import { ChevronDownIcon, EllipsisIcon, FolderIcon, PlusIcon } from "lucide-react";
 import { msg, useGT, useMessages } from "gt-react";
