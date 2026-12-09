@@ -1,6 +1,7 @@
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpHandoffBundle,
+  type OrchestratorMcpThreadImportInput,
   type ProjectId,
   TaskFolderError,
 } from "@t3tools/contracts";
@@ -41,12 +42,8 @@ export class HandoffImport extends Context.Service<
       readonly handoffId: string;
       readonly uploadOwner: string;
       readonly fenced: boolean;
-      readonly bundle: {
-        readonly attachmentId: string;
-        readonly branch: string | null;
-        readonly tip: string;
-        readonly snapshot: string;
-      };
+      readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]>;
+      readonly subagentBranches?: OrchestratorMcpThreadImportInput["subagentBranches"];
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
     /**
      * The same for a folder that is not a repository: a new task folder of the project, each
@@ -174,6 +171,7 @@ const make = Effect.gen(function* () {
           snapshot: input.bundle.snapshot,
           submodules,
           fenced: input.fenced,
+          extras: input.subagentBranches,
         })
         .pipe(
           Effect.mapError(

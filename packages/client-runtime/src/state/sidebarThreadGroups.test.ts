@@ -13,7 +13,7 @@ import {
   sortCustomGroupThreads,
   ungroupAllThreadsInSidebarGroup,
   type SidebarThreadGroupState,
-} from "./threadGroups.ts";
+} from "./sidebarThreadGroups.ts";
 import { partitionThreadList, type PartitionableThread } from "./threadList.ts";
 
 const NOW = "2026-04-10T12:00:00.000Z";

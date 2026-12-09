@@ -19,7 +19,7 @@ import {
 import {
   sanitizeSidebarThreadGroupState,
   type SidebarThreadGroupState,
-} from "@t3tools/client-runtime/state/thread-groups";
+} from "@t3tools/client-runtime/state/sidebar-thread-groups";
 import {
   THREAD_STATUS_FILTER_BUCKETS,
   isThreadStatusFilterBucket,

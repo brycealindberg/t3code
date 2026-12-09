@@ -1,3 +1,9 @@
+import {
+  joinableGroups,
+  openThreadGroupDialog,
+  ungrouped,
+  useSetThreadGroups,
+} from "../components/ThreadGroupDialog";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
@@ -101,6 +107,7 @@ export function useThreadActionMenu(input: {
     markThreadUnread,
     turnThreadIntoProject,
   } = useThreadActions();
+  const setThreadGroups = useSetThreadGroups();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -140,11 +147,13 @@ export function useThreadActionMenu(input: {
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
+    const groups = joinableGroups([thread]);
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
       canTriage: threadTriagePermitted(threadRef.environmentId),
       canFind: onFind !== undefined,
       canRename: onStartRename !== undefined,
+      ...(groups ? { grouped: !!thread.group, groups } : {}),
       branch: thread.branch ?? null,
       projectFilter: null,
       isPinned: thread.pinnedAt != null,
@@ -185,23 +194,23 @@ export function useThreadActionMenu(input: {
         );
         return;
       }
-      if (action.startsWith("group:")) {
+      if (action.startsWith("sidebar-group:")) {
         const threadKey = scopedThreadKey(threadRef);
-        if (action === "group:remove") {
+        if (action === "sidebar-group:remove") {
           customGroups.assignThreads([threadKey], null);
           return;
         }
-        if (action === "group:new") {
+        if (action === "sidebar-group:new") {
           const name = await requestCustomGroupName({ mode: "create" });
           if (name) {
             customGroups.createGroup(name, [threadKey]);
           }
           return;
         }
-        if (action.startsWith("group:set:")) {
-          customGroups.assignThreads([threadKey], action.slice("group:set:".length));
-          return;
+        if (action.startsWith("sidebar-group:set:")) {
+          customGroups.assignThreads([threadKey], action.slice("sidebar-group:set:".length));
         }
+        return;
       }
       if (action.startsWith("snooze:")) {
         const preset =
@@ -220,6 +229,12 @@ export function useThreadActionMenu(input: {
         }
         return;
       }
+      if (action.startsWith("group:")) {
+        // Read again: a group can be renamed or removed while the menu is open.
+        const group = joinableGroups([thread])?.find((g) => g.id === action.slice("group:".length));
+        if (group) void setThreadGroups([{ thread, group }]);
+        return;
+      }
       const reportFailure = async (
         title: string,
         run: () => Promise<AtomCommandResult<unknown, unknown>>,
@@ -230,6 +245,12 @@ export function useThreadActionMenu(input: {
         }
       };
       switch (action) {
+        case "group":
+          openThreadGroupDialog({ kind: "add", threads: [thread] });
+          return;
+        case "ungroup":
+          void setThreadGroups(ungrouped([thread]));
+          return;
         case "find":
           onFind?.(threadRef);
           return;

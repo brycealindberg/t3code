@@ -484,13 +484,17 @@
       "types": "./src/state/workspace.ts",
       "default": "./src/state/workspace.ts"
     },
-    "./state/thread-list": {
-      "types": "./src/state/threadList.ts",
-      "default": "./src/state/threadList.ts"
-    },
     "./state/thread-groups": {
       "types": "./src/state/threadGroups.ts",
       "default": "./src/state/threadGroups.ts"
+    },
+    "./state/sidebar-thread-groups": {
+      "types": "./src/state/sidebarThreadGroups.ts",
+      "default": "./src/state/sidebarThreadGroups.ts"
+    },
+    "./state/thread-list": {
+      "types": "./src/state/threadList.ts",
+      "default": "./src/state/threadList.ts"
     },
     "./state/thread-selection": {
       "types": "./src/state/threadSelection.ts",

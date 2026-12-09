@@ -90,19 +90,19 @@ describe("buildThreadActionMenuItems", () => {
         currentGroupId: "g1",
       },
     });
-    const groupMenu = items.find((item) => item.id === "group");
+    const groupMenu = items.find((item) => item.id === "sidebar-group");
     expect(groupMenu?.disabled).toBeUndefined();
     expect(groupMenu?.children).toEqual([
-      { id: "group:set:g1", label: "Launch", checked: true },
-      { id: "group:set:g2", label: "Urgent", checked: false },
+      { id: "sidebar-group:set:g1", label: "Launch", checked: true },
+      { id: "sidebar-group:set:g2", label: "Urgent", checked: false },
       {
-        id: "group:remove",
+        id: "sidebar-group:remove",
         label: "Remove from group",
         icon: "folder-minus",
         separatorBefore: true,
       },
       {
-        id: "group:new",
+        id: "sidebar-group:new",
         label: "New group…",
         icon: "folder-plus",
         separatorBefore: true,

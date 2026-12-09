@@ -7,7 +7,7 @@ import {
   sanitizeSidebarThreadGroupState,
   sidebarThreadGroupStatesEqual,
   type SidebarThreadGroupState,
-} from "@t3tools/client-runtime/state/thread-groups";
+} from "@t3tools/client-runtime/state/sidebar-thread-groups";
 import {
   isThreadStatusFilterBucket,
   type ThreadStatusFilterBucket,
