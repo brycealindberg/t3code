@@ -254,6 +254,41 @@ describe("CLIProxyAPI built-in management API", () => {
     }),
   );
 
+  it.effect("names the provider's refusal code and nothing else from the body", () =>
+    Effect.gen(function* () {
+      const refusal = (error_code: string) => ({
+        status: 403,
+        body: {
+          type: "error",
+          error: {
+            type: "permission_error",
+            message: "do-not-publish",
+            details: { error_visibility: "user_facing", error_code },
+          },
+        },
+      });
+      const test = fixture({
+        accounts: [
+          { ...accounts[0]!, provider: "claude" },
+          { ...accounts[1]!, provider: "claude" },
+        ],
+        upstream: (request) =>
+          refusal(
+            request.auth_index === "a"
+              ? "oauth_not_allowed_for_organization"
+              : "Bearer do-not-publish",
+          ),
+      });
+      const api = yield* test.api;
+      const { accounts: result } = yield* api.readAccounts(config);
+      expect(result.map((account) => account.usageLimits.unavailable?.message)).toEqual([
+        "The provider refused the hub request (HTTP 403: oauth_not_allowed_for_organization).",
+        "The provider refused the hub request (HTTP 403).",
+      ]);
+      expect(encodeJson(result)).not.toContain("do-not-publish");
+    }),
+  );
+
   it.effect("maps Claude scoped windows without a scheduler plugin", () =>
     Effect.gen(function* () {
       const test = fixture({
