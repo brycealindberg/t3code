@@ -55,6 +55,17 @@ const AuthFileModels = Schema.Struct({
   models: Schema.Array(Schema.Struct({ id: Schema.String })),
 });
 const ApiResponse = Schema.Struct({ status_code: Schema.Number, body: Schema.String });
+const ProviderErrorCode = Schema.Struct({
+  error: Schema.Struct({ details: Schema.Struct({ error_code: Schema.String }) }),
+});
+const decodeProviderErrorCode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(ProviderErrorCode),
+);
+const PUBLISHABLE_ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+const refusalCode = (body: string) => {
+  const code = Option.getOrUndefined(decodeProviderErrorCode(body))?.error.details.error_code;
+  return code !== undefined && PUBLISHABLE_ERROR_CODE.test(code) ? `: ${code}` : "";
+};
 const CodexWindow = Schema.Struct({
   used_percent: Schema.Number,
   reset_at: Schema.optional(Schema.NullOr(Schema.Number)),
@@ -500,7 +511,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
     const response = yield* decodeApiResponse(raw);
     if (response.status_code < 200 || response.status_code >= 300) {
       return yield* new UsageLimitSourceError({
-        detail: `The provider refused the hub request (HTTP ${response.status_code}).`,
+        detail: `The provider refused the hub request (HTTP ${response.status_code}${refusalCode(response.body)}).`,
       });
     }
     return response.body;
