@@ -617,8 +617,11 @@ export const OrchestratorMcpIdleThreadSendInput = Schema.Struct({
   mode: Schema.optional(Schema.Literal("auto")),
   message: Schema.Struct({
     text: OrchestratorMcpPrompt,
-    modelSelection: ModelSelection,
-    ifIdle: OrchestrationV2IdleSendCondition,
+    modelSelection: OrchestratorMcpModelSelection,
+    ifIdle: Schema.Struct({
+      ...OrchestrationV2IdleSendCondition.fields,
+      modelSelection: OrchestratorMcpModelSelection,
+    }),
   }),
 });
 export type OrchestratorMcpIdleThreadSendInput = typeof OrchestratorMcpIdleThreadSendInput.Type;
