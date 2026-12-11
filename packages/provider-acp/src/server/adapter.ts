@@ -859,6 +859,8 @@ export interface AcpAdapterV2Flavor {
   readonly sessionCarriesPullRequestLinking?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => boolean;
+  readonly preferDelegatedSubagents?: boolean;
+  readonly extraPromptInstructions?: (modelSelection: ModelSelection) => string | undefined;
 }
 
 /**
@@ -11161,12 +11163,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
+          const extraInstructions = flavor.extraPromptInstructions?.(turnInput.modelSelection);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(flavor.preferDelegatedSubagents === true ? { nativeSubagents: false } : {}),
+            ...(extraInstructions ? { extraInstructions } : {}),
           } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined

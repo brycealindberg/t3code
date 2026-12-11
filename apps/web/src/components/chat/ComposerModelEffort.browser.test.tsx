@@ -1,4 +1,9 @@
 import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderOptionSelection,
@@ -123,4 +128,183 @@ it("draws an agent's reasoning as bars and keeps its mode out of the levels", as
     .element(screen.getByRole("button", { name: "Session Mode: Plan" }))
     .toBeInTheDocument();
   await expect.element(page.getByRole("menuitemradio")).not.toBeInTheDocument();
+});
+
+const antigravityModels: ReadonlyArray<ServerProviderModel> = [
+  {
+    slug: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+    name: "Orchestrator (Custom)",
+    isCustom: true,
+    capabilities: createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+          label: "Planner",
+          type: "select",
+          currentValue: "gemini-4-neon",
+          options: [
+            { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+            { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+          ],
+        },
+        {
+          id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+          label: "Planner effort",
+          type: "select",
+          currentValue: "xhigh",
+          options: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium", isDefault: true },
+            { id: "high", label: "High" },
+            { id: "xhigh", label: "Extra" },
+          ],
+        },
+        {
+          id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+          label: "Executor",
+          type: "select",
+          currentValue: "gemini-4-carbon",
+          options: [
+            { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+            { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+          ],
+        },
+        {
+          id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+          label: "Executor effort",
+          type: "select",
+          currentValue: "high",
+          options: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium", isDefault: true },
+            { id: "high", label: "High" },
+            { id: "xhigh", label: "Extra" },
+          ],
+        },
+      ],
+    }),
+  },
+  {
+    slug: "gemini-4-neon",
+    name: "Gemini 4 Neon",
+    isCustom: false,
+    capabilities: createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: "thought_level",
+          label: "Thinking Level",
+          type: "select",
+          role: "reasoning",
+          currentValue: "xhigh",
+          options: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium", isDefault: true },
+            { id: "high", label: "High" },
+            { id: "xhigh", label: "Extra" },
+          ],
+        },
+      ],
+    }),
+  },
+  {
+    slug: "gemini-4-carbon",
+    name: "Gemini 4 Carbon",
+    isCustom: false,
+    capabilities: createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: "thought_level",
+          label: "Thinking Level",
+          type: "select",
+          role: "reasoning",
+          currentValue: "medium",
+          options: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium", isDefault: true },
+            { id: "high", label: "High" },
+          ],
+        },
+      ],
+    }),
+  },
+];
+
+function OrchestratorColumn(props: {
+  readonly initialOptions?: ReadonlyArray<ProviderOptionSelection>;
+}) {
+  const [options, setOptions] = useState<ReadonlyArray<ProviderOptionSelection>>(
+    props.initialOptions ?? [],
+  );
+  const traits: TraitsSelectionInput = {
+    provider: ProviderDriverKind.make("antigravity"),
+    instanceId: ProviderInstanceId.make("antigravity"),
+    models: antigravityModels,
+    model: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+    modelOptions: options,
+    onModelOptionsChange: (next) => setOptions(next ?? []),
+  };
+  const effort = describeComposerEffort(traits, "bars", "sm");
+  return (
+    <>
+      <div data-model-picker-effort>
+        <ComposerEffortColumn traits={traits} />
+      </div>
+      <p role="status">{effort.suffix}</p>
+      <span data-testid="detail">{effort.detail}</span>
+    </>
+  );
+}
+
+it("filters orchestrator planner effort choices and updates summary when switching to Carbon", async () => {
+  await using screen = await render(
+    <OrchestratorColumn
+      initialOptions={[
+        { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION, value: "gemini-4-neon" },
+        { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION, value: "xhigh" },
+        { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION, value: "gemini-4-carbon" },
+        { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION, value: "high" },
+      ]}
+    />,
+    { router: false },
+  );
+
+  await expect.element(screen.getByText("Orchestrator")).toBeInTheDocument();
+  const status = screen.getByRole("status");
+  await expect.element(status).toHaveTextContent("4 Neon (Extra) → 4 Carbon (High)");
+  await expect
+    .element(screen.getByTestId("detail"))
+    .toHaveTextContent("Gemini 4 Neon (Extra) → Gemini 4 Carbon (High)");
+
+  await userEvent.click(screen.getByRole("button", { name: "Planner: Gemini 4 Neon" }));
+  await userEvent.click(page.getByRole("menuitemradio", { name: "Gemini 4 Carbon" }));
+
+  await expect
+    .element(screen.getByRole("button", { name: "Planner: Gemini 4 Carbon" }))
+    .toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Planner effort: High" }))
+    .toBeInTheDocument();
+  await expect.element(status).toHaveTextContent("4 Carbon (High) → 4 Carbon (High)");
+  await expect
+    .element(screen.getByTestId("detail"))
+    .toHaveTextContent("Gemini 4 Carbon (High) → Gemini 4 Carbon (High)");
+
+  await userEvent.click(screen.getByRole("button", { name: "Planner effort: High" }));
+  await expect.element(page.getByRole("menuitemradio", { name: "Low" })).toBeInTheDocument();
+  await expect
+    .element(page.getByRole("menuitemradio", { name: "Medium Default" }))
+    .toBeInTheDocument();
+  await expect.element(page.getByRole("menuitemradio", { name: "High" })).toBeInTheDocument();
+  await expect.element(page.getByRole("menuitemradio", { name: "Extra" })).not.toBeInTheDocument();
+
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(screen.getByRole("button", { name: "Planner: Gemini 4 Carbon" }));
+  await userEvent.click(page.getByRole("menuitemradio", { name: "Gemini 4 Neon" }));
+
+  await expect
+    .element(screen.getByRole("button", { name: "Planner effort: High" }))
+    .toBeInTheDocument();
+  await expect.element(status).toHaveTextContent("4 Neon (High) → 4 Carbon (High)");
+  await userEvent.click(screen.getByRole("button", { name: "Planner effort: High" }));
+  await expect.element(page.getByRole("menuitemradio", { name: "Extra" })).toBeInTheDocument();
 });

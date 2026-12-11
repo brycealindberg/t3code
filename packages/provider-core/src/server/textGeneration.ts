@@ -121,6 +121,23 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export interface PromptSuggestionMessage {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+}
+
+export interface PromptSuggestionGenerationInput {
+  readonly cwd: string;
+  readonly recentMessages: ReadonlyArray<PromptSuggestionMessage>;
+  readonly modelSelection: ModelSelection;
+  readonly projectId?: ProjectId | null | undefined;
+  readonly responseTimeout?: `${number} ${Duration.Unit}` | undefined;
+}
+
+export interface PromptSuggestionGenerationResult {
+  readonly suggestion: string;
+}
+
 export interface ProviderTextGeneration {
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
@@ -145,4 +162,8 @@ export interface ProviderTextGeneration {
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,
   ) => Effect.Effect<ReviewGuideGenerationResult, TextGenerationError>;
+
+  readonly generatePromptSuggestion: (
+    input: PromptSuggestionGenerationInput,
+  ) => Effect.Effect<PromptSuggestionGenerationResult, TextGenerationError>;
 }

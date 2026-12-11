@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   MessageId,
   type ModelSelection,
@@ -21,6 +22,7 @@ import {
   type ProviderSessionId,
   ThreadId,
   ServerSettingsError,
+  type ServerProvider,
   type ThreadToolOverrides,
   type McpServerProjectOverrides,
   missingWorkspaceMessage,
@@ -64,9 +66,11 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
@@ -507,6 +511,8 @@ function unimplemented(detail: string) {
 const makeProviderAdapter = Effect.fnUntraced(function* (
   state: Ref.Ref<TestProviderRuntimeState>,
   options: {
+    readonly driver?: ProviderDriverKind;
+    readonly instanceId?: ProviderInstanceId;
     readonly failEventStream?: boolean;
     readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
     readonly capabilities?: OrchestrationV2ProviderCapabilities;
@@ -564,9 +570,11 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       ),
     ),
   );
+  const adapterDriver = options.driver ?? CODEX_DRIVER;
+  const adapterInstanceId = options.instanceId ?? ProviderInstanceId.make("codex");
   return ProviderAdapter.ProviderAdapterV2.of({
-    instanceId: ProviderInstanceId.make("codex"),
-    driver: CODEX_DRIVER,
+    instanceId: adapterInstanceId,
+    driver: adapterDriver,
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
@@ -594,6 +602,8 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
             now,
             ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
           }),
+          driver: adapterDriver,
+          providerInstanceId: adapterInstanceId,
           ...(options.extensionStatuses === undefined
             ? {}
             : { extensionStatuses: options.extensionStatuses }),
@@ -614,8 +624,8 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
         }
 
         return {
-          instanceId: ProviderInstanceId.make("codex"),
-          driver: CODEX_DRIVER,
+          instanceId: adapterInstanceId,
+          driver: adapterDriver,
           providerSessionId: input.providerSessionId,
           ...(options.normalizeThreadLoadModelSelection === undefined
             ? {}
@@ -710,6 +720,8 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
 
 function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
+  readonly driver?: ProviderDriverKind;
+  readonly instanceId?: ProviderInstanceId;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
   readonly failEventStream?: boolean;
@@ -755,10 +767,15 @@ function layerTest(input: {
     readonly paused: Deferred.Deferred<void>;
     readonly resume: Deferred.Deferred<void>;
   };
-  readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
+  readonly serverSettingsLayer?:
+    | ReturnType<typeof ServerSettings.layerTest>
+    | Layer.Layer<ServerSettings.ServerSettingsService>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
+  readonly textGenerationLayer?: Layer.Layer<TextGeneration.TextGeneration>;
+  readonly providerRegistryLayer?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
+  readonly onPromptSuggestionRunsRecheck?: Deferred.Deferred<void>;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -779,6 +796,8 @@ function layerTest(input: {
                 : layerTestEventSink;
   const layerRegistry = Layer.unwrap(
     makeProviderAdapter(input.state, {
+      ...(input.driver === undefined ? {} : { driver: input.driver }),
+      ...(input.instanceId === undefined ? {} : { instanceId: input.instanceId }),
       failEventStream: input.failEventStream ?? false,
       ...(input.normalizeThreadLoadModelSelection === undefined
         ? {}
@@ -838,6 +857,33 @@ function layerTest(input: {
     input.pauseResolve === undefined
       ? layerTestMcpRegistry
       : layerPausingMcpRegistry(input.pauseResolve);
+  const layerConfiguredProjectionStore =
+    input.onPromptSuggestionRunsRecheck === undefined
+      ? layerTestStores
+      : Layer.merge(
+          layerTestStores,
+          Layer.effect(
+            ProjectionStore.ProjectionStoreV2,
+            Effect.gen(function* () {
+              const delegate = yield* ProjectionStore.ProjectionStoreV2;
+              return ProjectionStore.ProjectionStoreV2.of({
+                ...delegate,
+                getThreadRecords: (threadId, fields, filter) =>
+                  delegate
+                    .getThreadRecords(threadId, fields, filter)
+                    .pipe(
+                      Effect.tap(() =>
+                        fields.length === 1 && fields[0] === "runs" && filter === undefined
+                          ? Deferred.succeed(input.onPromptSuggestionRunsRecheck!, undefined).pipe(
+                              Effect.asVoid,
+                            )
+                          : Effect.void,
+                      ),
+                    ),
+              });
+            }),
+          ).pipe(Layer.provide(layerTestStores)),
+        );
   const layerProviderEventIngestorTest = ProviderEventIngestor.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -846,7 +892,7 @@ function layerTest(input: {
         }),
         layerConfiguredEventSink,
         IdAllocator.layer,
-        layerTestStores,
+        layerConfiguredProjectionStore,
         ThreadCommandExecutor.layer,
         Layer.mock(GitVcsDriver.GitVcsDriver)({
           resolveBranchName: () => Effect.succeed(null),
@@ -855,7 +901,7 @@ function layerTest(input: {
     ),
   );
   return Layer.mergeAll(
-    layerTestStores,
+    layerConfiguredProjectionStore,
     layerConfiguredEventSink,
     EffectOutbox.layer.pipe(Layer.provide(layerTestDatabase)),
     IdAllocator.layer,
@@ -870,18 +916,20 @@ function layerTest(input: {
         Layer.mergeAll(
           layerRegistry.pipe(Layer.provideMerge(McpProviderSessions.layer)),
           CommandOutputHub.layer.pipe(
-            Layer.provide(Layer.merge(layerConfiguredEventSink, layerTestStores)),
+            Layer.provide(Layer.merge(layerConfiguredEventSink, layerConfiguredProjectionStore)),
           ),
           layerConfiguredEventSink,
           IdAllocator.layer,
           layerProviderEventIngestorTest,
           layerConfiguredMcpRegistry,
-          layerTestStores,
+          layerConfiguredProjectionStore,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
           ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
+          ...(input.textGenerationLayer === undefined ? [] : [input.textGenerationLayer]),
+          ...(input.providerRegistryLayer === undefined ? [] : [input.providerRegistryLayer]),
         ),
       ),
     ),
@@ -5752,6 +5800,1072 @@ it.effect(
             idleTimeoutMs: 60_000,
             unloads,
             portDiscoveryLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 generates and publishes a prompt suggestion for non-native completed root turns",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+      const antigravitySelection: ModelSelection = {
+        instanceId: antigravityInstanceId,
+        model: "t3-antigravity-orchestrator",
+      };
+      const calls: Array<TextGeneration.PromptSuggestionGenerationInput> = [];
+      const textGenerationLayer = Layer.mock(TextGeneration.TextGeneration)({
+        generatePromptSuggestion: (input) =>
+          Effect.sync(() => {
+            calls.push(input);
+            return { suggestion: '  "Run the unit tests"\n ' };
+          }),
+      });
+      const antigravitySnapshot: ServerProvider = {
+        instanceId: antigravityInstanceId,
+        driver: antigravityDriver,
+        enabled: true,
+        installed: true,
+        version: "1.5.22",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-11T12:00:00.000Z",
+        models: [
+          {
+            slug: "t3-antigravity-orchestrator",
+            name: "Orchestrator",
+            isCustom: false,
+            capabilities: null,
+          },
+          {
+            slug: "gemini-4-hydrogen",
+            name: "Gemini 4 Hydrogen",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  label: "Thinking Level",
+                  type: "select",
+                  role: "reasoning",
+                  options: [
+                    { id: "low", label: "low" },
+                    { id: "high", label: "high" },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      const providerRegistryLayer = Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([antigravitySnapshot]),
+      });
+
+      return yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "psm-prompt-suggestion-non-native",
+        });
+        const threadId = yield* idAllocator.allocate.thread({
+          fixtureName: "psm-prompt-suggestion-non-native",
+          projectId,
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: antigravityInstanceId,
+          threadId,
+        });
+        const providerThread: OrchestrationV2ProviderThread = {
+          ...makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: "agy-native-1",
+          }),
+          id: idAllocator.derive.providerThread({
+            driver: antigravityDriver,
+            nativeThreadId: "agy-native-1",
+          }),
+          driver: antigravityDriver,
+          providerInstanceId: antigravityInstanceId,
+        };
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const userMessageId = yield* idAllocator.allocate.message({ threadId, ordinal: 1 });
+        const assistantMessageId = yield* idAllocator.allocate.message({ threadId, ordinal: 2 });
+        const rootNodeId = idAllocator.derive.rootNode({ runId });
+        const createdEvent = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId,
+          projectId,
+          now,
+        });
+
+        yield* eventSink.write({
+          events: [
+            {
+              ...createdEvent,
+              payload: {
+                ...createdEvent.payload,
+                providerInstanceId: antigravityInstanceId,
+                modelSelection: antigravitySelection,
+                activeProviderThreadId: providerThread.id,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "message.updated",
+              threadId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: userMessageId,
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                role: "user",
+                text: "Implement prompt suggestion support",
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+                createdBy: "user",
+                creationSource: "web",
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "message.updated",
+              threadId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: assistantMessageId,
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                role: "assistant",
+                text: "I implemented prompt suggestion support across the server.",
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+                createdBy: "agent",
+                creationSource: "web",
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId,
+              nodeId: rootNodeId,
+              driver: antigravityDriver,
+              occurredAt: now,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: antigravityInstanceId,
+                modelSelection: antigravitySelection,
+                providerThreadId: providerThread.id,
+                userMessageId,
+                rootNodeId,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+
+        const suggestionFiber = yield* manager.subscribePromptSuggestion(threadId).pipe(
+          Stream.filter((suggestion) => suggestion !== null),
+          Stream.runHead,
+          Effect.forkScoped,
+        );
+
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId,
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+          rootNodeId,
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "server",
+            messageId: userMessageId,
+            text: "Implement prompt suggestion support",
+            attachments: [],
+          },
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+
+        yield* Queue.offer((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!, {
+          type: "turn.terminal",
+          driver: antigravityDriver,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: antigravityDriver,
+            nativeTurnId: "agy-turn-1",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+
+        const suggestion = Option.getOrUndefined(yield* Fiber.join(suggestionFiber));
+        assert.deepStrictEqual(suggestion, {
+          runId,
+          text: "Run the unit tests",
+        });
+        assert.equal(calls.length, 1);
+        assert.deepStrictEqual(calls[0]?.modelSelection, {
+          instanceId: antigravityInstanceId,
+          model: "gemini-4-hydrogen",
+          options: [{ id: "thought_level", value: "low" }],
+        });
+        assert.deepStrictEqual(calls[0]?.recentMessages, [
+          { role: "user", text: "Implement prompt suggestion support" },
+          { role: "assistant", text: "I implemented prompt suggestion support across the server." },
+        ]);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            driver: antigravityDriver,
+            instanceId: antigravityInstanceId,
+            serverSettingsLayer: ServerSettings.layerTest({
+              promptSuggestionsEnabled: true,
+              textGenerationModelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-6-luna",
+              },
+              providerInstances: {
+                [antigravityInstanceId]: {
+                  driver: antigravityDriver,
+                  enabled: true,
+                  config: {},
+                },
+              },
+            }),
+            textGenerationLayer,
+            providerRegistryLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 skips non-native prompt suggestions for delegated child threads and when disabled",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+      const antigravitySelection: ModelSelection = {
+        instanceId: antigravityInstanceId,
+        model: "gemini-4-neon",
+      };
+      const enabledRef = yield* Ref.make(false);
+      const calls: Array<TextGeneration.PromptSuggestionGenerationInput> = [];
+      const textGenerationLayer = Layer.mock(TextGeneration.TextGeneration)({
+        generatePromptSuggestion: (input) =>
+          Effect.sync(() => {
+            calls.push(input);
+            return { suggestion: "Verify root output" };
+          }),
+      });
+      const antigravitySnapshot: ServerProvider = {
+        instanceId: antigravityInstanceId,
+        driver: antigravityDriver,
+        enabled: true,
+        installed: true,
+        version: "1.5.22",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-11T12:00:00.000Z",
+        models: [
+          { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      const providerRegistryLayer = Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([antigravitySnapshot]),
+      });
+      const serverSettingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Ref.get(enabledRef).pipe(
+          Effect.map((promptSuggestionsEnabled) => ({
+            ...DEFAULT_SERVER_SETTINGS,
+            promptSuggestionsEnabled,
+            textGenerationModelSelection: antigravitySelection,
+            providerInstances: {
+              [antigravityInstanceId]: {
+                driver: antigravityDriver,
+                enabled: true,
+                config: {},
+              },
+            },
+          })),
+        ),
+      });
+
+      return yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "psm-prompt-suggestion-gates",
+        });
+        const rootThreadId = yield* idAllocator.allocate.thread({
+          fixtureName: "psm-prompt-suggestion-root",
+          projectId,
+        });
+        const childThreadId = yield* idAllocator.allocate.thread({
+          fixtureName: "psm-prompt-suggestion-child",
+          projectId,
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: antigravityInstanceId,
+          threadId: rootThreadId,
+        });
+
+        const seedThreadTurn = Effect.fnUntraced(function* (input: {
+          readonly threadId: ThreadId;
+          readonly ordinal: number;
+          readonly nativeThreadId: string;
+          readonly delegatedBy?: ThreadId;
+        }) {
+          const providerThread: OrchestrationV2ProviderThread = {
+            ...makeProviderThread({
+              idAllocator,
+              threadId: input.threadId,
+              providerSessionId,
+              now,
+              nativeThreadId: input.nativeThreadId,
+            }),
+            id: idAllocator.derive.providerThread({
+              driver: antigravityDriver,
+              nativeThreadId: input.nativeThreadId,
+            }),
+            driver: antigravityDriver,
+            providerInstanceId: antigravityInstanceId,
+          };
+          const runId = idAllocator.derive.run({
+            threadId: input.threadId,
+            ordinal: input.ordinal,
+          });
+          const userMessageId = yield* idAllocator.allocate.message({
+            threadId: input.threadId,
+            ordinal: input.ordinal * 2 - 1,
+          });
+          const assistantMessageId = yield* idAllocator.allocate.message({
+            threadId: input.threadId,
+            ordinal: input.ordinal * 2,
+          });
+          const rootNodeId = idAllocator.derive.rootNode({ runId });
+          const events: Array<OrchestrationV2DomainEvent> = [];
+          if (input.ordinal === 1) {
+            const created = yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: input.threadId,
+              projectId,
+              now,
+              ...(input.delegatedBy === undefined ? {} : { delegatedBy: input.delegatedBy }),
+            });
+            events.push({
+              ...created,
+              payload: {
+                ...created.payload,
+                providerInstanceId: antigravityInstanceId,
+                modelSelection: antigravitySelection,
+                activeProviderThreadId: providerThread.id,
+              },
+            });
+          }
+          events.push(
+            {
+              id: yield* idAllocator.allocate.event({ threadId: input.threadId }),
+              type: "message.updated",
+              threadId: input.threadId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: userMessageId,
+                threadId: input.threadId,
+                runId,
+                nodeId: rootNodeId,
+                role: "user",
+                text: `Prompt ${input.ordinal}`,
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+                createdBy: "user",
+                creationSource: "web",
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: input.threadId }),
+              type: "message.updated",
+              threadId: input.threadId,
+              runId,
+              occurredAt: now,
+              payload: {
+                id: assistantMessageId,
+                threadId: input.threadId,
+                runId,
+                nodeId: rootNodeId,
+                role: "assistant",
+                text: `Reply ${input.ordinal}`,
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+                createdBy: "agent",
+                creationSource: "web",
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: input.threadId }),
+              type: "run.created",
+              threadId: input.threadId,
+              runId,
+              nodeId: rootNodeId,
+              driver: antigravityDriver,
+              occurredAt: now,
+              payload: {
+                id: runId,
+                threadId: input.threadId,
+                ordinal: input.ordinal,
+                providerInstanceId: antigravityInstanceId,
+                modelSelection: antigravitySelection,
+                providerThreadId: providerThread.id,
+                userMessageId,
+                rootNodeId,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          );
+          yield* eventSink.write({ events });
+          return { providerThread, runId, userMessageId, rootNodeId };
+        });
+
+        const rootTurn1 = yield* seedThreadTurn({
+          threadId: rootThreadId,
+          ordinal: 1,
+          nativeThreadId: "agy-root-1",
+        });
+        const childTurn1 = yield* seedThreadTurn({
+          threadId: childThreadId,
+          ordinal: 1,
+          nativeThreadId: "agy-child-1",
+          delegatedBy: rootThreadId,
+        });
+        const rootTurn2 = yield* seedThreadTurn({
+          threadId: rootThreadId,
+          ordinal: 2,
+          nativeThreadId: "agy-root-1",
+        });
+
+        const runtime = yield* manager.open({
+          threadId: rootThreadId,
+          providerSessionId,
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+        const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+        const subscription = yield* runtime.subscribeEvents!;
+
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(rootThreadId)).thread,
+          threadId: rootThreadId,
+          runId: rootTurn1.runId,
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId: rootTurn1.runId, attemptOrdinal: 1 }),
+          rootNodeId: rootTurn1.rootNodeId,
+          providerThread: rootTurn1.providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "server",
+            messageId: rootTurn1.userMessageId,
+            text: "Prompt 1",
+            attachments: [],
+          },
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+        yield* Queue.offer(queue, {
+          type: "turn.terminal",
+          driver: antigravityDriver,
+          providerThreadId: rootTurn1.providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: antigravityDriver,
+            nativeTurnId: "agy-t1",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* subscription.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+        );
+
+        yield* Ref.set(enabledRef, true);
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(childThreadId)).thread,
+          threadId: childThreadId,
+          runId: childTurn1.runId,
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId: childTurn1.runId, attemptOrdinal: 1 }),
+          rootNodeId: childTurn1.rootNodeId,
+          providerThread: childTurn1.providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "server",
+            messageId: childTurn1.userMessageId,
+            text: "Prompt 1",
+            attachments: [],
+          },
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+        yield* Queue.offer(queue, {
+          type: "turn.terminal",
+          driver: antigravityDriver,
+          providerThreadId: childTurn1.providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: antigravityDriver,
+            nativeTurnId: "agy-c1",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* subscription.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+        );
+
+        const rootSuggestionFiber = yield* manager.subscribePromptSuggestion(rootThreadId).pipe(
+          Stream.filter((suggestion) => suggestion !== null),
+          Stream.runHead,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(rootThreadId)).thread,
+          threadId: rootThreadId,
+          runId: rootTurn2.runId,
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+          attemptId: idAllocator.derive.runAttempt({ runId: rootTurn2.runId, attemptOrdinal: 1 }),
+          rootNodeId: rootTurn2.rootNodeId,
+          providerThread: rootTurn2.providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "server",
+            messageId: rootTurn2.userMessageId,
+            text: "Prompt 2",
+            attachments: [],
+          },
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+        yield* Queue.offer(queue, {
+          type: "turn.terminal",
+          driver: antigravityDriver,
+          providerThreadId: rootTurn2.providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: antigravityDriver,
+            nativeTurnId: "agy-t2",
+          }),
+          runOrdinal: 2,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+
+        const rootSuggestion = Option.getOrUndefined(yield* Fiber.join(rootSuggestionFiber));
+        assert.deepStrictEqual(rootSuggestion, {
+          runId: rootTurn2.runId,
+          text: "Verify root output",
+        });
+        assert.equal(calls.length, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            driver: antigravityDriver,
+            instanceId: antigravityInstanceId,
+            serverSettingsLayer,
+            textGenerationLayer,
+            providerRegistryLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 drops superseded prompt suggestions and interrupts in-flight generation on startTurn",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+      const antigravitySelection: ModelSelection = {
+        instanceId: antigravityInstanceId,
+        model: "gemini-4-neon",
+      };
+      const firstStarted = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      const firstInterrupted = yield* Deferred.make<void>();
+      const secondStarted = yield* Deferred.make<void>();
+      const releaseSecond = yield* Deferred.make<void>();
+      const runsRechecked = yield* Deferred.make<void>();
+      const callIndex = yield* Ref.make(0);
+
+      const textGenerationLayer = Layer.mock(TextGeneration.TextGeneration)({
+        generatePromptSuggestion: () =>
+          Effect.gen(function* () {
+            const index = yield* Ref.updateAndGet(callIndex, (n) => n + 1);
+            if (index === 1) {
+              return yield* Effect.gen(function* () {
+                yield* Deferred.succeed(firstStarted, undefined);
+                return yield* Deferred.await(releaseFirst).pipe(
+                  Effect.as({ suggestion: "Interrupted suggestion" }),
+                );
+              }).pipe(
+                Effect.onInterrupt(() =>
+                  Deferred.succeed(firstInterrupted, undefined).pipe(Effect.asVoid),
+                ),
+              );
+            }
+            if (index === 2) {
+              yield* Deferred.succeed(secondStarted, undefined);
+              yield* Deferred.await(releaseSecond);
+              return { suggestion: "Superseded stale suggestion" };
+            }
+            return { suggestion: "Fresh run 3 suggestion" };
+          }),
+      });
+      const antigravitySnapshot: ServerProvider = {
+        instanceId: antigravityInstanceId,
+        driver: antigravityDriver,
+        enabled: true,
+        installed: true,
+        version: "1.5.22",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-11T12:00:00.000Z",
+        models: [
+          { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      const providerRegistryLayer = Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([antigravitySnapshot]),
+      });
+
+      return yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "psm-prompt-suggestion-superseded",
+        });
+        const threadId = yield* idAllocator.allocate.thread({
+          fixtureName: "psm-prompt-suggestion-superseded",
+          projectId,
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: antigravityInstanceId,
+          threadId,
+        });
+        const providerThread: OrchestrationV2ProviderThread = {
+          ...makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: "agy-superseded",
+          }),
+          id: idAllocator.derive.providerThread({
+            driver: antigravityDriver,
+            nativeThreadId: "agy-superseded",
+          }),
+          driver: antigravityDriver,
+          providerInstanceId: antigravityInstanceId,
+        };
+        const created = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId,
+          projectId,
+          now,
+        });
+        const run1 = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const run2 = idAllocator.derive.run({ threadId, ordinal: 2 });
+        const run3 = idAllocator.derive.run({ threadId, ordinal: 3 });
+        const user1 = yield* idAllocator.allocate.message({ threadId, ordinal: 1 });
+        const assistant1 = yield* idAllocator.allocate.message({ threadId, ordinal: 2 });
+        const user2 = yield* idAllocator.allocate.message({ threadId, ordinal: 3 });
+        const user3 = yield* idAllocator.allocate.message({ threadId, ordinal: 4 });
+        const root1 = idAllocator.derive.rootNode({ runId: run1 });
+        const root2 = idAllocator.derive.rootNode({ runId: run2 });
+        const root3 = idAllocator.derive.rootNode({ runId: run3 });
+
+        yield* eventSink.write({
+          events: [
+            {
+              ...created,
+              payload: {
+                ...created.payload,
+                providerInstanceId: antigravityInstanceId,
+                modelSelection: antigravitySelection,
+                activeProviderThreadId: providerThread.id,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "message.updated",
+              threadId,
+              runId: run1,
+              occurredAt: now,
+              payload: {
+                id: user1,
+                threadId,
+                runId: run1,
+                nodeId: root1,
+                role: "user",
+                text: "First prompt",
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+                createdBy: "user",
+                creationSource: "web",
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "message.updated",
+              threadId,
+              runId: run1,
+              occurredAt: now,
+              payload: {
+                id: assistant1,
+                threadId,
+                runId: run1,
+                nodeId: root1,
+                role: "assistant",
+                text: "First reply",
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+                createdBy: "agent",
+                creationSource: "web",
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId: run1,
+              nodeId: root1,
+              driver: antigravityDriver,
+              occurredAt: now,
+              payload: {
+                id: run1,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: antigravityInstanceId,
+                modelSelection: antigravitySelection,
+                providerThreadId: providerThread.id,
+                userMessageId: user1,
+                rootNodeId: root1,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+        const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+        const suggestionFiber = yield* manager.subscribePromptSuggestion(threadId).pipe(
+          Stream.filter((suggestion) => suggestion !== null),
+          Stream.runHead,
+          Effect.forkScoped,
+        );
+
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId: run1,
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId: run1, attemptOrdinal: 1 }),
+          rootNodeId: root1,
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "server",
+            messageId: user1,
+            text: "First prompt",
+            attachments: [],
+          },
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+        yield* Queue.offer(queue, {
+          type: "turn.terminal",
+          driver: antigravityDriver,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: antigravityDriver,
+            nativeTurnId: "agy-sup-1",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* Deferred.await(firstStarted).pipe(
+          Effect.timeoutOrElse({
+            duration: "2 seconds",
+            orElse: () => Effect.die("timed out waiting for firstStarted"),
+          }),
+        );
+
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId: run2,
+              nodeId: root2,
+              driver: antigravityDriver,
+              occurredAt: now,
+              payload: {
+                id: run2,
+                threadId,
+                ordinal: 2,
+                providerInstanceId: antigravityInstanceId,
+                modelSelection: antigravitySelection,
+                providerThreadId: providerThread.id,
+                userMessageId: user2,
+                rootNodeId: root2,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId: run2,
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+          attemptId: idAllocator.derive.runAttempt({ runId: run2, attemptOrdinal: 1 }),
+          rootNodeId: root2,
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "server",
+            messageId: user2,
+            text: "Second prompt",
+            attachments: [],
+          },
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+        yield* Deferred.await(firstInterrupted).pipe(
+          Effect.timeoutOrElse({
+            duration: "2 seconds",
+            orElse: () => Effect.die("timed out waiting for firstInterrupted"),
+          }),
+        );
+
+        yield* Queue.offer(queue, {
+          type: "turn.terminal",
+          driver: antigravityDriver,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: antigravityDriver,
+            nativeTurnId: "agy-sup-2",
+          }),
+          runOrdinal: 2,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* Deferred.await(secondStarted).pipe(
+          Effect.timeoutOrElse({
+            duration: "2 seconds",
+            orElse: () => Effect.die("timed out waiting for secondStarted"),
+          }),
+        );
+
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId: run3,
+              nodeId: root3,
+              driver: antigravityDriver,
+              occurredAt: now,
+              payload: {
+                id: run3,
+                threadId,
+                ordinal: 3,
+                providerInstanceId: antigravityInstanceId,
+                modelSelection: antigravitySelection,
+                providerThreadId: providerThread.id,
+                userMessageId: user3,
+                rootNodeId: root3,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+        yield* Deferred.succeed(releaseSecond, undefined);
+        yield* Deferred.await(runsRechecked).pipe(
+          Effect.timeoutOrElse({
+            duration: "2 seconds",
+            orElse: () => Effect.die("timed out waiting for runsRechecked"),
+          }),
+        );
+
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId: run3,
+          runOrdinal: 3,
+          providerTurnOrdinal: 3,
+          attemptId: idAllocator.derive.runAttempt({ runId: run3, attemptOrdinal: 1 }),
+          rootNodeId: root3,
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "server",
+            messageId: user3,
+            text: "Third prompt",
+            attachments: [],
+          },
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+        yield* Queue.offer(queue, {
+          type: "turn.terminal",
+          driver: antigravityDriver,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: antigravityDriver,
+            nativeTurnId: "agy-sup-3",
+          }),
+          runOrdinal: 3,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+
+        const suggestion = Option.getOrUndefined(yield* Fiber.join(suggestionFiber));
+        assert.deepStrictEqual(suggestion, {
+          runId: run3,
+          text: "Fresh run 3 suggestion",
+        });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            driver: antigravityDriver,
+            instanceId: antigravityInstanceId,
+            serverSettingsLayer: ServerSettings.layerTest({
+              promptSuggestionsEnabled: true,
+              textGenerationModelSelection: antigravitySelection,
+              providerInstances: {
+                [antigravityInstanceId]: {
+                  driver: antigravityDriver,
+                  enabled: true,
+                  config: {},
+                },
+              },
+            }),
+            textGenerationLayer,
+            providerRegistryLayer,
+            onPromptSuggestionRunsRecheck: runsRechecked,
           }),
         ),
         Effect.scoped,

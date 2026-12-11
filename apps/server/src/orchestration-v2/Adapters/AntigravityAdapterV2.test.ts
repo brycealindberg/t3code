@@ -6,6 +6,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_OPTION_IDS,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
   ChatFileAttachment,
   EnvironmentId,
   MessageId,
@@ -162,6 +168,27 @@ describe("AntigravityAdapterV2 flavor", () => {
         permissionRequest("tool_1", [{ optionId: "allow", name: "Allow", kind: "allow_once" }]),
       ),
     );
+  });
+
+  it("configures delegated subagents, owned orchestrator options, and custom prompt instructions", () => {
+    const instanceId = ProviderInstanceId.make("antigravity-test");
+    assert.isTrue(flavor.preferDelegatedSubagents);
+    assert.deepEqual(flavor.ownedModelOptionIds, ANTIGRAVITY_ORCHESTRATOR_OPTION_IDS);
+    assert.isUndefined(flavor.extraPromptInstructions?.({ instanceId, model: "gemini-4-neon" }));
+    const instructions = flavor.extraPromptInstructions?.({
+      instanceId,
+      model: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+      options: [
+        { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION, value: "gemini-4-neon" },
+        { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION, value: "xhigh" },
+        { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION, value: "gemini-4-hydrogen" },
+        { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION, value: "medium" },
+      ],
+    });
+    assert.isDefined(instructions);
+    assert.include(instructions!, "gemini-4-neon");
+    assert.include(instructions!, "gemini-4-hydrogen");
+    assert.include(instructions!, "delegate_task");
   });
 });
 
@@ -4877,5 +4904,166 @@ describe("AntigravityAdapterV2 command exits", () => {
       const terminal = events.findLast((event) => event.type === "turn.terminal");
       assert.equal(terminal?.type === "turn.terminal" ? terminal.status : undefined, "completed");
     }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapterV2 custom orchestrator", () => {
+  it.effect(
+    "applies planner model and effort without leaking virtual options and injects orchestrator prompt instructions",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const logs = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-orch-" });
+        const requestLog = path.join(logs, "requests.ndjson");
+        type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        const promptReceived = yield* Deferred.make<Parameters<RuntimeService["prompt"]>[0]>();
+        const instanceId = ProviderInstanceId.make("antigravity-custom-orchestrator-test");
+        const threadId = ThreadId.make("thread-antigravity-custom-orchestrator");
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("env-antigravity-custom-orchestrator"),
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-custom-orchestrator"),
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: "Bearer custom-orchestrator-token",
+          browserToolsAvailable: false,
+        });
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                env: {
+                  T3_ACP_ANTIGRAVITY: "1",
+                  T3_ACP_ANTIGRAVITY_THOUGHT_LEVEL: "1",
+                  T3_ACP_REQUEST_LOG_PATH: requestLog,
+                  T3_ACP_HANG_PROMPT_FOREVER: "1",
+                },
+              },
+            }).pipe(
+              Effect.provideService(SecureRandom.SecureRandom, crypto),
+              Effect.map((runtime): RuntimeService => ({
+                ...runtime,
+                prompt: (request) =>
+                  Deferred.succeed(promptReceived, request).pipe(
+                    Effect.andThen(runtime.prompt(request)),
+                  ),
+              })),
+            ),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-orch-cwd-" });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspace,
+        });
+        const modelSelection = {
+          instanceId,
+          model: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+          options: [
+            { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION, value: "gemini-test-high" },
+            { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION, value: "high" },
+            { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION, value: "gemini-test-low" },
+            { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION, value: "low" },
+          ],
+        } as const;
+        const session = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-custom-orchestrator"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* session.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const now = yield* DateTime.now;
+        yield* session
+          .startTurn({
+            appThread: {
+              createdBy: "user",
+              creationSource: "web",
+              id: threadId,
+              projectId: ProjectId.make("project-antigravity-custom-orchestrator"),
+              title: "Antigravity custom orchestrator",
+              providerInstanceId: instanceId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: providerThread.id,
+              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+            threadId,
+            runId: RunId.make("run-antigravity-custom-orchestrator"),
+            runOrdinal: 1,
+            providerTurnOrdinal: 1,
+            attemptId: RunAttemptId.make("attempt-antigravity-custom-orchestrator"),
+            rootNodeId: NodeId.make("node-antigravity-custom-orchestrator"),
+            providerThread,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make("message-antigravity-custom-orchestrator"),
+              text: "Coordinate this feature",
+              attachments: [],
+            },
+            modelSelection,
+            runtimePolicy,
+          })
+          .pipe(Effect.forkScoped);
+
+        const sentPrompt = JSON.stringify((yield* Deferred.await(promptReceived)).prompt);
+        const configCalls = (yield* fileSystem.readFileString(requestLog))
+          .trim()
+          .split("\n")
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                method?: string;
+                params?: { configId?: string; value?: unknown };
+              },
+          )
+          .filter((request) => request.method === "session/set_config_option")
+          .map((request) => [request.params?.configId, request.params?.value]);
+
+        assert.deepEqual(configCalls, [
+          ["model", "gemini-test-high"],
+          ["thought_level", "high"],
+          ["mode", "yolo"],
+        ]);
+        assert.include(
+          sentPrompt,
+          "Use `delegate_task` for subagents, including when the child uses your provider and model.",
+        );
+        assert.include(sentPrompt, "## Custom Antigravity orchestrator");
+        assert.include(sentPrompt, "gemini-test-low");
+        assert.include(sentPrompt, "invoke_subagent");
+      }).pipe(Effect.provide(layerSession)),
   );
 });

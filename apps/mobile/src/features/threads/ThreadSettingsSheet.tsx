@@ -6,7 +6,14 @@ import { T, useGT, useLocale, useMessages, plural, part } from "gt-react-native"
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import {
   modelFavoriteChanges,
   modelPreferencesMigrationPatch,
@@ -15,11 +22,13 @@ import {
 } from "@t3tools/shared/serverSettings";
 import type {
   EnvironmentId,
+  ModelCapabilities,
   ModelSelection,
   ProjectId,
   ProviderOptionDescriptor,
   ProviderOptionSelection,
   RuntimeMode,
+  ServerProvider,
   ServerSettings,
   ThreadId,
 } from "@t3tools/contracts";
@@ -29,6 +38,7 @@ import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import {
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
+  resolveAntigravityOrchestratorOptionDescriptors,
 } from "@t3tools/shared/model";
 import {
   useNavigation,
@@ -357,6 +367,76 @@ type ThreadSettingsSessionValue = {
   readonly workspaceScan: { readonly instanceId: ProviderInstanceId; readonly cwd: string } | null;
 };
 
+function resolveSessionOptionDescriptors(input: {
+  readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
+  readonly selection: ModelSelection | null;
+  readonly providers: ReadonlyArray<ServerProvider>;
+}): ReadonlyArray<ProviderOptionDescriptor> {
+  if (!input.selection) return input.descriptors;
+  const provider = input.providers.find(
+    (candidate) => candidate.instanceId === input.selection?.instanceId,
+  );
+  if (!provider) return input.descriptors;
+  return resolveAntigravityOrchestratorOptionDescriptors({
+    model: input.selection.model,
+    models: provider.models,
+    selections: input.selection.options,
+    descriptors: input.descriptors,
+  });
+}
+
+function clampSessionOrchestratorEffort(input: {
+  readonly modelOptionId: string;
+  readonly nextOptions: ReadonlyArray<ProviderOptionSelection>;
+  readonly selection: ModelSelection | null;
+  readonly capabilities: ModelCapabilities | null;
+  readonly providers: ReadonlyArray<ServerProvider>;
+}): ReadonlyArray<ProviderOptionSelection> {
+  const effortOptionId =
+    input.modelOptionId === ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION
+      ? ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION
+      : input.modelOptionId === ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION
+        ? ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION
+        : null;
+  if (!effortOptionId || !input.selection || !input.capabilities) {
+    return input.nextOptions;
+  }
+  const resolved = resolveSessionOptionDescriptors({
+    descriptors: resolveProviderOptionDescriptors({
+      capabilities: input.capabilities,
+      selections: input.nextOptions,
+    }),
+    selection: { ...input.selection, options: input.nextOptions },
+    providers: input.providers,
+  });
+  const effortDescriptor = resolved.find(
+    (candidate): candidate is Extract<ProviderOptionDescriptor, { type: "select" }> =>
+      candidate.id === effortOptionId && candidate.type === "select",
+  );
+  const offeredOptions = effortDescriptor ? selectableChoices(effortDescriptor) : [];
+  const existingEffort = input.nextOptions.find((option) => option.id === effortOptionId)?.value;
+  if (
+    typeof existingEffort === "string" &&
+    offeredOptions.some((option) => option.id === existingEffort)
+  ) {
+    return input.nextOptions;
+  }
+  const validCurrentValue =
+    effortDescriptor?.currentValue &&
+    offeredOptions.some((option) => option.id === effortDescriptor.currentValue)
+      ? effortDescriptor.currentValue
+      : undefined;
+  const nextDefault = validCurrentValue ?? offeredOptions.find((option) => option.isDefault)?.id;
+  if (!nextDefault) {
+    return input.nextOptions.filter((option) => option.id !== effortOptionId);
+  }
+  return input.nextOptions.some((option) => option.id === effortOptionId)
+    ? input.nextOptions.map((option) =>
+        option.id === effortOptionId ? { id: effortOptionId, value: nextDefault } : option,
+      )
+    : [...input.nextOptions, { id: effortOptionId, value: nextDefault }];
+}
+
 const ThreadSettingsSessionContext = createContext<ThreadSettingsSessionValue | null>(null);
 
 function ThreadSettingsSessionProvider(
@@ -535,12 +615,17 @@ function ThreadSettingsSessionProvider(
   const isDisplayed = (option: ModelOption) =>
     pendingModel ? option.key === pendingModel.key : isApplied(option);
 
-  const displayedDescriptors = pendingModel
-    ? resolveProviderOptionDescriptors({
-        capabilities: pendingModel.capabilities,
-        selections: pendingModel.selection.options,
-      })
-    : props.optionDescriptors;
+  const displayedSelection = pendingModel?.selection ?? props.selectedModel;
+  const displayedDescriptors = resolveSessionOptionDescriptors({
+    descriptors: pendingModel
+      ? resolveProviderOptionDescriptors({
+          capabilities: pendingModel.capabilities,
+          selections: pendingModel.selection.options,
+        })
+      : props.optionDescriptors,
+    selection: displayedSelection,
+    providers: catalogProviders,
+  });
   const promptTraits = getPromptControlledTraits(displayedDescriptors, displayedPrompt);
   const appliedModel =
     props.providerGroups.flatMap((group) => group.models).find((option) => isApplied(option)) ??
@@ -634,13 +719,20 @@ function ThreadSettingsSessionProvider(
     if (!next) {
       return;
     }
+    const nextOptions = clampSessionOrchestratorEffort({
+      modelOptionId: id,
+      nextOptions: next,
+      selection: displayedSelection,
+      capabilities: pendingModel?.capabilities ?? appliedModel?.capabilities ?? null,
+      providers: catalogProviders,
+    });
     if (pendingModel) {
       setPendingModel({
         ...pendingModel,
-        selection: { ...pendingModel.selection, options: next },
+        selection: { ...pendingModel.selection, options: nextOptions },
       });
     } else {
-      props.onUpdateOptionSelections(next);
+      props.onUpdateOptionSelections(nextOptions);
     }
   };
 
@@ -1668,9 +1760,15 @@ export function ExistingThreadSettingsRouteScreen({
         updateModelSelection(selection);
       }}
       restoreSelection={withRememberedModelOptions}
-      optionDescriptors={resolveProviderOptionDescriptors({
-        capabilities: currentModelOption?.capabilities,
-        selections: modelSelection.options,
+      optionDescriptors={resolveSessionOptionDescriptors({
+        descriptors: resolveProviderOptionDescriptors({
+          capabilities: currentModelOption?.capabilities,
+          selections: modelSelection.options,
+        }),
+        selection: currentModelOption
+          ? { ...modelSelection, model: currentModelOption.selection.model }
+          : modelSelection,
+        providers: serverConfig?.providers ?? [],
       })}
       onUpdateOptionSelections={(options) => {
         rememberModelOptions(modelSelection.instanceId, modelSelection.model, options ?? []);
@@ -1687,9 +1785,21 @@ export function ExistingThreadSettingsRouteScreen({
 export function NewTaskThreadSettingsRouteScreen() {
   const flow = useNewTaskFlow();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
-  const optionDescriptors = resolveProviderOptionDescriptors({
-    capabilities: flow.selectedModelOption?.capabilities,
-    selections: flow.selectedModel?.options,
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  const serverConfig = serverConfigForCwd(
+    flow.selectedEnvironmentId ? (configs.get(flow.selectedEnvironmentId) ?? null) : null,
+    flow.workspaceCwd,
+  );
+  const optionDescriptors = resolveSessionOptionDescriptors({
+    descriptors: resolveProviderOptionDescriptors({
+      capabilities: flow.selectedModelOption?.capabilities,
+      selections: flow.selectedModel?.options,
+    }),
+    selection:
+      flow.selectedModel && flow.selectedModelOption
+        ? { ...flow.selectedModel, model: flow.selectedModelOption.selection.model }
+        : flow.selectedModel,
+    providers: serverConfig?.providers ?? [],
   });
 
   return (

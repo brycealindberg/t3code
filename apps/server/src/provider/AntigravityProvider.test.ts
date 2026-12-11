@@ -2,7 +2,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
   ANTIGRAVITY_DEFAULT_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
   AntigravitySettings,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -219,6 +224,7 @@ describe("Antigravity model catalog", () => {
       "gemini-3.7-flash-high",
       "gemini-3.7-flash-medium",
       "gemini-pro-agent",
+      ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
     ]);
     expect(models.find((model) => model.isDefault)?.slug).toBe("gemini-pro-agent");
     expect(models.find((model) => model.aliases?.includes(ANTIGRAVITY_DEFAULT_MODEL))?.slug).toBe(
@@ -267,6 +273,153 @@ describe("Antigravity model catalog", () => {
     expect(thinkingOf("claude")).toMatchObject({ id: "thinking_level", currentValue: "low" });
     expect(thinkingOf("plain")).toBeUndefined();
     expect(thinkingOf("unseen")).toBeUndefined();
+  });
+
+  it("synthesizes Orchestrator (Custom) before built-in orchestrators with canonical thought levels", () => {
+    const models = buildAntigravityModelsFromSession(
+      {
+        configOptions: [
+          {
+            ...modelConfig,
+            currentValue: "gemini-4-neon",
+            options: [
+              { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { value: "gemini-pro-orchestrator", name: "Orchestrator" },
+              { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+              { value: "gemini-pro-orchestrator-neon", name: "Orchestrator Neon" },
+            ],
+          },
+          {
+            id: "thought_level",
+            name: "Thinking Level",
+            category: "thought_level",
+            type: "select",
+            currentValue: "medium",
+            options: [
+              { value: "xhigh", name: "Extra" },
+              { value: "high", name: "High" },
+              { value: "turbo", name: "Turbo" },
+            ],
+          },
+        ],
+      },
+      new Map([
+        [
+          "gemini-4-hydrogen",
+          {
+            id: "thought_level",
+            name: "Thinking Level",
+            category: "thought_level",
+            type: "select",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "none", name: "None" },
+            ],
+          },
+        ],
+      ]),
+    );
+
+    expect(models.map((model) => model.slug)).toEqual([
+      "gemini-4-neon",
+      ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+      "gemini-pro-orchestrator",
+      "gemini-4-hydrogen",
+      "gemini-pro-orchestrator-neon",
+    ]);
+
+    const custom = models.find((model) => model.slug === ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL);
+    expect(custom).toMatchObject({
+      slug: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+      name: "Orchestrator (Custom)",
+      isCustom: false,
+      supportsTextGeneration: false,
+    });
+    const descriptors = custom?.capabilities?.optionDescriptors ?? [];
+    expect(descriptors).toHaveLength(4);
+    expect(descriptors.every((descriptor) => descriptor.role === undefined)).toBe(true);
+    expect(descriptors[0]).toEqual({
+      id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+      label: "Planner model",
+      type: "select",
+      currentValue: "gemini-4-neon",
+      options: [
+        { id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true },
+        { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+      ],
+    });
+    expect(descriptors[1]).toEqual({
+      id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+      label: "Planner effort",
+      type: "select",
+      currentValue: "high",
+      options: [
+        { id: "none", label: "None" },
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra" },
+        { id: "turbo", label: "Turbo" },
+      ],
+    });
+    expect(descriptors[2]).toEqual({
+      id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+      label: "Executor model",
+      type: "select",
+      currentValue: "gemini-4-hydrogen",
+      options: [
+        { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+        { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", isDefault: true },
+      ],
+    });
+    expect(descriptors[3]).toEqual({
+      id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+      label: "Executor effort",
+      type: "select",
+      currentValue: "low",
+      options: [
+        { id: "none", label: "None" },
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra" },
+        { id: "turbo", label: "Turbo" },
+      ],
+    });
+
+    const unprobed = buildAntigravityModelsFromSession({
+      configOptions: [
+        {
+          ...modelConfig,
+          currentValue: "gemini-4-neon",
+          options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+        },
+      ],
+    });
+    const unprobedCustom = unprobed.find(
+      (model) => model.slug === ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+    );
+    expect(unprobedCustom?.capabilities?.optionDescriptors?.[1]).toEqual({
+      id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+      label: "Planner effort",
+      type: "select",
+      currentValue: "high",
+      options: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra" },
+      ],
+    });
+
+    const orchestratorsOnly = buildAntigravityModelsFromSession({
+      configOptions: [
+        {
+          ...modelConfig,
+          currentValue: "gemini-pro-orchestrator",
+          options: [{ value: "gemini-pro-orchestrator", name: "Orchestrator" }],
+        },
+      ],
+    });
+    expect(orchestratorsOnly.map((model) => model.slug)).toEqual(["gemini-pro-orchestrator"]);
   });
 });
 
@@ -464,7 +617,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       ];
       const nextSnapshot = yield* Stream.toPull(
         harness.provider.snapshot.streamChanges.pipe(
-          Stream.filter((snapshot) => snapshot.models.length === 3),
+          Stream.filter((snapshot) => snapshot.models.length === 4),
         ),
       );
       yield* harness.provider.onConfigOptionsUpdated(configOptions);
@@ -723,7 +876,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           status: "error",
           auth: { status: "authenticated" },
         });
-        expect(snapshot.models).toHaveLength(installed ? 11 : 0);
+        expect(snapshot.models).toHaveLength(installed ? 12 : 0);
         expect(snapshot.slashCommands).toHaveLength(installed ? 2 : 0);
         expect(snapshot.workspaceSnapshots).toHaveLength(installed ? 1 : 0);
         expect(snapshot.supportsTextGeneration).toBe(installed);

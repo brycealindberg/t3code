@@ -4,7 +4,15 @@ import {
   isReasoningControl,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
-import type { ProviderOptionDescriptor, RuntimeMode } from "@t3tools/contracts";
+import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
+import {
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+  type ProviderOptionDescriptor,
+  type RuntimeMode,
+} from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { getProviderOptionCurrentLabel } from "@t3tools/shared/model";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -107,6 +115,86 @@ export function describeComposerEffort(
     },
     resolve,
   );
+  const plannerModelDescriptor = visibility.selectDescriptors.find(
+    (descriptor) => descriptor.id === ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+  );
+  const executorModelDescriptor = visibility.selectDescriptors.find(
+    (descriptor) => descriptor.id === ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  );
+  if (plannerModelDescriptor && executorModelDescriptor) {
+    const plannerEffortDescriptor = visibility.selectDescriptors.find(
+      (descriptor) => descriptor.id === ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+    );
+    const executorEffortDescriptor = visibility.selectDescriptors.find(
+      (descriptor) => descriptor.id === ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+    );
+    const formatRolePart = (
+      modelDescriptor: SelectDescriptor,
+      effortDescriptor: SelectDescriptor | undefined,
+    ) => {
+      const fullLabel = getProviderOptionCurrentLabel(
+        modelDescriptor,
+        modelSelection,
+        traits.reportedModelSelection,
+      );
+      if (!fullLabel) return null;
+      const slug = getDescriptorStringValue(
+        modelDescriptor,
+        modelSelection,
+        traits.reportedModelSelection,
+      );
+      const catalogModel = slug
+        ? traits.models.find((candidate) => candidate.slug === slug)
+        : undefined;
+      const shortLabel =
+        resolveModelShortName(
+          {
+            name: fullLabel,
+            ...(catalogModel?.name === fullLabel && catalogModel.shortName
+              ? { shortName: catalogModel.shortName }
+              : {}),
+          },
+          traits.provider,
+        ) ?? fullLabel;
+      const effortLabel = effortDescriptor
+        ? getProviderOptionCurrentLabel(
+            effortDescriptor,
+            modelSelection,
+            traits.reportedModelSelection,
+          )
+        : undefined;
+      return {
+        compact: effortLabel ? `${shortLabel} (${effortLabel})` : shortLabel,
+        full: effortLabel ? `${fullLabel} (${effortLabel})` : fullLabel,
+      };
+    };
+    const planner = formatRolePart(plannerModelDescriptor, plannerEffortDescriptor);
+    const executor = formatRolePart(executorModelDescriptor, executorEffortDescriptor);
+    if (!planner && !executor) {
+      return { suffix: null, detail: display.label };
+    }
+    const summaryText =
+      planner && executor
+        ? `${planner.compact} → ${executor.compact}`
+        : (planner ?? executor)!.compact;
+    const detailText =
+      planner && executor ? `${planner.full} → ${executor.full}` : (planner ?? executor)!.full;
+    return {
+      detail: detailText,
+      suffix: (
+        <span
+          className={cn(
+            "flex shrink-0 items-center gap-1.5 text-muted-foreground group-hover/model-trigger:text-foreground group-data-pressed/model-trigger:text-foreground group-data-popup-open/model-trigger:text-foreground",
+            size === "sm" && "-ms-0.5",
+          )}
+        >
+          <span data-composer-control-label className="max-w-44 truncate text-xs">
+            {summaryText}
+          </span>
+        </span>
+      ),
+    };
+  }
   // The same reasoning control the column lists, wherever the agent put it among its options.
   const reasoning =
     columnControls(visibility.selectDescriptors, visibility.booleanDescriptors).effort
@@ -556,16 +644,22 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
     props.traits && visibility
       ? columnControls(visibility.selectDescriptors, visibility.booleanDescriptors)
       : null;
+  const isOrchestrator =
+    visibility?.selectDescriptors.some(
+      (descriptor) => descriptor.id === ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+    ) ?? false;
   return (
     <>
       {/* Matches the search row's box, so one rule runs across the top of the popup. */}
       <div className="shrink-0 px-3 pt-2.5">
         <div className="flex h-8.25 -translate-y-px items-center gap-2 border-b border-border/70 pb-1.5 text-sm">
           <span className="text-muted-foreground">
-            {controls?.effort?.descriptor.label ??
-              (controls?.others.length
-                ? gt({ context: "heading for model options" })`Options`
-                : gt({ context: "heading for reasoning effort levels" })`Effort`)}
+            {isOrchestrator
+              ? gt({ context: "heading for orchestrator options" })`Orchestrator`
+              : (controls?.effort?.descriptor.label ??
+                (controls?.others.length
+                  ? gt({ context: "heading for model options" })`Options`
+                  : gt({ context: "heading for reasoning effort levels" })`Effort`))}
           </span>
           <span className="ms-auto min-w-0 truncate text-muted-foreground text-xs">
             {picker.modelLabel}

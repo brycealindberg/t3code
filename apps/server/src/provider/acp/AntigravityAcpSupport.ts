@@ -1,8 +1,16 @@
 import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
   ANTIGRAVITY_DEFAULT_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
   type AntigravityAuthMethod,
+  type ModelSelection,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type ProviderInstanceId,
+  type ProviderOptionSelection,
   type ProviderSendTurnInput,
   type RuntimeMode,
 } from "@t3tools/contracts";
@@ -32,8 +40,15 @@ import {
   unknownRecord,
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
-import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
+import {
+  collectSessionConfigOptionValues,
+  type AcpSessionModeState,
+} from "@t3tools/provider-acp/server/runtimeModel";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import {
+  getModelSelectionStringOptionValue,
+  isAntigravityOrchestratorModel,
+} from "@t3tools/shared/model";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
@@ -309,6 +324,74 @@ export function antigravityThinkingConfig(
   return option?.type === "select" ? option : undefined;
 }
 
+function antigravityThinkingValues(
+  thinking: NonNullable<ReturnType<typeof antigravityThinkingConfig>>,
+): ReadonlyArray<string> {
+  return collectSessionConfigOptionValues(thinking);
+}
+
+function trimNonEmpty(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
+function nonBlankOptionValue(
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+  id: string,
+): string | undefined {
+  const raw = options?.find((option) => option.id === id)?.value;
+  return typeof raw === "string" ? trimNonEmpty(raw) : undefined;
+}
+
+export function buildAntigravityCustomOrchestratorInstructions(input: {
+  readonly instanceId: ProviderInstanceId;
+  readonly modelSelection: ModelSelection;
+}): string | undefined {
+  if (input.modelSelection.model !== ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL) {
+    return undefined;
+  }
+  const plannerModel =
+    trimNonEmpty(
+      getModelSelectionStringOptionValue(
+        input.modelSelection,
+        ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+      ),
+    ) ?? "gemini-4-neon";
+  const plannerEffort =
+    trimNonEmpty(
+      getModelSelectionStringOptionValue(
+        input.modelSelection,
+        ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+      ),
+    ) ?? "high";
+  const executorModel =
+    trimNonEmpty(
+      getModelSelectionStringOptionValue(
+        input.modelSelection,
+        ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+      ),
+    ) ?? "gemini-4-hydrogen";
+  const executorEffort =
+    trimNonEmpty(
+      getModelSelectionStringOptionValue(
+        input.modelSelection,
+        ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+      ),
+    ) ?? "high";
+  const targetJson = JSON.stringify({
+    providerInstanceId: input.instanceId,
+    model: executorModel,
+    options: [{ id: "thought_level", value: executorEffort }],
+  });
+  return [
+    "## Custom Antigravity orchestrator",
+    `You are the orchestrator planner running on \`${plannerModel}\` (\`thought_level\`: \`${plannerEffort}\`).`,
+    `- Plan, decompose, coordinate, and synthesize results; delegate implementation, file edits, verification, and parallel subtasks via T3 Code's \`delegate_task\` targeting \`${targetJson}\`.`,
+    '- Use `isolation: "worktree"` for isolated or parallel code changes.',
+    "- Do not use Antigravity's internal `invoke_subagent` tool.",
+  ].join("\n");
+}
+
 /**
  * The listed model a runtime 1.3 ID belongs to: 1.4 lists `gemini-3.8-flash` where 1.3 listed
  * `gemini-3.8-flash-high`. The agent still accepts a saved old ID, so pass it through; the
@@ -346,12 +429,56 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
       "getConfigOptions" | "setModel" | "setConfigOption"
     >;
     readonly model: string | null | undefined;
+    readonly options?: ReadonlyArray<ProviderOptionSelection> | undefined;
     readonly defaultModel?: string | undefined;
     readonly mapError: (cause: EffectAcpErrors.AcpError) => E;
   }): Effect.fn.Return<string | undefined, E> {
     const configOptions = yield* input.runtime.getConfigOptions;
     const modelConfig = configOptions.find((option) => option.id === "model");
     const current = modelConfig?.type === "select" ? modelConfig.currentValue : undefined;
+    const listed = antigravityModelOptions(configOptions).map((option) => option.value);
+
+    if (input.model === ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL) {
+      const standaloneListed = listed.filter((slug) => !isAntigravityOrchestratorModel(slug));
+      const requestedPlanner = nonBlankOptionValue(
+        input.options,
+        ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+      );
+      const plannerModel =
+        requestedPlanner !== undefined && listed.includes(requestedPlanner)
+          ? requestedPlanner
+          : listed.includes("gemini-4-neon")
+            ? "gemini-4-neon"
+            : (standaloneListed[0] ?? current);
+      if (plannerModel && plannerModel !== current) {
+        yield* input.runtime.setModel(plannerModel).pipe(Effect.mapError(input.mapError));
+      }
+      const plannerEffort =
+        nonBlankOptionValue(input.options, ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION) ??
+        "high";
+      const thinking = antigravityThinkingConfig(yield* input.runtime.getConfigOptions);
+      if (
+        thinking !== undefined &&
+        antigravityThinkingValues(thinking).includes(plannerEffort) &&
+        thinking.currentValue !== plannerEffort
+      ) {
+        yield* input.runtime.setConfigOption(thinking.id, plannerEffort).pipe(
+          Effect.catchTags({
+            AcpRequestError: (error) =>
+              error.code === -32602
+                ? Effect.logWarning("Antigravity session rejected orchestrator planner effort", {
+                    optionId: thinking.id,
+                    value: plannerEffort,
+                    detail: error.message,
+                  })
+                : Effect.fail(error),
+          }),
+          Effect.mapError(input.mapError),
+        );
+      }
+      return plannerModel;
+    }
+
     const resolved = resolveAntigravityModel({
       configOptions,
       model: input.model,
@@ -359,7 +486,6 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
     });
     const explicit = Boolean(input.model) && input.model !== ANTIGRAVITY_DEFAULT_MODEL;
     if (resolved === undefined || (!explicit && resolved === current)) return current;
-    const listed = antigravityModelOptions(configOptions).map((option) => option.value);
     const legacyFamily = listed.includes(resolved)
       ? undefined
       : legacyAntigravityFamily(listed, resolved);

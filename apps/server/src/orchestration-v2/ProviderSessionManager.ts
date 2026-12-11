@@ -32,6 +32,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -54,9 +55,12 @@ import {
   withMetrics,
 } from "../observability/Metrics.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
+import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
@@ -92,6 +96,12 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import {
+  extractRecentSuggestionContext,
+  NATIVE_PROMPT_SUGGESTION_DRIVERS,
+  sanitizePromptSuggestion,
+  selectPromptSuggestionModel,
+} from "./PromptSuggestionGenerator.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
@@ -504,6 +514,8 @@ export const layerWithOptions = (
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+      const textGeneration = yield* Effect.serviceOption(TextGeneration.TextGeneration);
+      const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
@@ -535,6 +547,25 @@ export const layerWithOptions = (
       const promptSuggestionStore = yield* SubscriptionRef.make<
         ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
       >(new Map());
+      const setPromptSuggestion = (
+        threadId: ThreadId,
+        suggestion: NonNullable<OrchestrationV2PromptSuggestion>,
+      ) =>
+        SubscriptionRef.update(promptSuggestionStore, (current) => {
+          const next = new Map(current);
+          next.delete(threadId);
+          next.set(threadId, suggestion);
+          for (const candidateThreadId of next.keys()) {
+            if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
+            next.delete(candidateThreadId);
+          }
+          return next;
+        });
+      const promptSuggestionFibers = yield* FiberMap.make<ThreadId>();
+      const activeRunsByTurnKey = new Map<
+        string,
+        { readonly threadId: ThreadId; readonly runId: RunId }
+      >();
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -1755,6 +1786,20 @@ export const layerWithOptions = (
                     input.detachedThreadId === undefined
                       ? {}
                       : { detachedThreadId: input.detachedThreadId };
+                  for (const turnKey of entry.busyTurns) {
+                    activeRunsByTurnKey.delete(turnKey);
+                  }
+                  if (input.reason !== "idle_timeout") {
+                    const clearedThreadIds =
+                      input.detachedThreadId === undefined
+                        ? entry.attachedThreadIds
+                        : [input.detachedThreadId];
+                    yield* Effect.forEach(
+                      clearedThreadIds,
+                      (threadId) => FiberMap.remove(promptSuggestionFibers, threadId),
+                      { discard: true },
+                    );
+                  }
                   const releasedProviderThreads = yield* readReleasedProviderThreads({
                     entry,
                     reason: input.reason,
@@ -2751,8 +2796,9 @@ export const layerWithOptions = (
             "threadId" | "providerThread" | "runOrdinal" | "runId"
           >,
           run: () => Effect.Effect<void, E>,
-        ) =>
-          observeActivity(
+        ) => {
+          const turnKey = busyTurnKey(input.providerThread.id, input.runOrdinal);
+          return observeActivity(
             providerSessionId,
             ensureThreadAttached({
               providerSessionId,
@@ -2768,13 +2814,10 @@ export const layerWithOptions = (
                 providerThread: input.providerThread,
               }),
             ),
+            Effect.andThen(FiberMap.remove(promptSuggestionFibers, input.threadId)),
             Effect.andThen(
               Effect.acquireUseRelease(
-                markBusy(
-                  providerSessionId,
-                  busyTurnKey(input.providerThread.id, input.runOrdinal),
-                  runtime,
-                ).pipe(
+                markBusy(providerSessionId, turnKey, runtime).pipe(
                   Effect.catchCause((cause) =>
                     Effect.logWarning("orchestration-v2.driver-session.activity-failed", {
                       providerSessionId,
@@ -2785,7 +2828,12 @@ export const layerWithOptions = (
                   // start instead of running it on a runtime being torn down.
                   Effect.flatMap((marked) =>
                     marked
-                      ? Effect.void
+                      ? Effect.sync(() => {
+                          activeRunsByTurnKey.set(turnKey, {
+                            threadId: input.threadId,
+                            runId: input.runId,
+                          });
+                        })
                       : Effect.fail(
                           new ProviderAdapter.ProviderAdapterTurnStartError({
                             driver: runtime.driver,
@@ -2800,10 +2848,15 @@ export const layerWithOptions = (
                 run,
                 (_, exit) =>
                   Exit.isFailure(exit)
-                    ? observeActivity(
-                        providerSessionId,
-                        markIdle(providerSessionId, input.providerThread.id, input.runOrdinal),
-                      ).pipe(
+                    ? Effect.sync(() => {
+                        activeRunsByTurnKey.delete(turnKey);
+                      }).pipe(
+                        Effect.andThen(
+                          observeActivity(
+                            providerSessionId,
+                            markIdle(providerSessionId, input.providerThread.id, input.runOrdinal),
+                          ),
+                        ),
                         // A failed start can leave its native thread gone (Claude rejecting a
                         // resume), so the next start must ask the adapter to resume it again.
                         Effect.andThen(
@@ -2818,6 +2871,7 @@ export const layerWithOptions = (
               ),
             ),
           );
+        };
         return {
           ...runtime,
           // Pi replaces its session snapshot as metadata changes.
@@ -2963,7 +3017,11 @@ export const layerWithOptions = (
             ),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
           interruptTurn: (input) =>
-            observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
+            (input.providerThread.appThreadId === null
+              ? Effect.void
+              : FiberMap.remove(promptSuggestionFibers, input.providerThread.appThreadId)
+            ).pipe(
+              Effect.andThen(observeActivity(providerSessionId, touchActivity(providerSessionId))),
               Effect.andThen(
                 runtime.interruptTurn(input).pipe(
                   Effect.timeoutOrElse({
@@ -3204,6 +3262,91 @@ export const layerWithOptions = (
         };
       };
 
+      const generatePromptSuggestionForCompletedTurn = Effect.fn(
+        "ProviderSessionManager.generatePromptSuggestion",
+      )(function* (runInfo: { readonly threadId: ThreadId; readonly runId: RunId }) {
+        if (Option.isNone(textGeneration) || Option.isNone(serverSettings)) {
+          return;
+        }
+        if (!(yield* promptSuggestionsEnabled)) {
+          return;
+        }
+        const { thread, runs, messages } = yield* projectionStore.getThreadRecords(
+          runInfo.threadId,
+          ["runs", "messages"],
+          { messageRoles: ["user", "assistant"] },
+        );
+        const targetRun = runs.find((run) => run.id === runInfo.runId);
+        if (
+          thread.deletedAt !== null ||
+          thread.lineage.parentThreadId !== null ||
+          targetRun === undefined ||
+          targetRun.status === "failed" ||
+          targetRun.status === "cancelled" ||
+          runs.some((run) => run.ordinal > targetRun.ordinal && run.status !== "cancelled")
+        ) {
+          return;
+        }
+        const { recentMessages, lastUserMessage } = extractRecentSuggestionContext({ messages });
+        if (!recentMessages.some((message) => message.role === "assistant")) {
+          return;
+        }
+        const settings = yield* serverSettings.value.getSettings;
+        const providers = Option.isSome(providerRegistry)
+          ? yield* providerRegistry.value.getProviders
+          : [];
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const suggestionModelSelection = selectPromptSuggestionModel({
+          settings,
+          providers,
+          threadModelSelection: thread.modelSelection,
+          projectId: thread.projectId,
+          nowMs,
+        });
+        if (suggestionModelSelection === undefined) {
+          return;
+        }
+        const worktreeExists =
+          thread.worktreePath !== null &&
+          (yield* fileSystem.exists(thread.worktreePath).pipe(Effect.orElseSucceed(() => false)));
+        const project =
+          !worktreeExists && Option.isSome(projectService)
+            ? yield* projectService.value
+                .getById(thread.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none()))
+            : Option.none();
+        const cwd = worktreeExists
+          ? thread.worktreePath!
+          : Option.isSome(project)
+            ? project.value.workspaceRoot
+            : process.cwd();
+        const generated = yield* textGeneration.value.generatePromptSuggestion({
+          cwd,
+          recentMessages,
+          modelSelection: suggestionModelSelection,
+          projectId: thread.projectId,
+          responseTimeout: "20 seconds",
+        });
+        const latestRecords = yield* projectionStore.getThreadRecords(runInfo.threadId, ["runs"]);
+        const latestTargetRun = latestRecords.runs.find((run) => run.id === runInfo.runId);
+        if (
+          latestRecords.thread.deletedAt !== null ||
+          latestTargetRun === undefined ||
+          latestTargetRun.status === "failed" ||
+          latestTargetRun.status === "cancelled" ||
+          latestUnheldRun(latestRecords.runs)?.id !== runInfo.runId
+        ) {
+          return;
+        }
+        const cleaned = sanitizePromptSuggestion(generated.suggestion, lastUserMessage);
+        if (cleaned !== null) {
+          yield* setPromptSuggestion(runInfo.threadId, {
+            runId: runInfo.runId,
+            text: cleaned,
+          });
+        }
+      });
+
       const startEventPump = (entry: LiveSessionEntry, sessionClosed: Deferred.Deferred<void>) => {
         let stoppedByProvider = false;
         let lastSessionStatus = entry.runtime.providerSession.status;
@@ -3238,18 +3381,9 @@ export const layerWithOptions = (
               );
             }
             if (nativeEvent.type === "prompt_suggestion.updated") {
-              return SubscriptionRef.update(promptSuggestionStore, (current) => {
-                const next = new Map(current);
-                next.delete(nativeEvent.threadId);
-                next.set(nativeEvent.threadId, {
-                  runId: nativeEvent.runId,
-                  text: nativeEvent.text,
-                });
-                for (const threadId of next.keys()) {
-                  if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
-                  next.delete(threadId);
-                }
-                return next;
+              return setPromptSuggestion(nativeEvent.threadId, {
+                runId: nativeEvent.runId,
+                text: nativeEvent.text,
               });
             }
             const tracked = retryStalls.track(nativeEvent);
@@ -3350,6 +3484,33 @@ export const layerWithOptions = (
                   }
                   yield* publishToSubscribers(entry.eventSubscribers, { type: "event", event });
                   yield* releaseLiveOutput;
+                  if (event.type === "turn.terminal") {
+                    const turnKey = busyTurnKey(event.providerThreadId, event.runOrdinal);
+                    const runInfo = activeRunsByTurnKey.get(turnKey);
+                    activeRunsByTurnKey.delete(turnKey);
+                    if (
+                      event.status === "completed" &&
+                      !NATIVE_PROMPT_SUGGESTION_DRIVERS.has(event.driver) &&
+                      runInfo !== undefined &&
+                      Option.isSome(textGeneration) &&
+                      Option.isSome(serverSettings)
+                    ) {
+                      yield* generatePromptSuggestionForCompletedTurn(runInfo).pipe(
+                        Effect.catchCauseIf(
+                          (cause) => !Cause.hasInterruptsOnly(cause),
+                          (cause) =>
+                            Effect.logDebug("orchestration-v2.prompt-suggestion-failed", {
+                              threadId: runInfo.threadId,
+                              runId: runInfo.runId,
+                              cause,
+                            }),
+                        ),
+                        FiberMap.run(promptSuggestionFibers, runInfo.threadId, {
+                          startImmediately: false,
+                        }),
+                      );
+                    }
+                  }
                 }),
               ),
             );
@@ -3434,6 +3595,7 @@ export const layerWithOptions = (
       // Shutdown must fit the launcher's 5 s deadline with up to 15 sessions.
       const sessionScopes = yield* Scope.make("parallel");
       const shutdown = Effect.gen(function* () {
+        yield* FiberMap.clear(promptSuggestionFibers);
         const activeSessions = [...(yield* Ref.get(sessions)).values()];
         yield* Effect.forEach(
           activeSessions,
@@ -3832,6 +3994,7 @@ export const layerWithOptions = (
         ),
         detach: Effect.fn("ProviderSessionManager.detach")(
           function* (input) {
+            yield* FiberMap.remove(promptSuggestionFibers, input.threadId);
             const key = sessionKey(input.providerSessionId);
             const currentEntry = (yield* Ref.get(sessions)).get(key);
             let detachedProviderThreads: ReadonlyArray<OrchestrationV2ProviderThread> = [];

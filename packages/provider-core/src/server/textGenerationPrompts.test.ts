@@ -1,6 +1,7 @@
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildPrContentPrompt } from "./textGenerationPrompts.ts";
+import { buildPrContentPrompt, buildPromptSuggestionPrompt } from "./textGenerationPrompts.ts";
 import { normalizeCliError } from "./textGenerationUtils.ts";
 
 describe("normalizeCliError", () => {
@@ -40,5 +41,53 @@ describe("buildPrContentPrompt", () => {
     });
     expect(prompt).toContain("Always leave the PR/MR description completely empty.");
     expect(prompt).not.toContain(requiredHeadings);
+  });
+});
+
+describe("buildPromptSuggestionPrompt", () => {
+  it("keeps at most the last 6 non-empty messages and returns the suggestion schema", () => {
+    const { prompt, outputSchema } = buildPromptSuggestionPrompt({
+      recentMessages: [
+        { role: "user", text: "Message 1" },
+        { role: "assistant", text: "Message 2" },
+        { role: "user", text: "   " },
+        { role: "user", text: "Message 3" },
+        { role: "assistant", text: "Message 4" },
+        { role: "user", text: "Message 5" },
+        { role: "assistant", text: "Message 6" },
+        { role: "user", text: "Message 7" },
+        { role: "assistant", text: "Message 8" },
+      ],
+    });
+
+    expect(prompt).not.toContain("Message 1");
+    expect(prompt).not.toContain("Message 2");
+    expect(prompt).toContain("USER:\nMessage 3");
+    expect(prompt).toContain("ASSISTANT:\nMessage 8");
+    expect(prompt).toContain("under 20 words");
+    expect(prompt).toContain('{"suggestion":""}');
+    expect(prompt).toContain("Return ONLY a JSON object with key: suggestion.");
+    expect(Schema.decodeSync(outputSchema)({ suggestion: "Run the unit tests" })).toEqual({
+      suggestion: "Run the unit tests",
+    });
+  });
+
+  it("bounds oversized message sections cleanly so total prompt length stays compact", () => {
+    const huge = "x".repeat(4_000);
+    const { prompt } = buildPromptSuggestionPrompt({
+      recentMessages: [
+        { role: "user", text: `turn1 ${huge}` },
+        { role: "assistant", text: `turn2 ${huge}` },
+        { role: "user", text: `turn3 ${huge}` },
+        { role: "assistant", text: `turn4 ${huge}` },
+        { role: "user", text: `turn5 ${huge}` },
+        { role: "assistant", text: `turn6 ${huge}` },
+      ],
+    });
+
+    expect(prompt.length).toBeLessThanOrEqual(6_000);
+    expect(prompt).toContain("turn1");
+    expect(prompt).toContain("turn6");
+    expect(prompt).toContain("[truncated]");
   });
 });
