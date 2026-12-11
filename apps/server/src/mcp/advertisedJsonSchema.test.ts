@@ -105,6 +105,51 @@ it("advertises target.options and modelSelection.options as an object map, not a
   }
 });
 
+it("advertises instanceId as a required string wherever an agent picks a model", () => {
+  for (const [tool, key] of [
+    [ProjectToolkit.tools.t3_thread_launch, "modelSelection"],
+    [ThreadToolkit.tools.t3_thread_configure, "modelSelection"],
+    [ProjectToolkit.tools.t3_project_create, "defaultModelSelection"],
+    [ProjectToolkit.tools.t3_project_update, "defaultModelSelection"],
+  ] as const) {
+    const selection = advertisedOptions(tool, [key]);
+    expect(selection, tool.name).toMatchObject({
+      properties: { instanceId: { type: "string" }, model: { type: "string" } },
+      required: ["instanceId", "model"],
+    });
+    expect(selection, tool.name).not.toHaveProperty("properties.provider");
+
+    const fields: Record<string, Schema.Codec<unknown, unknown>> = tool.parametersSchema.fields;
+    const decode = Schema.decodeUnknownSync(Schema.toCodecJson(fields[key]!));
+    expect(decode({ provider: "codex", model: "gpt-6-astra" }), tool.name).toEqual({
+      instanceId: "codex",
+      model: "gpt-6-astra",
+    });
+  }
+});
+
+it("advertises instanceId in t3_thread_send_if_idle's model selections and still decodes provider", () => {
+  const tool = OrchestratorToolkit.tools.t3_thread_send_if_idle;
+  const message = tool.parametersSchema.fields.message;
+  for (const [path, field] of [
+    [["message", "modelSelection"], message.fields.modelSelection],
+    [["message", "ifIdle", "modelSelection"], message.fields.ifIdle.fields.modelSelection],
+  ] as const) {
+    const selection = advertisedOptions(tool, path);
+    expect(selection, path.join(".")).toMatchObject({
+      properties: { instanceId: { type: "string" }, model: { type: "string" } },
+      required: ["instanceId", "model"],
+    });
+    expect(selection, path.join(".")).not.toHaveProperty("properties.provider");
+
+    const decode = Schema.decodeUnknownSync(Schema.toCodecJson(field));
+    expect(decode({ provider: "codex", model: "gpt-6-astra" }), path.join(".")).toEqual({
+      instanceId: "codex",
+      model: "gpt-6-astra",
+    });
+  }
+});
+
 it("advertises null for t3_queue beforeRunId, which moves a queued message to the end", () => {
   const schema = advertisedJsonSchema(ThreadToolkit.tools.t3_queue) as {
     properties: Record<string, unknown>;
