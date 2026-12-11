@@ -10,8 +10,12 @@ import {
   type ProviderOptionSelection,
   type RuntimeMode,
   type ServerConfig,
+  type ServerProviderModel,
 } from "@t3tools/contracts";
-import { getProviderOptionDescriptors } from "@t3tools/shared/model";
+import {
+  getProviderOptionDescriptors,
+  resolveAntigravityOrchestratorOptionDescriptors,
+} from "@t3tools/shared/model";
 
 export type ModelOption = {
   readonly key: string;
@@ -23,6 +27,7 @@ export type ModelOption = {
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
   readonly capabilities: ModelCapabilities | null;
+  readonly providerModels?: ReadonlyArray<ServerProviderModel>;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
   readonly selection: ModelSelection;
 };
@@ -148,6 +153,7 @@ function computeModelOptions(
         isDefault: model.isDefault === true,
         isLegacy: model.isLegacy === true,
         capabilities: model.capabilities,
+        providerModels: provider.models,
         supportedRuntimeModes: provider.supportedRuntimeModes,
         selection: { instanceId: provider.instanceId, model: model.slug },
       });
@@ -173,10 +179,21 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
 }
 
 /** The model's option descriptors (effort, fast mode, ultracode…) with the selection's values. */
-export function optionDescriptors(option: ModelOption | null, selection: ModelSelection | null) {
-  return option?.capabilities
-    ? getProviderOptionDescriptors({ caps: option.capabilities, selections: selection?.options })
-    : [];
+export function optionDescriptors(
+  option: ModelOption | null,
+  selection: ModelSelection | null,
+  models: ReadonlyArray<ServerProviderModel> = option?.providerModels ?? [],
+) {
+  if (!option?.capabilities) return [];
+  return resolveAntigravityOrchestratorOptionDescriptors({
+    model: option.selection.model,
+    models,
+    selections: selection?.options,
+    descriptors: getProviderOptionDescriptors({
+      caps: option.capabilities,
+      selections: selection?.options,
+    }),
+  });
 }
 
 /** `selection` with option `id` set to `value`, replacing any earlier value. */

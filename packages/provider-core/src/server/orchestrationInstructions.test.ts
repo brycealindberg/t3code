@@ -125,4 +125,52 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
+
+  it("supports nativeSubagents: false and extraInstructions in ACP prompts", () => {
+    const baseState = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+    } as const;
+
+    const delegatedOnly = t3AcpPromptWithInstructions({
+      prompt: "Delegate this.",
+      state: { ...baseState, nativeSubagents: false },
+    });
+    assert.include(
+      delegatedOnly,
+      "Use `delegate_task` for subagents, including when the child uses your provider and model.",
+    );
+    assert.notInclude(delegatedOnly, "use your native tool");
+
+    const nativeDefault = t3AcpPromptWithInstructions({
+      prompt: "Delegate this.",
+      state: baseState,
+    });
+    assert.include(nativeDefault, "use your native tool");
+
+    const firstExtra = t3AcpPromptWithInstructions({
+      prompt: "First.",
+      state: { ...baseState, extraInstructions: "Use alpha mode." },
+    });
+    assert.include(firstExtra, "Use alpha mode.");
+
+    assert.equal(
+      t3AcpPromptWithInstructions({
+        prompt: "Second.",
+        state: { ...baseState, extraInstructions: "Use alpha mode." },
+        previousState: { ...baseState, extraInstructions: "Use alpha mode." },
+      }),
+      "Second.",
+    );
+
+    const changedExtra = t3AcpPromptWithInstructions({
+      prompt: "Third.",
+      state: { ...baseState, extraInstructions: "Use beta mode." },
+      previousState: { ...baseState, extraInstructions: "Use alpha mode." },
+    });
+    assert.include(changedExtra, "Use beta mode.");
+    assert.notInclude(changedExtra, "Use alpha mode.");
+  });
 });

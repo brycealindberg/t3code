@@ -4,7 +4,7 @@ import { limitTitleMessage } from "./threadTitleContext.ts";
 import type { BranchNamingOptions, ChatAttachment } from "@t3tools/contracts";
 
 import { limitSection } from "./textGenerationUtils.ts";
-import type { ReviewGuideStackLayer } from "./textGeneration.ts";
+import type { PromptSuggestionMessage, ReviewGuideStackLayer } from "./textGeneration.ts";
 import type { TextGenerationPolicy } from "@t3tools/provider-core/server/textGenerationPolicy";
 
 const EARLIER_CONTENT_TRUNCATION_MARKER = "[Earlier content truncated]\n\n";
@@ -547,6 +547,60 @@ export function buildThreadTitlePrompt(input: ThreadTitlePromptInput) {
   const outputSchema = Schema.Struct({
     title: Schema.String,
     needsRefinement: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  });
+
+  return { prompt, outputSchema };
+}
+
+export interface PromptSuggestionPromptInput {
+  readonly recentMessages: ReadonlyArray<PromptSuggestionMessage>;
+}
+
+const PROMPT_SUGGESTION_MAX_MESSAGES = 6;
+const PROMPT_SUGGESTION_MAX_CONTEXT_CHARS = 5_200;
+const PROMPT_SUGGESTION_MAX_MESSAGE_CHARS = 1_500;
+
+export function buildPromptSuggestionPrompt(input: PromptSuggestionPromptInput) {
+  const recent = input.recentMessages
+    .map((message) => ({ role: message.role, text: message.text.trim() }))
+    .filter((message) => message.text.length > 0)
+    .slice(-PROMPT_SUGGESTION_MAX_MESSAGES);
+
+  const formatMessages = (perMessageMax: number) =>
+    recent
+      .map(
+        (message) =>
+          `${message.role === "user" ? "USER" : "ASSISTANT"}:\n${limitSection(message.text, perMessageMax)}`,
+      )
+      .join("\n\n");
+
+  let conversation = formatMessages(PROMPT_SUGGESTION_MAX_MESSAGE_CHARS);
+  if (conversation.length > PROMPT_SUGGESTION_MAX_CONTEXT_CHARS && recent.length > 0) {
+    const perMessageBudget = Math.max(
+      200,
+      Math.floor((PROMPT_SUGGESTION_MAX_CONTEXT_CHARS - recent.length * 30) / recent.length),
+    );
+    conversation = limitSection(
+      formatMessages(perMessageBudget),
+      PROMPT_SUGGESTION_MAX_CONTEXT_CHARS,
+    );
+  }
+
+  const prompt = [
+    "Predict the single most likely next message the user will type in this conversation.",
+    "Return ONLY a JSON object with key: suggestion.",
+    "Rules:",
+    "- Write as the user as a short imperative or follow-up request/question.",
+    "- Keep it under 20 words on a single line.",
+    "- Do not use tools, read or write files, or run commands.",
+    '- Return {"suggestion":""} if there is no clear next step.',
+    "",
+    "Recent conversation:",
+    conversation || "(none)",
+  ].join("\n");
+
+  const outputSchema = Schema.Struct({
+    suggestion: Schema.String,
   });
 
   return { prompt, outputSchema };

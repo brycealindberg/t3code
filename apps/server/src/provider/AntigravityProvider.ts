@@ -1,8 +1,15 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
   ANTIGRAVITY_DEFAULT_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
   ProviderDriverKind,
   type AntigravitySettings,
+  type ProviderOptionChoice,
+  type ProviderOptionDescriptor,
   type ProviderSetupError,
   type RuntimeMode,
   type ServerProvider,
@@ -10,7 +17,12 @@ import {
   type ServerProviderSlashCommand,
   type ServerProviderUsageLimits,
 } from "@t3tools/contracts";
-import { createModelCapabilities } from "@t3tools/shared/model";
+import {
+  createModelCapabilities,
+  isAntigravityBuiltInOrchestratorModel,
+  isAntigravityOrchestratorModel,
+  resolveAntigravityOrchestratorConfig,
+} from "@t3tools/shared/model";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -121,6 +133,122 @@ function sessionModelSlug(setup: SessionSetupResult): string | undefined {
   return config?.type === "select" ? config.currentValue : setup.models?.currentModelId;
 }
 
+const CANONICAL_THOUGHT_LEVELS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+const DEFAULT_ORCHESTRATOR_EFFORT_CHOICES: ReadonlyArray<ProviderOptionChoice> = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High" },
+  { id: "xhigh", label: "Extra" },
+];
+
+function collectOrchestratorEffortChoices(
+  standaloneModels: ReadonlyArray<ServerProviderModel>,
+): ReadonlyArray<ProviderOptionChoice> {
+  const observed = new Map<string, ProviderOptionChoice>();
+  for (const model of standaloneModels) {
+    const thoughtLevel = model.capabilities?.optionDescriptors?.find(
+      (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
+        descriptor.type === "select" && descriptor.id === "thought_level",
+    );
+    for (const choice of thoughtLevel?.options ?? []) {
+      if (!observed.has(choice.id)) {
+        observed.set(choice.id, {
+          id: choice.id,
+          label: choice.label,
+          ...(choice.description === undefined ? {} : { description: choice.description }),
+        });
+      }
+    }
+  }
+  if (observed.size === 0) {
+    return DEFAULT_ORCHESTRATOR_EFFORT_CHOICES;
+  }
+  const ordered: Array<ProviderOptionChoice> = [];
+  const used = new Set<string>();
+  for (const id of CANONICAL_THOUGHT_LEVELS) {
+    const choice = observed.get(id);
+    if (choice) {
+      ordered.push(choice);
+      used.add(id);
+    }
+  }
+  for (const [id, choice] of observed) {
+    if (!used.has(id)) {
+      ordered.push(choice);
+    }
+  }
+  return ordered;
+}
+
+function buildCustomOrchestratorModel(
+  standaloneModels: ReadonlyArray<ServerProviderModel>,
+): ServerProviderModel {
+  const config = resolveAntigravityOrchestratorConfig({ models: standaloneModels });
+  const effortChoices = collectOrchestratorEffortChoices(standaloneModels);
+  const fallbackEffort = effortChoices.some((choice) => choice.id === "high")
+    ? "high"
+    : effortChoices[0]?.id;
+  const plannerEffort = config.plannerEffort ?? fallbackEffort;
+  const executorEffort = config.executorEffort ?? fallbackEffort;
+  const plannerChoices: ReadonlyArray<ProviderOptionChoice> = standaloneModels.map((model) => ({
+    id: model.slug,
+    label: model.name,
+    ...(model.slug === config.plannerModel ? { isDefault: true } : {}),
+  }));
+  const executorChoices: ReadonlyArray<ProviderOptionChoice> = standaloneModels.map((model) => ({
+    id: model.slug,
+    label: model.name,
+    ...(model.slug === config.executorModel ? { isDefault: true } : {}),
+  }));
+  return {
+    slug: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+    name: "Orchestrator (Custom)",
+    isCustom: false,
+    supportsTextGeneration: false,
+    capabilities: createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+          label: "Planner model",
+          type: "select",
+          options: plannerChoices,
+          ...(config.plannerModel === undefined ? {} : { currentValue: config.plannerModel }),
+        },
+        {
+          id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+          label: "Planner effort",
+          type: "select",
+          options: effortChoices,
+          ...(plannerEffort === undefined ? {} : { currentValue: plannerEffort }),
+        },
+        {
+          id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+          label: "Executor model",
+          type: "select",
+          options: executorChoices,
+          ...(config.executorModel === undefined ? {} : { currentValue: config.executorModel }),
+        },
+        {
+          id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+          label: "Executor effort",
+          type: "select",
+          options: effortChoices,
+          ...(executorEffort === undefined ? {} : { currentValue: executorEffort }),
+        },
+      ],
+    }),
+  };
+}
+
 export function buildAntigravityModelsFromSession(
   setup: SessionSetupResult,
   thinkingLevels: AntigravityThinkingLevels = new Map(),
@@ -156,7 +284,7 @@ export function buildAntigravityModelsFromSession(
   const seen = new Set<string>();
   // The agent can list two IDs under one name; label the later ones so the picker tells them apart.
   const names = new Set<string>();
-  return entries.flatMap((entry): ServerProviderModel[] => {
+  const models = entries.flatMap((entry): ServerProviderModel[] => {
     if (!entry.value.trim() || seen.has(entry.value)) return [];
     seen.add(entry.value);
     const baseName = entry.name.trim() ? entry.name : entry.value;
@@ -180,6 +308,21 @@ export function buildAntigravityModelsFromSession(
       },
     ];
   });
+  const standaloneModels = models.filter((model) => !isAntigravityOrchestratorModel(model.slug));
+  if (standaloneModels.length === 0) {
+    return models;
+  }
+  const customOrchestrator = buildCustomOrchestratorModel(standaloneModels);
+  const builtInOrchestratorIndex = models.findIndex((model) =>
+    isAntigravityBuiltInOrchestratorModel(model.slug),
+  );
+  return builtInOrchestratorIndex === -1
+    ? [...models, customOrchestrator]
+    : [
+        ...models.slice(0, builtInOrchestratorIndex),
+        customOrchestrator,
+        ...models.slice(builtInOrchestratorIndex),
+      ];
 }
 
 function nativeCommands(

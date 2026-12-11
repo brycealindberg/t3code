@@ -2,6 +2,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
   CommandId,
   ContextTransferId,
   EnvironmentId,
@@ -4658,6 +4663,216 @@ describe("OrchestratorMcpService provider resolution", () => {
             yield* service.delegateTask(scope, {
               task: "Review the change.",
               target: yield* decodeTarget(testCase.target),
+              mode: "async",
+              clientRequestId: testCase.name,
+            });
+            assert.deepEqual(
+              (commands[0] as { modelSelection: unknown }).modelSelection,
+              testCase.expected,
+              testCase.name,
+            );
+          }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+        }
+      }),
+  );
+
+  it.effect(
+    "resolves Antigravity custom orchestrator delegations to the configured executor without leaking virtual options",
+    () =>
+      Effect.gen(function* () {
+        const antigravityId = ProviderInstanceId.make("antigravity");
+        const antigravityScope: McpInvocationScope = {
+          ...scope,
+          thread: {
+            ...scope.thread!,
+            providerInstanceId: antigravityId,
+          },
+        };
+        const parentSelection = {
+          instanceId: antigravityId,
+          model: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+          options: [
+            { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION, value: "gemini-4-neon" },
+            { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION, value: "high" },
+            { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION, value: "gemini-4-hydrogen" },
+            { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION, value: "medium" },
+          ],
+        } as const;
+        const cases = [
+          {
+            name: "omitted target inherits executor and effort",
+            target: undefined,
+            expected: {
+              instanceId: antigravityId,
+              model: "gemini-4-hydrogen",
+              options: [{ id: "thought_level", value: "medium" }],
+            },
+          },
+          {
+            name: "virtual orchestrator target resolves to executor and effort",
+            target: {
+              providerInstanceId: antigravityId,
+              model: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+            },
+            expected: {
+              instanceId: antigravityId,
+              model: "gemini-4-hydrogen",
+              options: [{ id: "thought_level", value: "medium" }],
+            },
+          },
+          {
+            name: "explicit thought_level overrides configured executor effort",
+            target: {
+              options: { thought_level: "low" },
+            },
+            expected: {
+              instanceId: antigravityId,
+              model: "gemini-4-hydrogen",
+              options: [{ id: "thought_level", value: "low" }],
+            },
+          },
+          {
+            name: "explicit non-executor model does not inherit virtual options or executor effort",
+            target: {
+              model: "gemini-4-neon",
+            },
+            expected: {
+              instanceId: antigravityId,
+              model: "gemini-4-neon",
+            },
+          },
+          {
+            name: "cross-provider target does not inherit virtual options",
+            target: {
+              providerInstanceId: codexInstanceId,
+            },
+            expected: {
+              instanceId: codexInstanceId,
+              model: "gpt-5.4",
+            },
+          },
+        ] as const;
+
+        for (const testCase of cases) {
+          const commands: Array<unknown> = [];
+          const task = {
+            id: taskId,
+            threadId: parentThreadId,
+            origin: "app_owned",
+            childThreadId,
+            providerInstanceId: testCase.expected.instanceId,
+            model: testCase.expected.model,
+            status: "running",
+            result: null,
+          };
+          const dependencies = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              hasReceipt: () => Effect.succeed(false),
+              assertProviderInstanceEnabled: () => Effect.void,
+              getThreadRecords: (threadId) =>
+                Effect.succeed(
+                  threadId === parentThreadId
+                    ? ({
+                        ...parentProjection(commands.length > 0 ? [task] : [], parentSelection),
+                        runs: [
+                          {
+                            id: parentRunId,
+                            ordinal: 1,
+                            status: "running",
+                            rootNodeId: parentNodeId,
+                            providerInstanceId: antigravityId,
+                            modelSelection: parentSelection,
+                          },
+                        ],
+                      } as unknown as OrchestrationV2ThreadProjection)
+                    : childProjection,
+                ),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  commands.push(command);
+                  return {
+                    sequence: 1,
+                    storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                  } as never;
+                }),
+            }),
+            ServerSettings.layerTest(),
+            providerRegistryLayer([
+              providerSnapshot({
+                instanceId: codexInstanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+              {
+                ...providerSnapshot({
+                  instanceId: antigravityId,
+                  driver: ProviderDriverKind.make("antigravity"),
+                }),
+                models: [
+                  {
+                    slug: "gemini-4-neon",
+                    name: "Gemini 4 Neon",
+                    isCustom: false,
+                    capabilities: {
+                      optionDescriptors: [
+                        {
+                          id: "thought_level",
+                          role: "reasoning",
+                          label: "Thinking",
+                          type: "select",
+                          options: [
+                            { id: "low", label: "Low" },
+                            { id: "high", label: "High" },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    slug: "gemini-4-hydrogen",
+                    name: "Gemini 4 Hydrogen",
+                    isCustom: false,
+                    capabilities: {
+                      optionDescriptors: [
+                        {
+                          id: "thought_level",
+                          role: "reasoning",
+                          label: "Thinking",
+                          type: "select",
+                          options: [
+                            { id: "low", label: "Low" },
+                            { id: "medium", label: "Medium" },
+                            { id: "high", label: "High" },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    slug: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+                    name: "Orchestrator (Custom)",
+                    isCustom: false,
+                    supportsTextGeneration: false,
+                    capabilities: null,
+                  },
+                ],
+              },
+            ]),
+            adapterRegistryLayer([codexInstanceId, antigravityId]),
+            Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          );
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            yield* service.delegateTask(antigravityScope, {
+              task: "Implement the module.",
+              ...(testCase.target === undefined
+                ? {}
+                : { target: yield* decodeTarget(testCase.target) }),
               mode: "async",
               clientRequestId: testCase.name,
             });

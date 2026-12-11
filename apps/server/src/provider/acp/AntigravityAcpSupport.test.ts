@@ -1,6 +1,15 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ANTIGRAVITY_DEFAULT_MODEL, type ChatAttachment } from "@t3tools/contracts";
+import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+  ANTIGRAVITY_DEFAULT_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+  ProviderInstanceId,
+  type ChatAttachment,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -15,6 +24,7 @@ import {
   antigravityServesT3Code,
   antigravitySessionMeta,
   antigravitySessionMode,
+  buildAntigravityCustomOrchestratorInstructions,
   buildAntigravityPrompt,
   readAntigravityProfileMcpNames,
 } from "./AntigravityAcpSupport.ts";
@@ -281,6 +291,119 @@ describe("applyAntigravityAcpModelSelection", () => {
         expect(selections).toEqual([]);
       }),
   );
+
+  it.effect(
+    "selects the orchestrator planner model and effort for the custom orchestrator model",
+    () =>
+      Effect.gen(function* () {
+        const selections: Array<string> = [];
+        let currentModel = "gemini-pro-orchestrator";
+        let currentThinking = "medium";
+        const makeOrchestratorRuntime = (rejectThinking = false) => ({
+          getConfigOptions: Effect.sync((): ReadonlyArray<EffectAcpSchema.SessionConfigOption> => [
+            {
+              id: "model",
+              name: "Model",
+              type: "select",
+              currentValue: currentModel,
+              options: [
+                { value: "gemini-pro-orchestrator", name: "Orchestrator" },
+                { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+                { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+              ],
+            },
+            {
+              id: "thought_level",
+              name: "Thinking Level",
+              category: "thought_level",
+              type: "select",
+              currentValue: currentThinking,
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+                { value: "xhigh", name: "Extra" },
+              ],
+            },
+          ]),
+          setModel: (model: string) =>
+            Effect.sync(() => {
+              currentModel = model;
+              selections.push(model);
+            }),
+          setConfigOption: (configId: string, value: string | boolean) =>
+            rejectThinking
+              ? Effect.fail(EffectAcpErrors.AcpRequestError.invalidParams("unsupported level"))
+              : Effect.sync(() => {
+                  currentThinking = String(value);
+                  selections.push(`${configId}=${String(value)}`);
+                  return { configOptions: [] };
+                }),
+        });
+
+        const explicit = yield* applyAntigravityAcpModelSelection({
+          runtime: makeOrchestratorRuntime(),
+          model: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+          options: [
+            { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION, value: "gemini-4-hydrogen" },
+            { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION, value: "xhigh" },
+          ],
+          mapError: (cause) => cause,
+        });
+        expect(explicit).toBe("gemini-4-hydrogen");
+        expect(selections).toEqual(["gemini-4-hydrogen", "thought_level=xhigh"]);
+
+        selections.length = 0;
+        currentThinking = "low";
+        const fallback = yield* applyAntigravityAcpModelSelection({
+          runtime: makeOrchestratorRuntime(true),
+          model: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+          mapError: (cause) => cause,
+        });
+        expect(fallback).toBe("gemini-4-neon");
+        expect(selections).toEqual(["gemini-4-neon"]);
+      }),
+  );
+});
+
+describe("buildAntigravityCustomOrchestratorInstructions", () => {
+  const instanceId = ProviderInstanceId.make("antigravity");
+
+  it("returns undefined for non-orchestrator models and instructions for the custom orchestrator", () => {
+    expect(
+      buildAntigravityCustomOrchestratorInstructions({
+        instanceId,
+        modelSelection: { instanceId, model: "gemini-4-neon" },
+      }),
+    ).toBeUndefined();
+
+    const instructions = buildAntigravityCustomOrchestratorInstructions({
+      instanceId,
+      modelSelection: {
+        instanceId,
+        model: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+        options: [
+          { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION, value: "gemini-4-carbon" },
+          { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION, value: "xhigh" },
+          { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION, value: "gemini-4-hydrogen" },
+          { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION, value: "medium" },
+        ],
+      },
+    });
+    expect(instructions).toBeDefined();
+    expect(instructions).toContain("gemini-4-carbon");
+    expect(instructions).toContain("xhigh");
+    expect(instructions).toContain("delegate_task");
+    expect(instructions).toContain(
+      JSON.stringify({
+        providerInstanceId: instanceId,
+        model: "gemini-4-hydrogen",
+        options: [{ id: "thought_level", value: "medium" }],
+      }),
+    );
+    expect(instructions).toContain('isolation: "worktree"');
+    expect(instructions).toContain("invoke_subagent");
+  });
 });
 
 const imageAttachment = {

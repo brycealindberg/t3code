@@ -148,6 +148,18 @@ export const PREFERRED_DEFAULT_CODEX_MODELS: ReadonlyArray<string> = [
 export const DEFAULT_TEXT_GENERATION_MODEL = "gpt-6-luna";
 /** The model an Antigravity instance advertises as its default. Never send this ID to ACP. */
 export const ANTIGRAVITY_DEFAULT_MODEL = "antigravity-default";
+/** Synthetic planner/executor model slug synthesized by T3 Code for Antigravity. Never send to ACP. */
+export const ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL = "t3-antigravity-orchestrator";
+export const ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION = "orchestratorPlannerModel";
+export const ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION = "orchestratorPlannerEffort";
+export const ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION = "orchestratorExecutorModel";
+export const ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION = "orchestratorExecutorEffort";
+export const ANTIGRAVITY_ORCHESTRATOR_OPTION_IDS = [
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+] as const;
 export const DEFAULT_TEXT_GENERATION_REASONING_EFFORT = "low";
 
 /** Let Muse pick the account's default model. Never send this ID to Muse. */

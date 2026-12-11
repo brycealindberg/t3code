@@ -7,6 +7,10 @@ import {
   isReasoningSelect,
 } from "@t3tools/client-runtime/model-traits";
 import {
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
   type ModelSelection,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -20,6 +24,7 @@ import {
   getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
   isClaudeUltrathinkPrompt,
+  resolveAntigravityOrchestratorOptionDescriptors,
   resolveSelectableModel,
 } from "@t3tools/shared/model";
 import { msg, T, useMessages, type Msg } from "gt-react";
@@ -137,9 +142,14 @@ function getSelectedTraits(
           : modelOptions?.filter((option) => option.id !== "agent" || option.value !== "plan"),
         resolve,
       )
-    : getProviderOptionDescriptors({
-        caps,
+    : resolveAntigravityOrchestratorOptionDescriptors({
+        model,
+        models,
         selections: modelOptions,
+        descriptors: getProviderOptionDescriptors({
+          caps,
+          selections: modelOptions,
+        }),
       });
   const selectDescriptors = descriptors.filter(
     (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
@@ -308,6 +318,63 @@ export interface TraitsMenuContentProps {
 
 export type TraitsSelectionInput = TraitsMenuContentProps & TraitsPersistence;
 
+function orchestratorEffortOptionId(modelOptionId: string): string | null {
+  if (modelOptionId === ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION) {
+    return ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION;
+  }
+  if (modelOptionId === ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION) {
+    return ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION;
+  }
+  return null;
+}
+
+function clampOrchestratorEffortOptions(input: {
+  readonly modelOptionId: string;
+  readonly nextOptions: ProviderOptions | undefined;
+  readonly model: string | null | undefined;
+  readonly models: ReadonlyArray<ServerProviderModel>;
+  readonly caps: ReturnType<typeof getProviderModelCapabilities>;
+}): ProviderOptions | undefined {
+  const effortOptionId = orchestratorEffortOptionId(input.modelOptionId);
+  if (!effortOptionId) return input.nextOptions;
+  const resolvedDescriptors = resolveAntigravityOrchestratorOptionDescriptors({
+    model: input.model,
+    models: input.models,
+    selections: input.nextOptions,
+    descriptors: getProviderOptionDescriptors({
+      caps: input.caps,
+      selections: input.nextOptions,
+    }),
+  });
+  const effortDescriptor = resolvedDescriptors.find(
+    (candidate): candidate is Extract<ProviderOptionDescriptor, { type: "select" }> =>
+      candidate.id === effortOptionId && candidate.type === "select",
+  );
+  const offeredOptions = effortDescriptor ? selectableProviderOptionChoices(effortDescriptor) : [];
+  const existingEffort = input.nextOptions?.find((option) => option.id === effortOptionId)?.value;
+  if (
+    typeof existingEffort === "string" &&
+    offeredOptions.some((option) => option.id === existingEffort)
+  ) {
+    return input.nextOptions;
+  }
+  const validCurrentValue =
+    effortDescriptor?.currentValue &&
+    offeredOptions.some((option) => option.id === effortDescriptor.currentValue)
+      ? effortDescriptor.currentValue
+      : undefined;
+  const nextDefault = validCurrentValue ?? offeredOptions.find((option) => option.isDefault)?.id;
+  const baseOptions = input.nextOptions ?? [];
+  const updated = nextDefault
+    ? baseOptions.some((option) => option.id === effortOptionId)
+      ? baseOptions.map((option) =>
+          option.id === effortOptionId ? { id: effortOptionId, value: nextDefault } : option,
+        )
+      : [...baseOptions, { id: effortOptionId, value: nextDefault }]
+    : baseOptions.filter((option) => option.id !== effortOptionId);
+  return updated.length > 0 ? updated : undefined;
+}
+
 /** The model's traits with their shown values, and writers that persist a change. */
 export function useTraitsSelection({
   provider,
@@ -372,7 +439,14 @@ export function useTraitsSelection({
       onPromptEdit?.(
         (prompt) => getTraitSelectChange(selected, descriptor, prompt, value)?.prompt ?? prompt,
       );
-      updateModelOptions(change.modelOptions);
+      const nextOptions = clampOrchestratorEffortOptions({
+        modelOptionId: descriptor.id,
+        nextOptions: change.modelOptions,
+        model,
+        models,
+        caps: selected.caps,
+      });
+      updateModelOptions(nextOptions);
     },
     changeBoolean: (descriptorId: string, value: boolean) => {
       updateModelOptions(

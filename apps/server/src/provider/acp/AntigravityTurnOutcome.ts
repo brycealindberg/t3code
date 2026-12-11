@@ -160,10 +160,41 @@ function resetAtFrom(text: string, now: DateTime.Utc | undefined): string | unde
   return delayMs > 0 ? DateTime.formatIso(DateTime.add(now, { milliseconds: delayMs })) : undefined;
 }
 
+const RPC_STATUS_CODES = new Set([
+  "ABORTED",
+  "ALREADY_EXISTS",
+  "CANCELLED",
+  "DATA_LOSS",
+  "DEADLINE_EXCEEDED",
+  "FAILED_PRECONDITION",
+  "INTERNAL",
+  "INVALID_ARGUMENT",
+  "NOT_FOUND",
+  "OUT_OF_RANGE",
+  "PERMISSION_DENIED",
+  "RESOURCE_EXHAUSTED",
+  "UNAUTHENTICATED",
+  "UNAVAILABLE",
+  "UNIMPLEMENTED",
+  "UNKNOWN",
+]);
+
 // Reorders STATUS_ERROR's groups to API_ERROR's: HTTP status, message, status name.
 function statusError(text: string) {
   const match = STATUS_ERROR.exec(text);
-  return match === null ? null : ([match[0], match[2], match[3], match[1]] as const);
+  if (match === null) return null;
+  const rawStatus = match[1]!;
+  const prevChar = match.index > 0 ? text.charCodeAt(match.index - 1) : -1;
+  // WARNING: a 1-byte protobuf length in 65..90 ('A'..'Z') or 95 ('_') right after a control tag collides with [A-Z_].
+  const status =
+    prevChar >= 0 &&
+    prevChar < 0x20 &&
+    rawStatus.length > 1 &&
+    !RPC_STATUS_CODES.has(rawStatus) &&
+    RPC_STATUS_CODES.has(rawStatus.slice(1))
+      ? rawStatus.slice(1)
+      : rawStatus;
+  return [match[0], match[2], match[3], status] as const;
 }
 
 function balancedJsonObject(text: string, start: number): string | undefined {
@@ -276,14 +307,17 @@ function turnFailure(
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
+  const transientStreamInvalidArgument =
+    httpStatus === "400" && status === "INVALID_ARGUMENT" && step?.reachedModel === true;
+  const autoResumable = transientNotFound || transientStreamInvalidArgument;
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
     message: message!.trim(),
     code: status ?? null,
-    retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
+    retryable: rateLimited || autoResumable || Number(httpStatus) >= 500,
     resetAt: resetAtFrom(text, now) ?? null,
   });
-  return transientNotFound
+  return autoResumable
     ? { failure, threadDisposition: "reusable", resumeWith: "continue" }
     : reusable(failure);
 }

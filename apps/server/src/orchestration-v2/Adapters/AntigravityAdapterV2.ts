@@ -1,5 +1,6 @@
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_OPTION_IDS,
   ProviderDriverKind,
   ProviderInstanceId,
   type OrchestrationV2ProviderCapabilities,
@@ -27,6 +28,7 @@ import {
   antigravityRuntimeModeForSessionMode,
   antigravitySteersWithPrompt,
   applyAntigravityAcpModelSelection,
+  buildAntigravityCustomOrchestratorInstructions,
   buildAntigravityPrompt,
   type AntigravityAcpRuntimeInput,
   waitForAntigravityProfileMcpServers,
@@ -298,6 +300,13 @@ export function makeAntigravityAcpAdapterFlavor(
     mcpOverHttp: true,
     // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
     deferMcpTools: "proxy",
+    preferDelegatedSubagents: true,
+    ownedModelOptionIds: ANTIGRAVITY_ORCHESTRATOR_OPTION_IDS,
+    extraPromptInstructions: (modelSelection) =>
+      buildAntigravityCustomOrchestratorInstructions({
+        instanceId: options.instanceId,
+        modelSelection,
+      }),
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
@@ -343,6 +352,7 @@ export function makeAntigravityAcpAdapterFlavor(
         runtime,
         model:
           modelSelection.model === ANTIGRAVITY_DEFAULT_MODEL ? undefined : modelSelection.model,
+        options: modelSelection.options,
         defaultModel,
         mapError: (cause) => cause,
       });

@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
   ANTIGRAVITY_DEFAULT_MODEL,
   EnvironmentId,
   MessageId,
@@ -430,6 +431,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(snapshot.models.map((model) => model.slug)).toEqual([
           "gemini-test-low",
           "gemini-test-high",
+          ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
         ]);
         expect(snapshot.models[0]?.aliases).toContain(ANTIGRAVITY_DEFAULT_MODEL);
         expect(snapshot.models.every((model) => model.isLegacy !== true)).toBe(true);

@@ -1,4 +1,6 @@
 import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_OPTION_IDS,
   CommandId,
   ProviderDriverKind,
   type RunId,
@@ -72,7 +74,11 @@ import {
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
-import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
+import {
+  getProviderOptionCurrentValue,
+  resolveAntigravityOrchestratorConfig,
+  withLegacyUltracodeEffort,
+} from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -439,6 +445,9 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
 }
 
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
+const ANTIGRAVITY_ORCHESTRATOR_OPTION_ID_SET: ReadonlySet<string> = new Set(
+  ANTIGRAVITY_ORCHESTRATOR_OPTION_IDS,
+);
 
 const advertisedModel = (provider: ServerProvider, model: string) =>
   provider.models.find((candidate) => candidate.slug === model) ??
@@ -1953,9 +1962,34 @@ const make = Effect.gen(function* () {
 
     const inheritedSelection = input.parent.thread.modelSelection;
     const requestedModel = input.target?.model;
+    const isCustomAntigravityOrchestratorParent =
+      inheritedSelection.model === ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL;
+    const parentProvider = isCustomAntigravityOrchestratorParent
+      ? input.providers.find((candidate) => candidate.instanceId === inheritedSelection.instanceId)
+      : undefined;
+    const orchestratorConfig = isCustomAntigravityOrchestratorParent
+      ? resolveAntigravityOrchestratorConfig({
+          models:
+            instanceId === inheritedSelection.instanceId
+              ? provider.models
+              : (parentProvider?.models ?? provider.models),
+          options: inheritedSelection.options,
+        })
+      : undefined;
+    const resolvedOrchestratorExecutor =
+      orchestratorConfig !== undefined &&
+      instanceId === inheritedSelection.instanceId &&
+      (requestedModel === undefined || requestedModel === ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL) &&
+      orchestratorConfig.executorModel !== undefined &&
+      advertisedModel(provider, orchestratorConfig.executorModel) !== undefined
+        ? orchestratorConfig.executorModel
+        : undefined;
     const antigravityTarget =
-      requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
+      requestedModel === undefined || resolvedOrchestratorExecutor !== undefined
+        ? undefined
+        : antigravitySuffixedModel(provider, requestedModel);
     const model =
+      resolvedOrchestratorExecutor ??
       antigravityTarget?.model ??
       requestedModel ??
       (instanceId === inheritedSelection.instanceId
@@ -2004,7 +2038,33 @@ const make = Effect.gen(function* () {
           descriptors,
         )
       : undefined;
-    if (requestedOptions !== undefined || antigravityTarget !== undefined) {
+    if (options !== undefined) {
+      options = options.filter(
+        (selection) => !ANTIGRAVITY_ORCHESTRATOR_OPTION_ID_SET.has(selection.id),
+      );
+      if (options.length === 0) options = undefined;
+    }
+    const callerSpecifiedThoughtLevel =
+      input.target?.options?.some((selection) => selection.id === "thought_level") === true;
+    const executorThoughtLevel =
+      orchestratorConfig !== undefined &&
+      instanceId === inheritedSelection.instanceId &&
+      model === orchestratorConfig.executorModel &&
+      orchestratorConfig.executorEffort !== undefined &&
+      !callerSpecifiedThoughtLevel &&
+      descriptors?.some(
+        (descriptor) =>
+          descriptor.type === "select" &&
+          descriptor.id === "thought_level" &&
+          descriptor.options.some((choice) => choice.id === orchestratorConfig.executorEffort),
+      )
+        ? ({ id: "thought_level", value: orchestratorConfig.executorEffort } as const)
+        : undefined;
+    if (
+      requestedOptions !== undefined ||
+      antigravityTarget !== undefined ||
+      executorThoughtLevel !== undefined
+    ) {
       const selections = new Map(
         (requestedOptions?.length === 0 ? [] : (options ?? [])).map((selection) => [
           selection.id,
@@ -2013,6 +2073,9 @@ const make = Effect.gen(function* () {
       );
       if (antigravityTarget !== undefined && requestedOptions?.length !== 0) {
         selections.set(antigravityTarget.thinking.id, antigravityTarget.thinking);
+      }
+      if (executorThoughtLevel !== undefined && requestedOptions?.length !== 0) {
+        selections.set(executorThoughtLevel.id, executorThoughtLevel);
       }
       for (const selection of requestedOptions ?? []) {
         selections.set(selection.id, selection);

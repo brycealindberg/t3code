@@ -1,4 +1,9 @@
 import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
   type CustomModelSetting,
   MODEL_SLUG_ALIASES_BY_PROVIDER,
   ModelCapabilities,
@@ -7,6 +12,7 @@ import {
   ProviderInstanceId,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  type ServerProviderModel,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -599,4 +605,157 @@ export function applyClaudePromptEffortPrefix(
     return trimmed;
   }
   return `Ultrathink:\n${trimmed}`;
+}
+
+export function isAntigravityBuiltInOrchestratorModel(slug: string): boolean {
+  return slug === "gemini-pro-orchestrator" || slug.startsWith("gemini-pro-orchestrator-");
+}
+
+export function isAntigravityOrchestratorModel(slug: string): boolean {
+  return (
+    slug === ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL || isAntigravityBuiltInOrchestratorModel(slug)
+  );
+}
+
+type AntigravityOrchestratorCatalogModel = Pick<
+  ServerProviderModel,
+  "slug" | "name" | "capabilities"
+>;
+
+export interface AntigravityOrchestratorConfig {
+  readonly plannerModel: string | undefined;
+  readonly plannerModelLabel: string | undefined;
+  readonly plannerEffort: string | undefined;
+  readonly executorModel: string | undefined;
+  readonly executorModelLabel: string | undefined;
+  readonly executorEffort: string | undefined;
+}
+
+function findThoughtLevelDescriptor(
+  model: Pick<AntigravityOrchestratorCatalogModel, "capabilities"> | undefined,
+): Extract<ProviderOptionDescriptor, { type: "select" }> | undefined {
+  return model?.capabilities?.optionDescriptors?.find(
+    (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
+      descriptor.type === "select" && descriptor.id === "thought_level",
+  );
+}
+
+function resolveAntigravityRoleEffort(
+  model: Pick<AntigravityOrchestratorCatalogModel, "capabilities"> | undefined,
+  savedEffort: string | undefined,
+): string | undefined {
+  const descriptor = findThoughtLevelDescriptor(model);
+  if (!descriptor || descriptor.options.length === 0) {
+    return savedEffort ?? descriptor?.currentValue ?? undefined;
+  }
+  if (savedEffort && descriptor.options.some((option) => option.id === savedEffort)) {
+    return savedEffort;
+  }
+  if (descriptor.options.some((option) => option.id === "high")) {
+    return "high";
+  }
+  return descriptor.currentValue ?? descriptor.options[0]?.id ?? "high";
+}
+
+export function resolveAntigravityOrchestratorConfig(input: {
+  readonly models: ReadonlyArray<AntigravityOrchestratorCatalogModel>;
+  readonly options?: ReadonlyArray<ProviderOptionSelection> | null | undefined;
+}): AntigravityOrchestratorConfig {
+  const standalone = input.models.filter((model) => !isAntigravityOrchestratorModel(model.slug));
+  const findStandalone = (slug: string | undefined) =>
+    slug ? standalone.find((model) => model.slug === slug) : undefined;
+
+  const savedPlannerModel =
+    trimOrNull(
+      getProviderOptionStringSelectionValue(
+        input.options,
+        ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+      ),
+    ) ?? undefined;
+  const savedExecutorModel =
+    trimOrNull(
+      getProviderOptionStringSelectionValue(
+        input.options,
+        ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+      ),
+    ) ?? undefined;
+  const savedPlannerEffort =
+    trimOrNull(
+      getProviderOptionStringSelectionValue(
+        input.options,
+        ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+      ),
+    ) ?? undefined;
+  const savedExecutorEffort =
+    trimOrNull(
+      getProviderOptionStringSelectionValue(
+        input.options,
+        ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+      ),
+    ) ?? undefined;
+
+  const plannerEntry =
+    findStandalone(savedPlannerModel) ??
+    findStandalone("gemini-4-neon") ??
+    findStandalone("gemini-4-carbon") ??
+    standalone[0];
+  const executorEntry =
+    findStandalone(savedExecutorModel) ??
+    findStandalone("gemini-4-hydrogen") ??
+    findStandalone("gemini-4-neon") ??
+    standalone[0];
+
+  return {
+    plannerModel: plannerEntry?.slug,
+    plannerModelLabel: plannerEntry?.name,
+    plannerEffort: resolveAntigravityRoleEffort(plannerEntry, savedPlannerEffort),
+    executorModel: executorEntry?.slug,
+    executorModelLabel: executorEntry?.name,
+    executorEffort: resolveAntigravityRoleEffort(executorEntry, savedExecutorEffort),
+  };
+}
+
+export function resolveAntigravityOrchestratorOptionDescriptors(input: {
+  readonly model: string | null | undefined;
+  readonly models: ReadonlyArray<AntigravityOrchestratorCatalogModel>;
+  readonly selections?: ReadonlyArray<ProviderOptionSelection> | null | undefined;
+  readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
+}): ReadonlyArray<ProviderOptionDescriptor> {
+  if (input.model !== ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL) {
+    return input.descriptors;
+  }
+  const config = resolveAntigravityOrchestratorConfig({
+    models: input.models,
+    options: input.selections,
+  });
+  const modelBySlug = new Map(input.models.map((model) => [model.slug, model] as const));
+  const resolveEffortDescriptor = (
+    descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>,
+    targetModelSlug: string | undefined,
+    resolvedEffort: string | undefined,
+  ): ProviderOptionDescriptor => {
+    const targetModel = targetModelSlug ? modelBySlug.get(targetModelSlug) : undefined;
+    const thoughtLevel = findThoughtLevelDescriptor(targetModel);
+    if (!thoughtLevel || thoughtLevel.options.length === 0) {
+      return descriptor;
+    }
+    return {
+      ...descriptor,
+      options: [...thoughtLevel.options],
+      ...(resolvedEffort === undefined ? {} : { currentValue: resolvedEffort }),
+    };
+  };
+
+  return input.descriptors.map((descriptor) => {
+    if (descriptor.type !== "select") {
+      return descriptor;
+    }
+    if (descriptor.id === ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION) {
+      return resolveEffortDescriptor(descriptor, config.plannerModel, config.plannerEffort);
+    }
+    if (descriptor.id === ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION) {
+      return resolveEffortDescriptor(descriptor, config.executorModel, config.executorEffort);
+    }
+    return descriptor;
+  });
 }

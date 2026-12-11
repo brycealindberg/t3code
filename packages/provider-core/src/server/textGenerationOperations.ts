@@ -11,6 +11,7 @@ import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
+  buildPromptSuggestionPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
 } from "./textGenerationPrompts.ts";
@@ -233,6 +234,23 @@ export function fromRunner(
     });
   });
 
+  const generatePromptSuggestion: ProviderTextGeneration["generatePromptSuggestion"] = Effect.fn(
+    `${name}.generatePromptSuggestion`,
+  )(function* (input) {
+    const generated = yield* run({
+      operation: "generatePromptSuggestion",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      ...(input.responseTimeout ? { responseTimeout: input.responseTimeout } : {}),
+      ...buildPromptSuggestionPrompt({
+        recentMessages: input.recentMessages,
+      }),
+    });
+    return {
+      suggestion: generated.suggestion.replace(/\s+/g, " ").trim(),
+    };
+  });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -240,5 +258,6 @@ export function fromRunner(
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generatePromptSuggestion,
   } satisfies ProviderTextGeneration;
 }

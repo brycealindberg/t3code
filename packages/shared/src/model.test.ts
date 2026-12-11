@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId, type ModelCapabilities } from "@t3tools/contracts";
+import {
+  ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+  ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+  ProviderInstanceId,
+  type ModelCapabilities,
+  type ProviderOptionDescriptor,
+} from "@t3tools/contracts";
 
 import {
   applyClaudePromptEffortPrefix,
@@ -7,7 +16,11 @@ import {
   createModelCapabilities,
   createModelSelection,
   getProviderOptionDescriptors,
+  isAntigravityBuiltInOrchestratorModel,
+  isAntigravityOrchestratorModel,
   readCustomModelEntries,
+  resolveAntigravityOrchestratorConfig,
+  resolveAntigravityOrchestratorOptionDescriptors,
   modelSelectionsEqual,
   pickModelSelection,
   withImplicitFastModeDefault,
@@ -206,5 +219,201 @@ describe("withImplicitFastModeDefault", () => {
     expect(withImplicitFastModeDefault(caps, [{ id: "fastMode", value: true }])).toEqual([
       { id: "fastMode", value: true },
     ]);
+  });
+});
+
+describe("Antigravity orchestrator helpers", () => {
+  const thoughtLevelCaps = (
+    levels: ReadonlyArray<string>,
+    currentValue?: string,
+  ): ModelCapabilities =>
+    createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: "thought_level",
+          label: "Thinking Level",
+          type: "select",
+          role: "reasoning",
+          options: levels.map((id) => ({ id, label: id })),
+          ...(currentValue === undefined ? {} : { currentValue }),
+        },
+      ],
+    });
+
+  const models = [
+    {
+      slug: "gemini-4-carbon",
+      name: "Gemini 4 Carbon",
+      capabilities: thoughtLevelCaps(["low", "medium"]),
+    },
+    {
+      slug: "gemini-4-neon",
+      name: "Gemini 4 Neon",
+      capabilities: thoughtLevelCaps(["low", "medium", "high", "xhigh"], "medium"),
+    },
+    {
+      slug: "gemini-4-hydrogen",
+      name: "Gemini 4 Hydrogen",
+      capabilities: thoughtLevelCaps(["low", "medium", "high"]),
+    },
+    { slug: "gemini-plain", name: "Gemini Plain", capabilities: null },
+    {
+      slug: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+      name: "Orchestrator (Custom)",
+      capabilities: null,
+    },
+    { slug: "gemini-pro-orchestrator", name: "Orchestrator", capabilities: null },
+    { slug: "gemini-pro-orchestrator-neon", name: "Orchestrator Neon", capabilities: null },
+  ];
+
+  it("identifies built-in and custom Antigravity orchestrator models", () => {
+    expect(isAntigravityBuiltInOrchestratorModel("gemini-pro-orchestrator")).toBe(true);
+    expect(isAntigravityBuiltInOrchestratorModel("gemini-pro-orchestrator-neon")).toBe(true);
+    expect(isAntigravityBuiltInOrchestratorModel(ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL)).toBe(
+      false,
+    );
+    expect(isAntigravityBuiltInOrchestratorModel("gemini-4-neon")).toBe(false);
+
+    expect(isAntigravityOrchestratorModel(ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL)).toBe(true);
+    expect(isAntigravityOrchestratorModel("gemini-pro-orchestrator")).toBe(true);
+    expect(isAntigravityOrchestratorModel("gemini-pro-orchestrator-neon")).toBe(true);
+    expect(isAntigravityOrchestratorModel("gemini-4-hydrogen")).toBe(false);
+  });
+
+  it("resolves planner/executor models and effort defaults with fallbacks", () => {
+    expect(resolveAntigravityOrchestratorConfig({ models })).toEqual({
+      plannerModel: "gemini-4-neon",
+      plannerModelLabel: "Gemini 4 Neon",
+      plannerEffort: "high",
+      executorModel: "gemini-4-hydrogen",
+      executorModelLabel: "Gemini 4 Hydrogen",
+      executorEffort: "high",
+    });
+
+    expect(
+      resolveAntigravityOrchestratorConfig({
+        models: [
+          { slug: "gemini-pro-orchestrator", name: "Orchestrator", capabilities: null },
+          {
+            slug: "gemini-4-carbon",
+            name: "Gemini 4 Carbon",
+            capabilities: thoughtLevelCaps(["minimal", "low"], "minimal"),
+          },
+        ],
+      }),
+    ).toEqual({
+      plannerModel: "gemini-4-carbon",
+      plannerModelLabel: "Gemini 4 Carbon",
+      plannerEffort: "minimal",
+      executorModel: "gemini-4-carbon",
+      executorModelLabel: "Gemini 4 Carbon",
+      executorEffort: "minimal",
+    });
+
+    expect(
+      resolveAntigravityOrchestratorConfig({
+        models,
+        options: [
+          { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION, value: "gemini-4-carbon" },
+          { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION, value: "xhigh" },
+          { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION, value: "gemini-plain" },
+          { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION, value: "low" },
+        ],
+      }),
+    ).toEqual({
+      plannerModel: "gemini-4-carbon",
+      plannerModelLabel: "Gemini 4 Carbon",
+      plannerEffort: "low",
+      executorModel: "gemini-plain",
+      executorModelLabel: "Gemini Plain",
+      executorEffort: "low",
+    });
+
+    expect(
+      resolveAntigravityOrchestratorConfig({
+        models: [{ slug: "gemini-plain", name: "Gemini Plain", capabilities: null }],
+      }),
+    ).toEqual({
+      plannerModel: "gemini-plain",
+      plannerModelLabel: "Gemini Plain",
+      plannerEffort: undefined,
+      executorModel: "gemini-plain",
+      executorModelLabel: "Gemini Plain",
+      executorEffort: undefined,
+    });
+  });
+
+  it("scopes orchestrator effort descriptors to the selected planner and executor models", () => {
+    const baseDescriptors: ReadonlyArray<ProviderOptionDescriptor> = [
+      {
+        id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION,
+        label: "Planner model",
+        type: "select",
+        options: [{ id: "gemini-4-neon", label: "Gemini 4 Neon" }],
+        currentValue: "gemini-4-neon",
+      },
+      {
+        id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+        label: "Planner effort",
+        type: "select",
+        options: [
+          { id: "low", label: "Low" },
+          { id: "medium", label: "Medium" },
+          { id: "high", label: "High" },
+          { id: "xhigh", label: "Extra" },
+        ],
+        currentValue: "high",
+      },
+      {
+        id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION,
+        label: "Executor model",
+        type: "select",
+        options: [{ id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }],
+        currentValue: "gemini-4-hydrogen",
+      },
+      {
+        id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_EFFORT_OPTION,
+        label: "Executor effort",
+        type: "select",
+        options: [
+          { id: "low", label: "Low" },
+          { id: "medium", label: "Medium" },
+          { id: "high", label: "High" },
+          { id: "xhigh", label: "Extra" },
+        ],
+        currentValue: "high",
+      },
+    ];
+
+    expect(
+      resolveAntigravityOrchestratorOptionDescriptors({
+        model: "gemini-4-neon",
+        models,
+        descriptors: baseDescriptors,
+      }),
+    ).toBe(baseDescriptors);
+
+    const resolved = resolveAntigravityOrchestratorOptionDescriptors({
+      model: ANTIGRAVITY_CUSTOM_ORCHESTRATOR_MODEL,
+      models,
+      selections: [
+        { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_MODEL_OPTION, value: "gemini-4-carbon" },
+        { id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION, value: "xhigh" },
+        { id: ANTIGRAVITY_ORCHESTRATOR_EXECUTOR_MODEL_OPTION, value: "gemini-plain" },
+      ],
+      descriptors: baseDescriptors,
+    });
+
+    expect(resolved[1]).toEqual({
+      id: ANTIGRAVITY_ORCHESTRATOR_PLANNER_EFFORT_OPTION,
+      label: "Planner effort",
+      type: "select",
+      options: [
+        { id: "low", label: "low" },
+        { id: "medium", label: "medium" },
+      ],
+      currentValue: "low",
+    });
+    expect(resolved[3]).toEqual(baseDescriptors[3]);
   });
 });
