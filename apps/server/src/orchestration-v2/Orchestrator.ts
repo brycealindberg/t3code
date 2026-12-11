@@ -18530,11 +18530,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         undefined,
       );
       const thread = records.thread;
+      const localAgentSend =
+        command.createdBy === "agent" &&
+        command.creationSource === "mcp" &&
+        command.senderThreadId !== undefined;
+      const localServerSend =
+        command.createdBy === "user" &&
+        command.creationSource === "server" &&
+        command.senderThreadId === undefined &&
+        command.modelSelection !== undefined &&
+        exactSelection(command.modelSelection, expected.modelSelection);
       if (
         (expected.expiresAt !== undefined && !(Date.parse(expected.expiresAt) > now)) ||
-        command.createdBy !== "agent" ||
-        command.creationSource !== "mcp" ||
-        command.senderThreadId === undefined ||
+        !(localAgentSend || localServerSend) ||
         command.linkedSender !== undefined ||
         thread.linkOrigin !== undefined ||
         command.dispatchMode.type !== "start_immediately" ||
@@ -18551,6 +18559,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         thread.archivedAt !== null ||
         thread.deletedAt !== null ||
         thread.settledOverride === "settled" ||
+        (localServerSend && thread.pullRequests?.some((link) => link.watch !== undefined)) ||
         (thread.limitRecovery?.autoResume === true && thread.limitRecovery.runId === latest?.id) ||
         (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > now) ||
         shell === null ||

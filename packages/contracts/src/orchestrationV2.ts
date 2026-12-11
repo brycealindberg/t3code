@@ -4576,6 +4576,7 @@ export type OrchestrationV2ServerCommand = OrchestrationV2Command | Orchestratio
 
 export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
+  dispatchIdleMessage: "orchestration.dispatchIdleMessage",
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   searchThreads: "orchestration.searchThreads",
@@ -5388,6 +5389,17 @@ export const OrchestrationV2RpcSchemas = {
   },
   dispatchCommand: {
     input: OrchestrationV2Command,
+    output: OrchestrationV2DispatchCommandResult,
+  },
+  dispatchIdleMessage: {
+    input: Schema.Struct({
+      commandId: CommandId,
+      threadId: ThreadId,
+      messageId: MessageId,
+      text: Schema.String,
+      freshContext: Schema.Boolean,
+      ifIdle: OrchestrationV2IdleSendCondition,
+    }),
     output: OrchestrationV2DispatchCommandResult,
   },
   getTurnDiff: {
