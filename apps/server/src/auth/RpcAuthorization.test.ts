@@ -839,6 +839,54 @@ it.effect("separates host file URLs from readable attachment URLs", () =>
   }),
 );
 
+it.effect("requires operate and provider management scopes for guarded /logout", () =>
+  Effect.gen(function* () {
+    const method = ORCHESTRATION_V2_WS_METHODS.dispatchIdleMessage;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ),
+    );
+    const handler = group.toLayerHandler(method, () => Effect.succeed({ sequence: 1 }));
+    const request = {
+      commandId: CommandId.make("logout"),
+      messageId: MessageId.make("logout"),
+      threadId: ThreadId.make("thread"),
+      text: " /LOGOUT ",
+      freshContext: true,
+      ifIdle: {
+        modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
+        latestRunId: null,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        updatedAt: "2026-12-11T08:00:00.000Z",
+      },
+    };
+    const reader = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handler, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
+    );
+    expect(yield* reader[method]({ ...request, text: "hello" }).pipe(Effect.flip)).toMatchObject({
+      requiredPermission: AuthOrchestrationOperateScope,
+    });
+    const operator = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handler, RpcAuthorization.layer([AuthOrchestrationOperateScope]))),
+    );
+    expect(yield* operator[method](request).pipe(Effect.flip)).toMatchObject({
+      requiredPermission: AuthProvidersManageScope,
+    });
+    expect(yield* operator[method]({ ...request, text: "hello" })).toEqual({ sequence: 1 });
+    const manager = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.merge(
+          handler,
+          RpcAuthorization.layer([AuthOrchestrationOperateScope, AuthProvidersManageScope]),
+        ),
+      ),
+    );
+    expect(yield* manager[method](request)).toEqual({ sequence: 1 });
+  }),
+);
+
 it.effect("requires provider management to send /logout through chat", () =>
   Effect.gen(function* () {
     const group = WsRpcGroup.omit(

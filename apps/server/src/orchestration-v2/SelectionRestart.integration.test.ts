@@ -950,6 +950,135 @@ it.live.each(accountSwitchModes)(
     }),
 );
 
+it.live("starts a fresh session only while the server send still matches its idle snapshot", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("guarded-server-send");
+    const threadId = ThreadId.make("thread:guarded-server-send");
+    const state = yield* Ref.make<RestartAdapterState>({
+      heldModel: "unused",
+      activeTurn: null,
+      opened: [],
+      started: [],
+      closedSessionCount: 0,
+      failedReplacementOpen: true,
+    });
+    const otherInstanceId = ProviderInstanceId.make("other");
+    const adapters = [initialSelection.instanceId, otherInstanceId].map((instanceId) =>
+      makeRestartAdapter(state, pooledCapabilities, instanceId),
+    );
+    const layerRegistry = Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
+      get: (instanceId) =>
+        Effect.succeed(adapters.find((adapter) => adapter.instanceId === instanceId)!),
+      list: () => Effect.succeed([initialSelection.instanceId, otherInstanceId]),
+      getMetadata: (instanceId) =>
+        Effect.succeed({
+          driver,
+          continuationKey: `codex:home:/${instanceId}`,
+          enabled: true,
+          capabilities: pooledCapabilities,
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const orch = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const events = yield* EventSink.EventSinkV2;
+      const projectId = ProjectId.make("project:guarded-server-send");
+      yield* orch.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:guarded-server"),
+        threadId,
+        projectId,
+        title: "Main handoff",
+        modelSelection: initialSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const snapshot = ({ thread, runs }: OrchestrationV2ThreadProjection) => ({
+        modelSelection: thread.modelSelection,
+        latestRunId: runs.at(-1)?.id ?? null,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        updatedAt: DateTime.formatIso(thread.updatedAt),
+      });
+      const send = (id: string, ifIdle: ReturnType<typeof snapshot>, freshContext: boolean) =>
+        orch.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(id),
+          threadId,
+          messageId: MessageId.make(id),
+          text: id,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          modelSelection: ifIdle.modelSelection,
+          createdBy: "user",
+          creationSource: "server",
+          freshContext,
+          ifIdle,
+        });
+      const sendAndComplete = Effect.fnUntraced(function* (id: string, freshContext: boolean) {
+        const observed = snapshot(yield* orch.getThreadProjection(threadId));
+        const completed = yield* events
+          .stream({ threadId, afterSequence: yield* events.latestSequence({ threadId }) })
+          .pipe(
+            Stream.filter(
+              ({ event }) => event.type === "run.updated" && event.payload.status === "completed",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+        yield* send(id, observed, freshContext);
+        yield* Fiber.join(completed);
+        yield* worker.drain();
+        return yield* orch.getThreadProjection(threadId);
+      });
+      const saved = yield* sendAndComplete("save", false);
+      const otherSelection = {
+        ...replacementSelection,
+        instanceId: otherInstanceId,
+      };
+      yield* orch.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("switch"),
+        threadId,
+        modelSelection: otherSelection,
+      });
+      const switched = snapshot(yield* orch.getThreadProjection(threadId));
+      const wrongProvider = yield* send(
+        "stale-provider",
+        { ...switched, modelSelection: initialSelection },
+        true,
+      ).pipe(Effect.flip);
+      assert.equal(wrongProvider._tag, "OrchestratorSendPreconditionError");
+      yield* orch.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("switch-back"),
+        threadId,
+        modelSelection: initialSelection,
+      });
+      const current = snapshot(yield* orch.getThreadProjection(threadId));
+      const wrongRun = yield* send("stale-run", { ...current, latestRunId: null }, true).pipe(
+        Effect.flip,
+      );
+      assert.equal(wrongRun._tag, "OrchestratorSendPreconditionError");
+      assert.lengthOf((yield* orch.getThreadProjection(threadId)).runs, 1);
+      const reset = yield* sendAndComplete("reset", true);
+      assert.lengthOf(reset.runs, 2);
+      assert.isTrue(reset.runs.at(-1)?.freshContext);
+      assert.notEqual(reset.thread.activeProviderThreadId, saved.thread.activeProviderThreadId);
+      assert.deepEqual(reset.thread.modelSelection, initialSelection);
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry({ name: "guarded-server-send" }, layerRegistry),
+      ),
+    );
+  }),
+);
+
 it.live.each(["native", "queued implicit", "queued explicit"] as const)(
   "an idle-only agent send keeps its pin through a %s restart without changing the picker",
   (restartMode) =>
