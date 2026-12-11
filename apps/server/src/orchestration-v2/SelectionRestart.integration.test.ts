@@ -962,6 +962,22 @@ it.live("starts a fresh session only while the server send still matches its idl
       closedSessionCount: 0,
       failedReplacementOpen: true,
     });
+    const otherInstanceId = ProviderInstanceId.make("other");
+    const adapters = [initialSelection.instanceId, otherInstanceId].map((instanceId) =>
+      makeRestartAdapter(state, pooledCapabilities, instanceId),
+    );
+    const layerRegistry = Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
+      get: (instanceId) =>
+        Effect.succeed(adapters.find((adapter) => adapter.instanceId === instanceId)!),
+      list: () => Effect.succeed([initialSelection.instanceId, otherInstanceId]),
+      getMetadata: (instanceId) =>
+        Effect.succeed({
+          driver,
+          continuationKey: `codex:home:/${instanceId}`,
+          enabled: true,
+          capabilities: pooledCapabilities,
+        }),
+    });
     yield* Effect.gen(function* () {
       const orch = yield* Orchestrator.OrchestratorV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -1023,7 +1039,7 @@ it.live("starts a fresh session only while the server send still matches its idl
       const saved = yield* sendAndComplete("save", false);
       const otherSelection = {
         ...replacementSelection,
-        instanceId: ProviderInstanceId.make("other"),
+        instanceId: otherInstanceId,
       };
       yield* orch.dispatch({
         type: "thread.model-selection.set",
@@ -1057,10 +1073,7 @@ it.live("starts a fresh session only while the server send still matches its idl
       assert.deepEqual(reset.thread.modelSelection, initialSelection);
     }).pipe(
       Effect.provide(
-        ProviderReplayHarness.layerWithRegistry(
-          { name: "guarded-server-send" },
-          ProviderAdapterRegistry.layerSingle(makeRestartAdapter(state)),
-        ),
+        ProviderReplayHarness.layerWithRegistry({ name: "guarded-server-send" }, layerRegistry),
       ),
     );
   }),
