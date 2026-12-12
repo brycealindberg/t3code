@@ -735,6 +735,59 @@ describe("ClaudeAdapterV2 native protocol logging", () => {
     assert.deepEqual(logged.settingKeys, ["env", "showThinkingSummaries"]);
     assert.notInclude(JSON.stringify(logged), "secret-settings-key");
   });
+
+  it("overrides promptSuggestionEnabled when promptSuggestions is true", () => {
+    const enabledOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-thread-claude-prompt-suggestions-on",
+      resume: false,
+      cwd: "/workspace",
+      promptSuggestions: true,
+      sdkSettings: { env: { KEEP_EXISTING: "1" } },
+      environment: { BASE_ENV: "yes" },
+    });
+    assert.equal(enabledOptions.promptSuggestions, true);
+    assert.deepEqual(enabledOptions.settings, {
+      promptSuggestionEnabled: true,
+      showThinkingSummaries: true,
+      env: {
+        KEEP_EXISTING: "1",
+        CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "true",
+      },
+    });
+    assert.deepEqual(enabledOptions.env, { BASE_ENV: "yes" });
+
+    const stringSettingsOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-thread-claude-prompt-suggestions-path",
+      resume: false,
+      cwd: "/workspace",
+      promptSuggestions: true,
+      sdkSettings: "/tmp/claude-settings.json",
+      environment: { BASE_ENV: "yes" },
+    });
+    assert.equal(stringSettingsOptions.settings, "/tmp/claude-settings.json");
+    assert.deepEqual(stringSettingsOptions.env, {
+      BASE_ENV: "yes",
+      CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "true",
+    });
+
+    const disabledOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-thread-claude-prompt-suggestions-off",
+      resume: false,
+      cwd: "/workspace",
+      promptSuggestions: false,
+      sdkSettings: { env: { KEEP_EXISTING: "1" } },
+      environment: { BASE_ENV: "yes" },
+    });
+    assert.equal(disabledOptions.promptSuggestions, false);
+    assert.deepEqual(disabledOptions.settings, {
+      showThinkingSummaries: true,
+      env: { KEEP_EXISTING: "1" },
+    });
+    assert.deepEqual(disabledOptions.env, { BASE_ENV: "yes" });
+  });
 });
 
 describe("ClaudeAdapterV2 T3 tool instructions", () => {

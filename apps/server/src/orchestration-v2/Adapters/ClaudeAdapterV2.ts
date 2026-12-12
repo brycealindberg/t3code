@@ -2812,15 +2812,18 @@ export function makeClaudeQueryOptions(input: {
           [`ANTHROPIC_DEFAULT_${compiledSelection.pinnedAlias.toUpperCase()}_MODEL`]:
             compiledSelection.pinnedAlias,
         };
+  const enablePromptSuggestions = input.promptSuggestions === true;
   // A settings file path cannot take extra keys, so it goes through unchanged.
   const effectiveQuerySettings =
-    (input.toolSearchOverride === undefined &&
+    (!enablePromptSuggestions &&
+      input.toolSearchOverride === undefined &&
       aliasOverrideEnv === undefined &&
       autoCompactWindow === undefined) ||
     typeof compactQuerySettings === "string"
       ? compactQuerySettings
       : ({
           ...compactQuerySettings,
+          ...(enablePromptSuggestions ? { promptSuggestionEnabled: true } : {}),
           env: {
             ...compactQuerySettings?.env,
             ...aliasOverrideEnv,
@@ -2831,8 +2834,16 @@ export function makeClaudeQueryOptions(input: {
             ...(input.toolSearchOverride === undefined
               ? {}
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
+            ...(enablePromptSuggestions ? { CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "true" } : {}),
           },
         } as ClaudeSdkSettings);
+  const effectiveEnvironment =
+    enablePromptSuggestions && typeof compactQuerySettings === "string"
+      ? {
+          ...input.environment,
+          CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "true",
+        }
+      : input.environment;
   const browserInstructions =
     input.mcpServers !== undefined && input.browserToolsAvailable === true;
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
@@ -2848,7 +2859,7 @@ export function makeClaudeQueryOptions(input: {
         ? "bypassPermissions"
         : (input.permissionMode ?? "default")),
     includePartialMessages: true,
-    promptSuggestions: input.promptSuggestions === true,
+    promptSuggestions: enablePromptSuggestions,
     ...(compiledSelection.effort === undefined
       ? {}
       : {
@@ -2884,7 +2895,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.settings?.binaryPath
       ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
       : {}),
-    ...(input.environment === undefined ? {} : { env: input.environment }),
+    ...(effectiveEnvironment === undefined ? {} : { env: effectiveEnvironment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
     systemPrompt: {
       type: "preset" as const,
