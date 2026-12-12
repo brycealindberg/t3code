@@ -21,6 +21,7 @@ import {
   ProviderInstanceId,
   type ProviderSessionId,
   ThreadId,
+  TurnItemId,
   ServerSettingsError,
   type ServerProvider,
   type ThreadToolOverrides,
@@ -6055,6 +6056,358 @@ it.effect(
           { role: "user", text: "Implement prompt suggestion support" },
           { role: "assistant", text: "I implemented prompt suggestion support across the server." },
         ]);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            driver: antigravityDriver,
+            instanceId: antigravityInstanceId,
+            serverSettingsLayer: ServerSettings.layerTest({
+              promptSuggestionsEnabled: true,
+              textGenerationModelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-6-luna",
+              },
+              providerInstances: {
+                [antigravityInstanceId]: {
+                  driver: antigravityDriver,
+                  enabled: true,
+                  config: {},
+                },
+              },
+            }),
+            textGenerationLayer,
+            providerRegistryLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 generates non-native prompt suggestions when older wake messages lack turn-item ordinals",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+      const antigravitySelection: ModelSelection = {
+        instanceId: antigravityInstanceId,
+        model: "gemini-4-neon",
+      };
+      const calls: Array<TextGeneration.PromptSuggestionGenerationInput> = [];
+      const textGenerationLayer = Layer.mock(TextGeneration.TextGeneration)({
+        generatePromptSuggestion: (input) =>
+          Effect.sync(() => {
+            calls.push(input);
+            return { suggestion: "Deploy the fix" };
+          }),
+      });
+      const antigravitySnapshot: ServerProvider = {
+        instanceId: antigravityInstanceId,
+        driver: antigravityDriver,
+        enabled: true,
+        installed: true,
+        version: "1.5.22",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-12T05:00:00.000Z",
+        models: [
+          {
+            slug: "gemini-4-hydrogen",
+            name: "Gemini 4 Hydrogen",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      const providerRegistryLayer = Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([antigravitySnapshot]),
+      });
+
+      return yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const baseMs = Date.parse("2026-12-12T05:00:00.000Z");
+        const at = (seconds: number) => DateTime.makeUnsafe(baseMs + seconds * 1_000);
+        const now = at(120);
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "psm-prompt-suggestion-wake-order",
+        });
+        const threadId = yield* idAllocator.allocate.thread({
+          fixtureName: "psm-prompt-suggestion-wake-order",
+          projectId,
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: antigravityInstanceId,
+          threadId,
+        });
+        const providerThread: OrchestrationV2ProviderThread = {
+          ...makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: "agy-native-wake-order",
+          }),
+          id: idAllocator.derive.providerThread({
+            driver: antigravityDriver,
+            nativeThreadId: "agy-native-wake-order",
+          }),
+          driver: antigravityDriver,
+          providerInstanceId: antigravityInstanceId,
+        };
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const rootNodeId = idAllocator.derive.rootNode({ runId });
+        const userMessageId = yield* idAllocator.allocate.message({ threadId, ordinal: 8 });
+        const assistantMessageId = yield* idAllocator.allocate.message({ threadId, ordinal: 9 });
+        const createdEvent = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId,
+          projectId,
+          now: at(0),
+        });
+        const wakeEvents = yield* Effect.forEach(
+          Array.from({ length: 7 }, (_, index) => index),
+          (index) =>
+            Effect.gen(function* () {
+              const wakeAt = at((index + 1) * 10);
+              return {
+                id: yield* idAllocator.allocate.event({ threadId }),
+                type: "message.updated" as const,
+                threadId,
+                runId,
+                occurredAt: wakeAt,
+                payload: {
+                  id: yield* idAllocator.allocate.message({ threadId, ordinal: index + 1 }),
+                  threadId,
+                  runId,
+                  nodeId: rootNodeId,
+                  role: "user" as const,
+                  text: `PR watch notification ${index + 1}`,
+                  attachments: [],
+                  streaming: false,
+                  createdAt: wakeAt,
+                  updatedAt: wakeAt,
+                  createdBy: "agent" as const,
+                  creationSource: "server" as const,
+                },
+              };
+            }),
+        );
+
+        yield* eventSink.write({
+          events: [
+            {
+              ...createdEvent,
+              payload: {
+                ...createdEvent.payload,
+                providerInstanceId: antigravityInstanceId,
+                modelSelection: antigravitySelection,
+                activeProviderThreadId: providerThread.id,
+              },
+            },
+            ...wakeEvents,
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "message.updated",
+              threadId,
+              runId,
+              occurredAt: at(100),
+              payload: {
+                id: userMessageId,
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                role: "user",
+                text: "Check the PR status",
+                attachments: [],
+                streaming: false,
+                createdAt: at(100),
+                updatedAt: at(100),
+                createdBy: "user",
+                creationSource: "web",
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "message.updated",
+              threadId,
+              runId,
+              occurredAt: at(110),
+              payload: {
+                id: assistantMessageId,
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                role: "assistant",
+                text: "All checks are green and ready to merge.",
+                attachments: [],
+                streaming: false,
+                createdAt: at(110),
+                updatedAt: at(110),
+                createdBy: "agent",
+                creationSource: "provider",
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              nodeId: rootNodeId,
+              occurredAt: at(100),
+              payload: {
+                id: TurnItemId.make("item:wake-order:user"),
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: null,
+                startedAt: at(100),
+                completedAt: at(100),
+                updatedAt: at(100),
+                type: "user_message",
+                createdBy: "user",
+                creationSource: "web",
+                messageId: userMessageId,
+                inputIntent: "turn_start",
+                text: "Check the PR status",
+                attachments: [],
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              nodeId: rootNodeId,
+              occurredAt: at(110),
+              payload: {
+                id: TurnItemId.make("item:wake-order:assistant"),
+                threadId,
+                runId,
+                nodeId: rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "completed",
+                title: null,
+                startedAt: at(110),
+                completedAt: at(110),
+                updatedAt: at(110),
+                type: "assistant_message",
+                messageId: assistantMessageId,
+                text: "All checks are green and ready to merge.",
+                streaming: false,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId,
+              nodeId: rootNodeId,
+              driver: antigravityDriver,
+              occurredAt: now,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: antigravityInstanceId,
+                modelSelection: antigravitySelection,
+                providerThreadId: providerThread.id,
+                userMessageId,
+                rootNodeId,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: at(100),
+                startedAt: at(100),
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+
+        const rawRecords = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+          messageRoles: ["user", "assistant"],
+        });
+        assert.equal(rawRecords.messages.at(-1)?.role, "user");
+
+        const suggestionFiber = yield* manager.subscribePromptSuggestion(threadId).pipe(
+          Stream.filter((suggestion) => suggestion !== null),
+          Stream.runHead,
+          Effect.forkScoped,
+        );
+
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId,
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+          rootNodeId,
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: userMessageId,
+            text: "Check the PR status",
+            attachments: [],
+          },
+          modelSelection: antigravitySelection,
+          runtimePolicy,
+        });
+
+        yield* Queue.offer((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!, {
+          type: "turn.terminal",
+          driver: antigravityDriver,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: antigravityDriver,
+            nativeTurnId: "agy-turn-wake-order",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+
+        const suggestion = Option.getOrUndefined(yield* Fiber.join(suggestionFiber));
+        assert.deepStrictEqual(suggestion, {
+          runId,
+          text: "Deploy the fix",
+        });
+        assert.equal(calls.length, 1);
+        assert.deepStrictEqual(calls[0]?.recentMessages.at(-2), {
+          role: "user",
+          text: "Check the PR status",
+        });
+        assert.deepStrictEqual(calls[0]?.recentMessages.at(-1), {
+          role: "assistant",
+          text: "All checks are green and ready to merge.",
+        });
       }).pipe(
         Effect.provide(
           layerTest({

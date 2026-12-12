@@ -3274,7 +3274,7 @@ export const layerWithOptions = (
         const { thread, runs, messages } = yield* projectionStore.getThreadRecords(
           runInfo.threadId,
           ["runs", "messages"],
-          { messageRoles: ["user", "assistant"] },
+          { messageRoles: ["user", "assistant"], recentMessageLimit: 24 },
         );
         const targetRun = runs.find((run) => run.id === runInfo.runId);
         if (
