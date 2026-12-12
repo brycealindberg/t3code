@@ -1262,6 +1262,16 @@ function usageLimitHoldsQueue(
   providerInstanceId: ModelSelection["instanceId"],
   now?: DateTime.Utc,
 ): boolean {
+  const limited = providerUsageLimitedRun(projection, providerInstanceId);
+  if (limited === null) return false;
+  if (latestExecutedRun(projection.runs)?.id === limited.id) return true;
+  return now !== undefined && usageLimitResetsAfter(projection, limited, now);
+}
+
+function providerUsageLimitedRun(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems" | "providerSessions">,
+  providerInstanceId: ModelSelection["instanceId"],
+): OrchestrationV2Run | null {
   let latestSession: OrchestrationV2ThreadProjection["providerSessions"][number] | undefined;
   for (const session of projection.providerSessions) {
     if (
@@ -1272,16 +1282,44 @@ function usageLimitHoldsQueue(
       latestSession = session;
     }
   }
-  const limited = usageLimitBlockedRun(
+  return usageLimitBlockedRun(
     projection.runs.filter((run) => run.providerInstanceId === providerInstanceId),
     projection.turnItems,
     latestSession?.lastError ?? null,
   );
-  if (limited === null) return false;
-  if (latestExecutedRun(projection.runs)?.id === limited.id) return true;
-  if (now === undefined) return false;
+}
+
+function usageLimitResetsAfter(
+  projection: Pick<OrchestrationV2ThreadProjection, "turnItems">,
+  limited: OrchestrationV2Run,
+  now: DateTime.Utc,
+): boolean {
   const resetAt = latestRootProviderFailure(limited, projection.turnItems)?.resetAt;
   return resetAt != null && Date.parse(resetAt) > DateTime.toEpochMillis(now);
+}
+
+function usageLimitDefersWake(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "turnItems" | "providerSessions"
+  >,
+  selection: ModelSelection,
+  now: DateTime.Utc,
+  wakeWaiting: boolean,
+): OrchestrationV2Run | null {
+  const limited = providerUsageLimitedRun(projection, selection.instanceId);
+  if (limited === null || limited.modelSelection.model !== selection.model) return null;
+  const reset = Date.parse(latestRootProviderFailure(limited, projection.turnItems)?.resetAt ?? "");
+  if (!Number.isFinite(reset)) return null;
+  const recovery = projection.thread.limitRecovery;
+  return reset > DateTime.toEpochMillis(now) ||
+    (wakeWaiting &&
+      recovery?.autoResume === true &&
+      recovery.runId === limited.id &&
+      Date.parse(recovery.resetAt) === reset &&
+      latestExecutedRun(projection.runs)?.id === limited.id)
+    ? limited
+    : null;
 }
 
 function pullRequestSnapshotEndsWatch(
@@ -1371,16 +1409,47 @@ function currentPullRequestWatchWake(
   const stamps = monitorPullRequestStamps(message?.notification?.source);
   if (message === undefined || stamps.length < 2) return undefined;
   const current = stamps.filter((stamp) => !isStalePullRequestWatchStamp(projection, stamp));
-  const [first, ...rest] = current;
-  if (first === undefined || rest.length === stamps.length - 1) return undefined;
-  const sections = current.flatMap(({ section }) => (section === undefined ? [] : [section]));
-  if (sections.length !== current.length) return undefined;
+  if (current.length === 0 || current.length === stamps.length) return undefined;
+  const entries = current.flatMap((stamp) =>
+    stamp.section === undefined ? [] : [{ stamp, section: stamp.section }],
+  );
+  if (entries.length !== current.length) return undefined;
+  return withPullRequestWakeEntries(message, entries);
+}
+
+type PullRequestWakeEntry = {
+  readonly stamp: MonitorPullRequestStamp;
+  readonly section: NonNullable<MonitorPullRequestStamp["section"]>;
+};
+
+function pullRequestWakeEntries(message: {
+  readonly text: string;
+  readonly notification?: OrchestrationV2Notification | undefined;
+}): ReadonlyArray<PullRequestWakeEntry> | undefined {
+  const notification = message.notification;
+  const stamps = monitorPullRequestStamps(notification?.source);
+  if (notification === undefined || stamps.length === 0) return undefined;
+  if (stamps.length === 1) {
+    const { outcome, summary } = notification;
+    return [{ stamp: stamps[0]!, section: { text: message.text, outcome, summary } }];
+  }
+  const entries = stamps.flatMap((stamp) =>
+    stamp.section === undefined ? [] : [{ stamp, section: stamp.section }],
+  );
+  return entries.length === stamps.length ? entries : undefined;
+}
+
+function withPullRequestWakeEntries(
+  message: OrchestrationV2ConversationMessage,
+  entries: ReadonlyArray<PullRequestWakeEntry>,
+): OrchestrationV2ConversationMessage {
   const wake = combinePullRequestWatchWakes(
-    sections.map(({ text, outcome, summary }) => ({
+    entries.map(({ section: { text, outcome, summary } }) => ({
       text,
       notification: { source: { kind: "monitor" }, outcome, summary },
     })) as [PullRequestWatchWake, ...Array<PullRequestWatchWake>],
   );
+  const [first, ...rest] = entries.map(({ stamp, section }) => ({ ...stamp, section }));
   return {
     ...message,
     text: wake.text,
@@ -1388,11 +1457,57 @@ function currentPullRequestWatchWake(
       ...wake.notification,
       source: {
         kind: "monitor",
-        pullRequest: rest.length === 0 ? withoutSection(first) : first,
+        pullRequest: rest.length === 0 ? withoutSection(first!) : first!,
         ...(rest.length === 0 ? {} : { otherPullRequests: rest }),
       },
     },
   };
+}
+
+function foldPullRequestWatchWake(
+  waiting: OrchestrationV2ConversationMessage,
+  incoming: Parameters<typeof pullRequestWakeEntries>[0],
+  thread: OrchestrationV2ThreadProjection["thread"],
+): OrchestrationV2ConversationMessage | undefined {
+  const kept = pullRequestWakeEntries(waiting);
+  const added = pullRequestWakeEntries(incoming);
+  if (kept === undefined || added === undefined) return undefined;
+  const sameWatch = (entry: PullRequestWakeEntry, next: PullRequestWakeEntry) =>
+    threadPullRequestKeysEqual(entry.stamp, next.stamp) &&
+    entry.stamp.watchStartedAt === next.stamp.watchStartedAt &&
+    entry.stamp.watchEnded === next.stamp.watchEnded;
+  const sameReport = (entry: PullRequestWakeEntry, next: PullRequestWakeEntry) =>
+    sameWatch(entry, next) && entry.stamp.headSha === next.stamp.headSha;
+  const duplicate = (entry: PullRequestWakeEntry, next: PullRequestWakeEntry) =>
+    sameReport(entry, next) && entry.section.text === next.section.text;
+  const news = added.filter((next) => {
+    if (next.stamp.headSha === null || next.stamp.watchEnded) {
+      return !kept.some((entry) => duplicate(entry, next));
+    }
+    return kept.findLast((entry) => sameReport(entry, next))?.section.text !== next.section.text;
+  });
+  if (news.length === 0) return waiting;
+  const replaced = (entry: PullRequestWakeEntry) =>
+    entry.stamp.headSha !== null &&
+    !entry.stamp.watchEnded &&
+    news.some((next) => {
+      if (!sameWatch(entry, next)) return false;
+      if (entry.section.outcome === "failed") return duplicate(entry, next);
+      if (sameReport(entry, next)) return true;
+      if (next.stamp.headSha !== null || entry.section.outcome !== "updated") return false;
+      const current = threadPullRequestsOf(thread).find((link) =>
+        threadPullRequestKeysEqual(link, next.stamp),
+      )?.watch;
+      return current?.passed === true && current.headSha === entry.stamp.headSha;
+    });
+  const merged = withPullRequestWakeEntries(waiting, [
+    ...kept.filter((entry) => !replaced(entry)),
+    ...news,
+  ]);
+  return expandAssistantCitationsForProvider(merged.text).length <=
+    PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+    ? merged
+    : undefined;
 }
 
 function withoutSection({ section: _, ...stamp }: MonitorPullRequestStamp) {
@@ -8859,8 +8974,70 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.requiredModelSelection === undefined
         ? undefined
         : queuedRunsInDeliveryOrder(projection).at(-1);
+    const pullRequestWake =
+      activeRun === undefined &&
+      worktreeMissingRun === undefined &&
+      dispatchMode.type === "queue_after_active" &&
+      command.creationSource === "server" &&
+      monitorPullRequestStamps(notification?.source).length > 0;
+    const lastQueuedNotice = pullRequestWake
+      ? queuedRunsInDeliveryOrder(projection)
+          .map((run) => ({
+            run,
+            message: projection.messages.find((message) => message.id === run.userMessageId),
+          }))
+          .findLast(
+            ({ message }) =>
+              message?.notification !== undefined && message.delegatedCompletion === undefined,
+          )
+      : undefined;
+    const waitingWake =
+      lastQueuedNotice?.message?.creationSource === "server" &&
+      lastQueuedNotice.run.providerInstanceId === modelSelection.instanceId &&
+      lastQueuedNotice.run.modelSelection.model === modelSelection.model &&
+      monitorPullRequestStamps(lastQueuedNotice.message.notification?.source).length > 0
+        ? { run: lastQueuedNotice.run, message: lastQueuedNotice.message }
+        : undefined;
+    const wakeLimitedRun = pullRequestWake
+      ? usageLimitDefersWake(
+          projection,
+          modelSelection,
+          yield* DateTime.now,
+          waitingWake !== undefined,
+        )
+      : null;
+    const foldedWake =
+      wakeLimitedRun === null || waitingWake === undefined
+        ? undefined
+        : foldPullRequestWatchWake(
+            waitingWake.message,
+            { text: dispatchText, notification },
+            projection.thread,
+          );
+    if (waitingWake !== undefined && foldedWake !== undefined) {
+      if (foldedWake === waitingWake.message) return;
+      const foldedAt = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "message.updated",
+        threadId: command.threadId,
+        runId: waitingWake.run.id,
+        ...(waitingWake.run.rootNodeId === null ? {} : { nodeId: waitingWake.run.rootNodeId }),
+        providerInstanceId: waitingWake.run.providerInstanceId,
+        occurredAt: foldedAt,
+        payload: { ...foldedWake, updatedAt: foldedAt },
+      });
+      return;
+    }
     const queueBehindRun =
-      activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? queuedBeforeWorkflow;
+      activeRun ??
+      worktreeMissingRun ??
+      steerFollowUpSource ??
+      queuedBeforeWorkflow ??
+      wakeLimitedRun ??
+      undefined;
     const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
     const startsOrQueuesRun =
       dispatchMode.type === "defer_start" ||

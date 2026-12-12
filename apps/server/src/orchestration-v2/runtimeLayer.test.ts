@@ -34,7 +34,9 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2ThreadProjection,
   ProjectId,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type PullRequestDetail,
   type PullRequestComment,
   PullRequestOperationError,
@@ -6924,6 +6926,420 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         assert.deepEqual(
           after.messages.map((message) => message.id),
           deliverable ? [wakeMessageId] : [],
+        );
+      }),
+  );
+
+  const limitWatchedThread = Effect.fnUntraced(function* (
+    name: string,
+    failure: {
+      readonly class: "usage_limit" | "provider_error";
+      readonly resetMinutes?: number;
+      readonly queueFirst?: true;
+    },
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const watched = yield* createWatchedThread(name);
+    const { threadId, key, watch } = watched;
+    yield* Effect.addFinalizer(() =>
+      orchestrator
+        .dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make(`${threadId}-cleanup`),
+          threadId,
+        })
+        .pipe(Effect.orDie),
+    );
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${threadId}-limited`),
+      threadId,
+      messageId: MessageId.make(`${threadId}-limited`),
+      text: "Work until the limit",
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "start_immediately" },
+    });
+    const [limited] = (yield* orchestrator.getThreadProjection(threadId)).runs;
+    assert.isDefined(limited);
+    let wakes = 0;
+    const wake = (input: {
+      readonly name: string;
+      readonly text: string;
+      readonly outcome: "updated" | "failed" | "completed";
+      readonly remarks?: true;
+      readonly passed?: true;
+    }) => {
+      wakes += 1;
+      return orchestrator.dispatch({
+        type: "thread.pull-request-watch.sync",
+        commandId: CommandId.make(`${threadId}-${input.name}`),
+        threadId,
+        ...key,
+        startedAt: watch.startedAt,
+        watch: { ...watch, headSha: "abc123", wakes, passed: input.passed ?? false },
+        wake: {
+          messageId: MessageId.make(`${threadId}-${input.name}`),
+          text: input.text,
+          notification: {
+            source: { kind: "monitor" },
+            outcome: input.outcome,
+            summary: `#7: ${input.text.toLowerCase()}`,
+          },
+          ...(input.remarks === undefined ? {} : { includesRemarks: true }),
+        },
+      });
+    };
+    if (failure.queueFirst) {
+      yield* wake({
+        name: "active",
+        text: "Queued while active",
+        outcome: "updated",
+        remarks: true,
+      });
+    }
+    const now = yield* DateTime.now;
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}-limit-error`),
+          type: "turn-item.updated",
+          threadId,
+          runId: limited.id,
+          nodeId: limited.rootNodeId!,
+          providerInstanceId: limited.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make(`${threadId}-limit-error`),
+            type: "error",
+            threadId,
+            runId: limited.id,
+            nodeId: limited.rootNodeId!,
+            providerThreadId: limited.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "failed",
+            title: "Provider failure",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            failure: {
+              class: failure.class,
+              message: "Provider unavailable",
+              code: failure.class === "usage_limit" ? "usage_limit" : "api_error_529",
+              retryable: null,
+              ...(failure.resetMinutes === undefined
+                ? {}
+                : {
+                    resetAt: DateTime.formatIso(
+                      DateTime.add(now, { minutes: failure.resetMinutes }),
+                    ),
+                  }),
+            },
+          },
+        },
+        {
+          id: EventId.make(`${threadId}-limit-failed`),
+          type: "run.updated",
+          threadId,
+          runId: limited.id,
+          providerInstanceId: limited.providerInstanceId,
+          occurredAt: now,
+          payload: { ...limited, status: "failed", completedAt: now },
+        },
+      ],
+    });
+    return { ...watched, limited, wake };
+  });
+
+  const pullRequestWakeRuns = (projection: OrchestrationV2ThreadProjection) =>
+    projection.runs.flatMap((run) => {
+      const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+      return message?.notification?.source.kind === "monitor" ? [{ run, message }] : [];
+    });
+
+  it.effect("holds pull-request wakes behind a usage limit as one wake until the limit lifts", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const { threadId, limited, wake } = yield* limitWatchedThread("limit-deferred", {
+        class: "usage_limit",
+        resetMinutes: 60,
+      });
+
+      yield* Effect.all(
+        [
+          wake({ name: "approval", text: "Checks await approval", outcome: "updated" }),
+          wake({ name: "remarks", text: "New comments", outcome: "updated", remarks: true }),
+        ],
+        { concurrency: "unbounded", discard: true },
+      );
+      yield* wake({ name: "failed", text: "Checks failed", outcome: "failed" });
+      yield* wake({
+        name: "remarks-again",
+        text: "New comments",
+        outcome: "updated",
+        remarks: true,
+      });
+      yield* wake({ name: "passed", text: "Checks passed", outcome: "completed" });
+
+      const waiting = yield* orchestrator.getThreadProjection(threadId);
+      assert.isFalse(waiting.runs.some((run) => run.status === "starting"));
+      const [held, ...extra] = pullRequestWakeRuns(waiting);
+      assert.isDefined(held);
+      assert.lengthOf(extra, 0);
+      assert.equal(held.run.status, "queued");
+      const source = held.message.notification?.source;
+      assert(source?.kind === "monitor" && source.pullRequest !== undefined);
+      assert.deepEqual(
+        [source.pullRequest, ...(source.otherPullRequests ?? [])].map(
+          (stamp) => stamp.section?.summary,
+        ),
+        ["#7: new comments", "#7: checks failed", "#7: checks passed"],
+      );
+      assert.equal(held.message.notification?.outcome, "failed");
+
+      yield* (yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService).reconcile(
+        "startup",
+      );
+      yield* orchestrator.resumeQueuedRuns;
+      const restarted = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        pullRequestWakeRuns(restarted).map(({ run }) => [run.id, run.status, run.queueHeld]),
+        [[held.run.id, "queued", true]],
+      );
+      const now = yield* DateTime.now;
+      const [candidate] = yield* projections.getLimitRecoveryCandidates({
+        now,
+        autoResume: true,
+        snooze: false,
+      });
+      assert.equal(candidate?.id, threadId);
+      const arm = limitRecoveryCommand(candidate!, true, DateTime.toEpochMillis(now));
+      assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+      yield* orchestrator.autoArmLimitRecovery({
+        commandId: arm.commandId,
+        threadId,
+        limitRecovery: arm.limitRecovery,
+      });
+      yield* TestClock.adjust("61 minutes");
+      yield* orchestrator.resumeQueuedRuns;
+      yield* wake({
+        name: "after-reset",
+        text: "New comments later",
+        outcome: "updated",
+        remarks: true,
+      });
+      const afterReset = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        pullRequestWakeRuns(afterReset).map(({ run }) => [run.id, run.status]),
+        [[held.run.id, "queued"]],
+      );
+
+      const [due] = yield* projections.getLimitRecoveryCandidates({
+        now: yield* DateTime.now,
+        autoResume: true,
+        snooze: false,
+      });
+      const resume = limitRecoveryCommand(due!, true, DateTime.toEpochMillis(yield* DateTime.now));
+      assert(resume?.type === "message.dispatch");
+      yield* orchestrator.dispatch(resume);
+      const resumed = yield* orchestrator.getThreadProjection(threadId);
+      const continuation = resumed.runs.find(
+        (run) => run.usageLimitContinuationOfRunId === limited.id,
+      );
+      assert.equal(continuation?.status, "starting");
+      assert.equal(resumed.runs.find((run) => run.id === held.run.id)?.status, "queued");
+
+      const afterSequence = yield* orchestrator.getThreadEventSequence(threadId);
+      const completedAt = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}-continuation-completed`),
+            type: "run.updated",
+            threadId,
+            runId: continuation!.id,
+            providerInstanceId: continuation!.providerInstanceId,
+            occurredAt: completedAt,
+            payload: { ...continuation!, status: "completed", completedAt },
+          },
+        ],
+      });
+      yield* eventSink.stream({ threadId, afterSequence }).pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === "run.updated" &&
+            stored.event.payload.id === held.run.id &&
+            stored.event.payload.status === "starting",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      const delivered = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(delivered.runs, 3);
+      const [started] = pullRequestWakeRuns(delivered);
+      assert.equal(started?.run.status, "starting");
+      assert.deepEqual(started?.run.modelSelection, modelSelection);
+      assert.equal(
+        started?.message.notification?.summary,
+        "#7: new comments; #7: checks failed; #7: checks passed; #7: new comments later",
+      );
+    }),
+  );
+
+  it.effect("a wake queued before an undated limit does not hold back a new report", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, wake } = yield* limitWatchedThread("limit-undated", {
+        class: "usage_limit",
+        queueFirst: true,
+      });
+      yield* wake({ name: "after-limit", text: "Checks failed", outcome: "failed" });
+      const reports = pullRequestWakeRuns(yield* orchestrator.getThreadProjection(threadId));
+      assert.isTrue(
+        reports.some(
+          ({ run, message }) => run.status === "starting" && message.text === "Checks failed",
+        ),
+      );
+    }),
+  );
+
+  it.effect("a post-reset PR update can recover a thread without an armed continuation", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, wake } = yield* limitWatchedThread("limit-manual-recovery", {
+        class: "usage_limit",
+        resetMinutes: 60,
+      });
+      yield* wake({ name: "before", text: "New comments", outcome: "updated", remarks: true });
+      yield* TestClock.adjust("61 minutes");
+      yield* wake({ name: "after", text: "CI passed", outcome: "completed", passed: true });
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.isUndefined(projection.thread.limitRecovery);
+      const reports = pullRequestWakeRuns(projection);
+      assert.deepEqual(
+        reports.map(({ run }) => run.status),
+        ["queued", "starting"],
+      );
+      assert.equal(reports[1]?.message.text, "CI passed");
+    }),
+  );
+
+  it.effect("a repeated failure supersedes an intervening pass on the same head", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, wake } = yield* limitWatchedThread("limit-red-again", {
+        class: "usage_limit",
+        resetMinutes: 60,
+      });
+      yield* wake({ name: "red", text: "CI failed", outcome: "failed" });
+      yield* wake({ name: "green", text: "CI passed", outcome: "completed", passed: true });
+      yield* wake({ name: "red-again", text: "CI failed", outcome: "failed" });
+      const reports = pullRequestWakeRuns(yield* orchestrator.getThreadProjection(threadId));
+      assert.deepEqual(
+        reports.map(({ message }) => message.text),
+        ["CI failed"],
+      );
+    }),
+  );
+
+  it.effect("a pass with comments retires the wait for approval and preserves the comments", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, wake } = yield* limitWatchedThread("limit-mixed", {
+        class: "usage_limit",
+        resetMinutes: 60,
+      });
+      yield* wake({ name: "approval", text: "CI awaits approval", outcome: "updated" });
+      yield* wake({
+        name: "pass",
+        text: "CI passed with comments",
+        outcome: "updated",
+        remarks: true,
+        passed: true,
+      });
+      const reports = pullRequestWakeRuns(yield* orchestrator.getThreadProjection(threadId));
+      assert.deepEqual(
+        reports.map(({ message }) => message.text),
+        ["CI passed with comments"],
+      );
+    }),
+  );
+
+  it.effect("keeps oversized combined reports in separate deliverable queued messages", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, wake } = yield* limitWatchedThread("limit-long", {
+        class: "usage_limit",
+        resetMinutes: 60,
+      });
+      const text = "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS / 2);
+      for (const name of ["first", "second"]) {
+        yield* wake({ name, text: name + text, outcome: "updated", remarks: true });
+      }
+      const reports = pullRequestWakeRuns(yield* orchestrator.getThreadProjection(threadId));
+      assert.deepEqual(
+        reports.map(({ run }) => run.status),
+        ["queued", "queued"],
+      );
+      assert.isTrue(
+        reports.every(({ message }) => message.text.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS),
+      );
+    }),
+  );
+
+  it.effect.each(["no reset", "overloaded", "other provider", "user send"] as const)(
+    "does not hold back other starts behind a usage limit: %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, wake } = yield* limitWatchedThread(
+          `limit-not-deferred-${mode.replace(" ", "-")}`,
+          mode === "overloaded"
+            ? { class: "provider_error" }
+            : mode === "no reset"
+              ? { class: "usage_limit" }
+              : { class: "usage_limit", resetMinutes: 60 },
+        );
+        if (mode === "other provider") {
+          yield* orchestrator.dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make(`${threadId}-other-provider`),
+            threadId,
+            modelSelection: { instanceId: alternateInstanceId, model: "gpt-5.5" },
+          });
+        }
+        yield* wake({ name: "wake", text: "Checks failed", outcome: "failed" });
+        const afterWake = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          pullRequestWakeRuns(afterWake)[0]?.run.status,
+          mode === "user send" ? "queued" : "starting",
+        );
+        if (mode !== "user send") return;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-user-send`),
+          threadId,
+          messageId: MessageId.make(`${threadId}-user-send`),
+          text: "Try again now",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const afterSend = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          afterSend.runs.find(
+            (run) => run.userMessageId === MessageId.make(`${threadId}-user-send`),
+          )?.status,
+          "starting",
         );
       }),
   );
