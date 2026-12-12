@@ -22961,5 +22961,7 @@
   "39b83a62239554fc": "Reset usage limit bar direction to default",
   "1d28859f957f9a4b": "Used",
   "4817dcff4ca87b3a": [["elapsed"], "% used by now"],
-  "e94e84ad2ecbd75f": "Orchestrator"
+  "e94e84ad2ecbd75f": "Orchestrator",
+  "be4a9fdb5edfb843": "Google sign-in opened in your browser",
+  "0f768bf3f008dabf": "Google blocks sign-in inside apps like this one. Finish signing in there, then come back."
 }

@@ -23269,5 +23269,7 @@
   "39b83a62239554fc": "Redefinir a direção das barras de limite de uso para o padrão",
   "1d28859f957f9a4b": "Usado",
   "4817dcff4ca87b3a": [["elapsed"], "% usado até agora"],
-  "e94e84ad2ecbd75f": "Orquestrador"
+  "e94e84ad2ecbd75f": "Orquestrador",
+  "be4a9fdb5edfb843": "O login do Google foi aberto no seu navegador",
+  "0f768bf3f008dabf": "O Google bloqueia o login dentro de apps como este. Conclua o login lá e depois volte."
 }

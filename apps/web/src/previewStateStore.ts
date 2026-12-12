@@ -3,6 +3,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   type DesktopPreviewColorScheme,
   type DesktopPreviewFavicon,
+  type DesktopPreviewSignInHandoff,
   type PreviewEvent,
   type PreviewListResult,
   type PreviewSessionSnapshot,
@@ -27,6 +28,7 @@ export interface DesktopPreviewOverlay {
   controller: "human" | "agent" | "none";
   viewerSize: { readonly width: number; readonly height: number } | null;
   favicon: DesktopPreviewFavicon | null;
+  signInHandoff: DesktopPreviewSignInHandoff | null;
 }
 
 export interface ThreadPreviewState {
@@ -421,7 +423,8 @@ function isPreviewStateEqual(
       previous.viewerSize?.height === next.viewerSize?.height &&
       previous.favicon?.dataUrl === next.favicon?.dataUrl &&
       previous.favicon?.pageUrl === next.favicon?.pageUrl &&
-      previous.favicon?.capturedAt === next.favicon?.capturedAt)
+      previous.favicon?.capturedAt === next.favicon?.capturedAt &&
+      previous.signInHandoff?.openedAt === next.signInHandoff?.openedAt)
   );
 }
 

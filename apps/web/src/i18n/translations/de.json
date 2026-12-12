@@ -23332,5 +23332,7 @@
   "39b83a62239554fc": "Richtung der Nutzungslimit-Balken auf Standard zurücksetzen",
   "1d28859f957f9a4b": "Verbraucht",
   "4817dcff4ca87b3a": [["elapsed"], " % sollten jetzt verbraucht sein"],
-  "e94e84ad2ecbd75f": "Orchestrator"
+  "e94e84ad2ecbd75f": "Orchestrator",
+  "be4a9fdb5edfb843": "Google-Anmeldung in deinem Browser geöffnet",
+  "0f768bf3f008dabf": "Google blockiert die Anmeldung in Apps wie dieser. Schließe die Anmeldung dort ab und komm dann zurück."
 }

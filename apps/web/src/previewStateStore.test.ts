@@ -162,6 +162,7 @@ describe("previewStateStore (single-tab)", () => {
         pageUrl: "https://example.com",
         capturedAt: 1,
       },
+      signInHandoff: null,
     };
     let updateCount = 0;
     const unsubscribe = appAtomRegistry.subscribe(previewStateAtom(scopedThreadKey(ref)), () => {
@@ -215,6 +216,7 @@ describe("previewStateStore (single-tab)", () => {
       controller: "none",
       viewerSize: null,
       favicon: null,
+      signInHandoff: null,
     });
     setActivePreviewTab(ref, first.tabId);
 
@@ -246,6 +248,7 @@ describe("previewStateStore (single-tab)", () => {
       controller: "none",
       viewerSize: null,
       favicon: null,
+      signInHandoff: null,
     });
 
     reconcilePreviewServerSessions(ref, { sessions: [active], serverEpoch, revision: 1 });

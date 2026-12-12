@@ -245,7 +245,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(ElectronWindow.ElectronWindow, {}),
           Layer.mock(MacPermissions.MacPermissions, {}),
           Layer.mock(AppleSpeech.AppleSpeech, {}),
-          Layer.mock(LoopbackTunnel.LoopbackTunnel, {}),
+          Layer.mock(LoopbackTunnel.LoopbackTunnel, { isTunnelled: () => false }),
           Layer.mock(PreviewManager.PreviewManager, {
             isBrowserPartition: () => {
               throw new Error("unexpected browser partition lookup");

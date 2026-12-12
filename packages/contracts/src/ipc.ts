@@ -622,6 +622,12 @@ export interface DesktopPreviewFavicon {
   capturedAt: number;
 }
 
+/** Google sign-in a tab sent to the system browser, noted until the tab navigates. */
+export interface DesktopPreviewSignInHandoff {
+  url: string;
+  openedAt: string;
+}
+
 export interface DesktopPreviewTabState {
   tabId: string;
   webContentsId: number | null;
@@ -640,6 +646,7 @@ export interface DesktopPreviewTabState {
   /** A streamed viewer's panel size, which a fill tab takes while no desktop window shows it. */
   viewerSize: { readonly width: number; readonly height: number } | null;
   favicon?: DesktopPreviewFavicon;
+  signInHandoff?: DesktopPreviewSignInHandoff;
   updatedAt: string;
 }
 

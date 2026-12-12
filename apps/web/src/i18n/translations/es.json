@@ -23261,5 +23261,7 @@
   "39b83a62239554fc": "Restablecer la dirección de las barras de límites de uso al valor predeterminado",
   "1d28859f957f9a4b": "Usado",
   "4817dcff4ca87b3a": ["Debería haberse usado un ", ["elapsed"], "% a estas alturas"],
-  "e94e84ad2ecbd75f": "Orquestador"
+  "e94e84ad2ecbd75f": "Orquestador",
+  "be4a9fdb5edfb843": "El inicio de sesión de Google se abrió en tu navegador",
+  "0f768bf3f008dabf": "Google bloquea el inicio de sesión dentro de apps como esta. Termina de iniciar sesión allí y luego vuelve."
 }
