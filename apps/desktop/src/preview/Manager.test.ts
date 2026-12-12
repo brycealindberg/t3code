@@ -1807,6 +1807,10 @@ describe("PreviewManager", () => {
       yield* changes.until(() => handoffUrl === oauth);
       expect(openExternal).toHaveBeenCalledWith(oauth);
 
+      // A page that loops through OAuth URLs stays out of the guest but opens one browser tab per gap.
+      expect(cancels("will-navigate", oauth)).toBe(true);
+      expect(cancels("will-redirect", oauth)).toBe(true);
+
       // A tunnelled tab's loopback is the remote environment's, so the panel keeps the flow.
       isTunnelled.mockReturnValueOnce(true);
       expect(cancels("will-navigate", oauth)).toBe(false);
@@ -1821,7 +1825,9 @@ describe("PreviewManager", () => {
       emit("did-navigate");
       yield* changes.until(() => handoffUrl === undefined);
 
+      yield* TestClock.adjust(3_000);
       expect(cancels("will-redirect", oauth)).toBe(true);
+      yield* TestClock.adjust(3_000);
       const openWindow = vi.mocked(wc.setWindowOpenHandler).mock.calls[0]![0];
       expect(
         openWindow({ url: oauth, disposition: "new-window" } as Electron.HandlerDetails),
@@ -1838,6 +1844,7 @@ describe("PreviewManager", () => {
         },
       };
       emit("did-create-window", popup);
+      yield* TestClock.adjust(3_000);
       const popupPreventDefault = vi.fn();
       popupListeners.get("will-redirect")?.({
         url: oauth,
@@ -1846,6 +1853,7 @@ describe("PreviewManager", () => {
       });
       expect(popupPreventDefault).toHaveBeenCalledOnce();
       expect(popup.close).toHaveBeenCalledOnce();
+      // The address bar is the user's own request, so it opens even inside the gap.
       yield* manager.navigate("tab_1", oauth);
       yield* changes.until(() => openExternal.mock.calls.length === 5);
       expect(loadURL).not.toHaveBeenCalled();

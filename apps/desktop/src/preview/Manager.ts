@@ -148,6 +148,7 @@ const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
 const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 1_000;
 const BUSY_PAGE_PROBE_MS = 1_000;
+const SIGN_IN_HANDOFF_GAP_MS = 3_000;
 const PICTURE_IN_PICTURE_INITIAL_WIDTH = 480;
 const PICTURE_IN_PICTURE_INITIAL_HEIGHT = 320;
 const PICTURE_IN_PICTURE_MIN_WIDTH = 240;
@@ -595,6 +596,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const electronDialog = yield* ElectronDialog.ElectronDialog;
   const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
   const loopbackTunnel = yield* LoopbackTunnel.LoopbackTunnel;
+  const clock = yield* Clock.Clock;
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
@@ -971,14 +973,27 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     }
   });
 
-  /** Opens Google's OAuth flow in the system browser instead of the guest; false when it loads here. */
+  const lastSignInHandoffAt = new Map<string, number>();
+
+  /**
+   * Opens Google's OAuth flow in the system browser instead of the guest; false when it loads here.
+   * A page's own navigations open at most one browser tab per gap, so a page that loops through
+   * OAuth URLs cannot flood the system browser; they are still kept out of the guest.
+   */
   const handOffGoogleSignIn = (
     tabId: string,
     wc: Electron.WebContents,
     rawUrl: string,
+    initiator: "page" | "user" = "page",
   ): boolean => {
     const url = googleSignInHandoffUrl(rawUrl, loopbackTunnel.isTunnelled(wc.session));
     if (url === null) return false;
+    const now = clock.currentTimeMillisUnsafe();
+    const last = lastSignInHandoffAt.get(tabId);
+    if (initiator === "page" && last !== undefined && now - last < SIGN_IN_HANDOFF_GAP_MS) {
+      return true;
+    }
+    lastSignInHandoffAt.set(tabId, now);
     runFork(
       Effect.gen(function* () {
         const opened = yield* Effect.promise(() =>
@@ -1977,6 +1992,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     if (!(yield* SynchronizedRef.get(tabsRef)).has(tabId)) return;
     clearPendingRecording(tabId);
     annotationSendEnabled.delete(tabId);
+    lastSignInHandoffAt.delete(tabId);
     yield* Effect.all(
       [
         cancelPickElement(tabId),
@@ -2192,7 +2208,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       latestNavStatus?.kind === "Loading" &&
       latestNavStatus.url === pendingUrl &&
       wc.getURL() !== pendingUrl &&
-      !handOffGoogleSignIn(tabId, wc, pendingUrl)
+      !handOffGoogleSignIn(tabId, wc, pendingUrl, "user")
     ) {
       runFork(
         attemptPromise({ operation: "registerWebview.loadPendingUrl", tabId, webContentsId }, () =>
@@ -2327,7 +2343,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
     const guestId = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.webContentsId;
     const guest = guestId == null ? null : webContents.fromId(guestId);
-    if (guest && !guest.isDestroyed() && handOffGoogleSignIn(tabId, guest, url)) return;
+    if (guest && !guest.isDestroyed() && handOffGoogleSignIn(tabId, guest, url, "user")) return;
     const updatedAt = yield* currentIso;
     const pending = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
       const current = tabs.get(tabId);
