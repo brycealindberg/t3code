@@ -41,7 +41,9 @@ import {
   type AssistantCitation,
   type ComposerContextClipboardFragment,
   type ServerProviderSkill,
+  type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
+import { isLeadingBuiltinSlashToken } from "@t3tools/shared/composerTrigger";
 import {
   serializeAssistantCitation,
   withAssistantCitationComment,
@@ -98,6 +100,7 @@ import {
   ComposerTaskListExtension,
   flatToMarkdown,
   flatToPm,
+  leadingBuiltinSkillChipReplacements,
   markdownToFlat,
   pmToFlat,
   serializeEditorDoc,
@@ -207,6 +210,7 @@ export interface ComposerPromptEditorProps {
     | ((fragment: ComposerContextClipboardFragment) => ReadonlyMap<string, string>)
     | undefined;
   skills: ReadonlyArray<ServerProviderSkill>;
+  slashCommands?: ReadonlyArray<ServerProviderSlashCommand> | undefined;
   disabled: boolean;
   workspaceUnavailable?: boolean;
   placeholder: string;
@@ -430,6 +434,7 @@ const ComposerSkillExtension = Node.create({
   addAttributes() {
     return {
       skillName: { default: "" },
+      source: { default: "" },
       skillLabel: { default: "" },
       skillDescription: { default: null },
     };
@@ -1039,6 +1044,7 @@ function installSteadyIdleCaret(editor: TiptapEditor) {
 const SILENT_SELECTION_META = "composerSilentSelection";
 
 const questionAnswerKey = (draftKey: string) => `${draftKey}\u0000answer`;
+const NO_SLASH_COMMANDS: ReadonlyArray<ServerProviderSlashCommand> = [];
 
 function replaceSkillChips(
   editor: TiptapEditor,
@@ -1244,6 +1250,7 @@ function ComposerPromptEditorTiptapInner(
     buildContextClipboardFragment,
     importContextFragment,
     skills,
+    slashCommands = NO_SLASH_COMMANDS,
     disabled,
     workspaceUnavailable = false,
     placeholder,
@@ -1290,6 +1297,7 @@ function ComposerPromptEditorTiptapInner(
   const isKnownModel = useStableCallback((instanceId: string, model: string) =>
     modelKeys.has(modelMentionKey(instanceId, model)),
   );
+  const readSlashCommands = useStableCallback(() => slashCommands);
 
   const initialExpandedCursor = Math.max(0, Math.min(value.length, props.initialExpandedCursor));
   const snapshotRef = useRef({
@@ -1473,20 +1481,36 @@ function ComposerPromptEditorTiptapInner(
       );
       return true;
     }
+    const pasteMap = serializeEditorDoc(view.state.doc);
+    const pasteOffset = flatToMarkdown(
+      pasteMap,
+      pmToFlat(pasteMap, onNewLine ? newLineAt : view.state.selection.from),
+    );
+    const atMessageStart = pasteMap.value.slice(0, pasteOffset).trim() === "";
+    const activeSlashCommands = readSlashCommands();
     let text = importPastedComposerText(paste, readCallbacks().importContextFragment);
     const tokens = literalText ? [] : collectComposerPromptInlineTokens(`${text}\n`);
     const isChip = (token: (typeof tokens)[number] | undefined) =>
       token?.type === "mention" ||
-      (token?.type === "skill" && skillLabelFor(token.value) !== null) ||
+      (token?.type === "skill" &&
+        skillLabelFor(token.value) !== null &&
+        !(
+          atMessageStart &&
+          isLeadingBuiltinSlashToken(
+            text,
+            token.start,
+            token.value,
+            token.source,
+            activeSlashCommands,
+          )
+        )) ||
       (token?.type === "model" && isKnownModel(token.instanceId, token.model));
     const lastToken = tokens.at(-1);
     if (isChip(lastToken) && lastToken?.end === text.length) {
       text += " ";
     }
     if (!onNewLine && isChip(tokens[0]) && tokens[0]?.start === 0) {
-      const map = serializeEditorDoc(view.state.doc);
-      const offset = flatToMarkdown(map, pmToFlat(map, view.state.selection.from));
-      if (offset > 0 && !/\s/.test(map.value[offset - 1]!)) text = ` ${text}`;
+      if (pasteOffset > 0 && !/\s/.test(pasteMap.value[pasteOffset - 1]!)) text = ` ${text}`;
     }
     const { $from } = view.state.selection;
     const lineBefore = onNewLine
@@ -1504,7 +1528,15 @@ function ComposerPromptEditorTiptapInner(
       insertMarkdownParagraphs(
         text,
         skillLabelFor,
-        { styling: richText, blocks: !nested, literalText, literalLength, isKnownModel },
+        {
+          styling: richText,
+          blocks: !nested,
+          literalText,
+          literalLength,
+          isKnownModel,
+          slashCommands: activeSlashCommands,
+          atMessageStart,
+        },
         (content) => {
           editorInstance
             .chain()
@@ -1809,6 +1841,30 @@ function ComposerPromptEditorTiptapInner(
           return handled;
         },
         handleTextInput: (view, from, to, text) => {
+          if (
+            !literalText &&
+            !view.composing &&
+            from === to &&
+            /^\s+$/.test(text) &&
+            !isInCode(view)
+          ) {
+            const transaction = view.state.tr.insertText(text, from, to);
+            const skills = skillChipReplacements(
+              transaction.doc,
+              skillLabelFor,
+              isKnownModel,
+              readSlashCommands(),
+            ).filter(
+              ({ node }) =>
+                node.type.name === "composer-skill" && String(node.attrs.source).startsWith("/"),
+            );
+            if (skills.length > 0) {
+              for (const { from: start, to: end, node } of skills)
+                transaction.replaceWith(start, end, node);
+              view.dispatch(transaction);
+              return true;
+            }
+          }
           if (!richText || view.composing || text.length !== 1) return false;
           const closer = SURROUND_CLOSE[text];
           const { selection } = view.state;
@@ -1905,9 +1961,19 @@ function ComposerPromptEditorTiptapInner(
             updated.state.doc,
             skillLabelFor,
             isKnownModel,
+            readSlashCommands(),
           ).filter(({ node }) => node.isText);
           if (stale.length > 0) {
             replaceSkillChips(updated, stale);
+            return;
+          }
+        } else if (!literalText && transaction.docChanged && !updated.view.composing) {
+          const leadingStale = leadingBuiltinSkillChipReplacements(
+            updated.state.doc,
+            readSlashCommands(),
+          );
+          if (leadingStale.length > 0) {
+            replaceSkillChips(updated, leadingStale);
             return;
           }
         }
@@ -2095,6 +2161,7 @@ function ComposerPromptEditorTiptapInner(
                   styling: richText,
                   literalText,
                   isKnownModel,
+                  slashCommands: readSlashCommands(),
                 }),
               ),
               plugins: editor.state.plugins,
@@ -2103,7 +2170,12 @@ function ComposerPromptEditorTiptapInner(
       if (restoresDraft) {
         // Answer edits were the last ones grouped, so the draft's next edit must start its own step.
         editor.view.dispatch(closeHistory(editor.state.tr));
-        const replacements = skillChipReplacements(editor.state.doc, skillLabelFor, isKnownModel);
+        const replacements = skillChipReplacements(
+          editor.state.doc,
+          skillLabelFor,
+          isKnownModel,
+          readSlashCommands(),
+        );
         if (replacements.length > 0) replaceSkillChips(editor, replacements);
       }
     } else if (initialSelection && value.length > 0) {
@@ -2115,6 +2187,7 @@ function ComposerPromptEditorTiptapInner(
               styling: richText,
               literalText,
               isKnownModel,
+              slashCommands: readSlashCommands(),
             }),
           ),
           plugins: editor.state.plugins,
@@ -2123,7 +2196,12 @@ function ComposerPromptEditorTiptapInner(
     } else if (previousSnapshot.value !== value) {
       saveCitationDraft(editor, previousSnapshot.value, draftKey);
       editor.commands.setContent(
-        buildDocJson(value, skillLabelFor, { styling: richText, literalText, isKnownModel }),
+        buildDocJson(value, skillLabelFor, {
+          styling: richText,
+          literalText,
+          isKnownModel,
+          slashCommands: readSlashCommands(),
+        }),
         {
           emitUpdate: false,
         },
@@ -2173,6 +2251,7 @@ function ComposerPromptEditorTiptapInner(
     richText,
     skillLabelFor,
     isKnownModel,
+    readSlashCommands,
     value,
   ]);
 
@@ -2210,9 +2289,10 @@ function ComposerPromptEditorTiptapInner(
       editor.state.doc,
       (name) => composerSkillMeta(skills, name),
       (instanceId, model) => modelKeys.has(modelMentionKey(instanceId, model)),
+      slashCommands,
     );
     if (replacements.length > 0) replaceSkillChips(editor, replacements);
-  }, [editor, literalText, modelKeys, skills]);
+  }, [editor, literalText, modelKeys, skills, slashCommands]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the mounted editor's visible text anchored while its DOM width changes
   useLayoutEffect(() => {
@@ -2482,6 +2562,8 @@ function insertMarkdownParagraphs(
     literalText?: boolean;
     literalLength?: number;
     isKnownModel?: IsKnownModel;
+    slashCommands?: ReadonlyArray<ServerProviderSlashCommand> | undefined;
+    atMessageStart?: boolean | undefined;
   },
   insertContent: (content: JSONContent[] | JSONContent) => void,
 ): void {

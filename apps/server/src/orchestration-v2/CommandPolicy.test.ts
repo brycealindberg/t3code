@@ -229,7 +229,42 @@ it.each([
   }
 });
 
-it.each(["/compact"])("queues a steer sent while %s runs", (text) => {
+it.each([
+  ["/review", "steer_active"],
+  ["/context", "queue_after_active"],
+  ["/goal", "queue_after_active"],
+  ["/disabled", "queue_after_active"],
+  ["/agent-only", "queue_after_active"],
+  ["/unknown", "queue_after_active"],
+] as const)("routes %j using the skill and built-in catalog", (text, expected) => {
+  const projection = dispatchProjection(baseCapabilities);
+  for (const deliveryIntent of ["auto", "steer"] as const) {
+    assert.strictEqual(
+      CommandPolicy.resolveMessageDispatch(
+        projection,
+        {
+          dispatchMode: { type: "start_immediately" },
+          deliveryIntent,
+          text,
+          attachments: [],
+        },
+        {
+          skills: [
+            { name: "review", enabled: true },
+            { name: "context", enabled: true },
+            { name: "goal", enabled: true },
+            { name: "disabled", enabled: false },
+            { name: "agent-only", enabled: true, userInvocable: false },
+          ],
+          slashCommands: [{ name: "review" }, { name: "context", builtin: true }],
+        },
+      ).type,
+      expected,
+    );
+  }
+});
+
+it.each(["/compact", " /LOGOUT "])("queues a steer sent while %s runs", (text) => {
   const projection = dispatchProjection(baseCapabilities);
   const maintenance = {
     ...projection,

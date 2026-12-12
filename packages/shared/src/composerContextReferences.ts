@@ -14,7 +14,10 @@ import type { Nodes } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-import { expandAssistantCitationsForProvider } from "./assistantCitations.ts";
+import {
+  ASSISTANT_CITATIONS_OPENER,
+  expandAssistantCitationsForProvider,
+} from "./assistantCitations.ts";
 import { graphemeCutIndex, trimCutPrefix } from "./String.ts";
 import { replaceThreadLinks, threadLinkCandidates, threadLinkLabelText } from "./threadLinks.ts";
 
@@ -228,6 +231,43 @@ export function isInsideMarkdownCode(markdown: string, cursor: number): boolean 
   return codeRanges(markdown, true, true).some(({ start, end }) => start < cursor && cursor < end);
 }
 
+export function markdownCodeRanges(
+  markdown: string,
+  inline = false,
+  unclosed = false,
+): ReadonlyArray<{ readonly start: number; readonly end: number }> {
+  return codeRanges(markdown, inline, unclosed);
+}
+
+/** In a provider prompt, inline handoff history comes before this header and the user's request after it. */
+export const INLINE_HANDOFF_REQUEST_HEADER = "\n\nUser message:\n";
+
+/** Code ranges with handoff history and the request parsed apart, so an unclosed fence in history stays there. */
+export function requestMarkdownCodeRanges(
+  markdown: string,
+  requestStart = 0,
+): ReadonlyArray<{ readonly start: number; readonly end: number }> {
+  if (requestStart <= 0) return codeRanges(markdown, true, true);
+  return [
+    ...codeRanges(markdown.slice(0, requestStart), true, true).map(({ start, end }) => ({
+      start,
+      end: Math.min(end, requestStart),
+    })),
+    ...codeRanges(markdown.slice(requestStart), true, true).map(({ start, end }) => ({
+      start: start + requestStart,
+      end: end + requestStart,
+    })),
+  ];
+}
+
+export function overlapsMarkdownCodeRange(
+  ranges: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+  start: number,
+  end: number,
+): boolean {
+  return ranges.some((range) => start < range.end && end > range.start);
+}
+
 export function collectComposerContextReferences(
   text: string,
 ): ComposerContextReferenceOccurrence[] {
@@ -304,6 +344,19 @@ export function replaceComposerContextReferences(
 
 const CONTEXT_ENVELOPE_TAG = "t3_context";
 const CONTEXT_ENTRY_TAG = "context";
+const CONTEXT_ENVELOPE_OPENER = `\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n`;
+
+/**
+ * Where the user's request ends in a provider prompt: `projectComposerContextForProvider` appends
+ * quoted assistant excerpts and context records after it, and a skill named there is not the
+ * user's. Typed text that looks like a block opener only ends the request early.
+ */
+export function providerRequestEnd(text: string, requestStart = 0): number {
+  const openers = [ASSISTANT_CITATIONS_OPENER, CONTEXT_ENVELOPE_OPENER]
+    .map((opener) => text.indexOf(opener, requestStart))
+    .filter((index) => index !== -1);
+  return openers.length === 0 ? text.length : Math.min(...openers);
+}
 
 function kindDisplayName(kind: ComposerContextKind): string {
   const spaced = kind.replace(/-/g, " ");
@@ -509,7 +562,7 @@ export function projectComposerContextForProvider(input: {
     entries.push(entry);
   }
   if (entries.length === 0) return body;
-  return `${body}\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n${entries.join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;
+  return `${body}${CONTEXT_ENVELOPE_OPENER}${entries.join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;
 }
 
 const ENVELOPE_CLOSE = `</${CONTEXT_ENVELOPE_TAG}>`;

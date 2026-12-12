@@ -1,13 +1,20 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Pi extensions run outside Effect; these tests exercise their native filesystem boundary.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, describe, it } from "@effect/vitest";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 
-import { PI_T3_MCP_EXTENSION_SOURCE, PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
+import {
+  PI_T3_MCP_EXTENSION_SOURCE,
+  PI_T3_SERVICE_TIER_COMMAND,
+  piRequestMark,
+  T3_PI_REQUEST_MARK_DIR_ENV,
+  T3_PI_REQUEST_MARK_KEY_ENV,
+} from "./mcpExtensionSource.ts";
 import { loadMcpBridge } from "./mcpBridge.testkit.ts";
 
 type RequestHook = (
@@ -31,9 +38,17 @@ interface SkillCommand {
 }
 
 type InputHook = (
-  event: { text: string; images?: ReadonlyArray<unknown> },
+  event: { text: string; images?: ReadonlyArray<unknown>; source?: string },
   ctx: { ui: { notify: (message: string, level: string) => void } },
 ) => Promise<{ action: string; text: string; images?: ReadonlyArray<unknown> } | undefined>;
+
+const REQUEST_MARK_KEY = "test-request-mark-key";
+
+interface MarkOptions {
+  readonly start?: number;
+  readonly end?: number;
+  readonly key?: string;
+}
 
 async function loadHooks(
   commands: ReadonlyArray<SkillCommand> = [],
@@ -52,6 +67,8 @@ async function loadHooks(
       }>;
     };
   },
+  env: Record<string, string> = { [T3_PI_REQUEST_MARK_KEY_ENV]: REQUEST_MARK_KEY },
+  reruns = 0,
 ) {
   const handlers = new Map<string, unknown>();
   const source = NodeModule.stripTypeScriptTypes(
@@ -60,20 +77,23 @@ async function loadHooks(
       "async function",
     ),
   );
-  await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
+  const run = `[...Array(${reruns})].reduce((run) => run.then(() => t3McpExtension(pi)), t3McpExtension(pi))`;
+  await NodeVM.runInNewContext(`${source}\n${run}`, {
     process: {
-      env: toolPolicy ? { T3_PI_RUNTIME_MODE: toolPolicy.mode } : {},
+      env: toolPolicy ? { ...env, T3_PI_RUNTIME_MODE: toolPolicy.mode } : env,
       argv,
       platform: NodePath.sep === "\\" ? "win32" : "posix",
       cwd: () => toolPolicy?.cwd,
     },
     Buffer,
+    NodeCrypto,
     NodeFSP: toolPolicy?.fs ?? NodeFSP,
     NodePath,
     stripFrontmatter: (content: string) => content,
     pi: {
       on: (name: string, handler: unknown) => handlers.set(name, handler),
-      registerCommand: () => {},
+      registerCommand: (name: string, options: { handler: CommandHandler }) =>
+        handlers.set(`command:${name}`, options.handler),
       getCommands: () => commands,
       getAllTools: () => toolPolicy?.tools,
     },
@@ -737,39 +757,68 @@ describe("Pi upstream output-budget workaround", () => {
   });
 });
 
-async function loadInputHook(commands: ReadonlyArray<SkillCommand>) {
-  const handlers = await loadHooks(commands);
-  const hook = handlers.get("input");
+const markDirs: Array<string> = [];
+afterAll(() =>
+  Promise.all(markDirs.map((dir) => NodeFSP.rm(dir, { recursive: true, force: true }))),
+);
+
+async function loadInputHook(
+  commands: ReadonlyArray<SkillCommand>,
+  options: { readonly env?: Record<string, string>; readonly reruns?: number } = {},
+) {
+  const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-request-marks-"));
+  markDirs.push(dir);
+  const env = options.env ?? {
+    [T3_PI_REQUEST_MARK_KEY_ENV]: REQUEST_MARK_KEY,
+    [T3_PI_REQUEST_MARK_DIR_ENV]: dir,
+  };
+  const handlers = await loadHooks(commands, [], undefined, env, options.reruns);
+  const hook = handlers.get("input") as InputHook | undefined;
   assert.isDefined(hook);
-  return hook as InputHook;
+  const raw: InputHook = (event, ctx) => hook({ source: "rpc", ...event }, ctx);
+  const mark = (text: string, bounds: MarkOptions = {}, contents?: string) => {
+    const signed = piRequestMark(bounds.key ?? REQUEST_MARK_KEY, text, bounds.start, bounds.end);
+    return NodeFSP.writeFile(NodePath.join(dir, signed.fileName), contents ?? signed.contents);
+  };
+  const marked = async (
+    event: Parameters<InputHook>[0],
+    ctx: Parameters<InputHook>[1],
+    bounds: Omit<MarkOptions, "key"> = {},
+  ) => {
+    await mark(event.text, bounds);
+    return raw(event, ctx);
+  };
+  return Object.assign(marked, { raw, mark, env });
 }
 
 describe("Pi skill references", () => {
-  it("loads every selected skill once while preserving inline prose, whitespace, and images", async () => {
-    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-skill-mentions-"));
-    try {
-      const alpha = NodePath.join(directory, "alpha.md");
-      const beta = NodePath.join(directory, "beta.md");
-      await NodeFSP.writeFile(alpha, "ALPHA_INSTRUCTIONS");
-      await NodeFSP.writeFile(beta, "BETA_INSTRUCTIONS");
-      const hook = await loadInputHook([
-        { name: "skill:alpha", source: "skill", sourceInfo: { path: alpha } },
-        { name: "skill:beta", source: "skill", sourceInfo: { path: beta } },
-      ]);
-      const text =
-        "Please use the $alpha philosophy，$beta。 And $alpha.\n```ts\n  const x = 1;\n```";
-      const images = [{ type: "image", data: "fixture" }];
-      const result = await hook({ text, images }, { ui: { notify: assert.fail } });
-      assert.equal(result?.action, "transform");
-      assert.isTrue(result?.text.startsWith(text + "\n\n"));
-      assert.equal(result?.text.split("ALPHA_INSTRUCTIONS").length, 2);
-      assert.equal(result?.text.split("BETA_INSTRUCTIONS").length, 2);
-      assert.include(result?.text ?? "", `References are relative to ${directory}.`);
-      assert.strictEqual(result?.images, images);
-    } finally {
-      await NodeFSP.rm(directory, { recursive: true });
-    }
-  });
+  it.each(["$", "/"])(
+    "loads every %s skill once while preserving inline prose, whitespace, and images",
+    async (prefix) => {
+      const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-skill-mentions-"));
+      try {
+        const alpha = NodePath.join(directory, "alpha.md");
+        const beta = NodePath.join(directory, "beta.md");
+        await NodeFSP.writeFile(alpha, "ALPHA_INSTRUCTIONS");
+        await NodeFSP.writeFile(beta, "BETA_INSTRUCTIONS");
+        const hook = await loadInputHook([
+          { name: "skill:alpha", source: "skill", sourceInfo: { path: alpha } },
+          { name: "skill:beta", source: "skill", sourceInfo: { path: beta } },
+        ]);
+        const text = `Please use the ${prefix}alpha philosophy，${prefix}beta。 And ${prefix}alpha.\n\`\`\`ts\n  const x = 1;\n\`\`\``;
+        const images = [{ type: "image", data: "fixture" }];
+        const result = await hook({ text, images }, { ui: { notify: assert.fail } });
+        assert.equal(result?.action, "transform");
+        assert.isTrue(result?.text.startsWith(text + "\n\n"));
+        assert.equal(result?.text.split("ALPHA_INSTRUCTIONS").length, 2);
+        assert.equal(result?.text.split("BETA_INSTRUCTIONS").length, 2);
+        assert.include(result?.text ?? "", `References are relative to ${directory}.`);
+        assert.strictEqual(result?.images, images);
+      } finally {
+        await NodeFSP.rm(directory, { recursive: true });
+      }
+    },
+  );
 
   it("leaves unknown references and native skill commands for Pi", async () => {
     const hook = await loadInputHook([
@@ -784,6 +833,134 @@ describe("Pi skill references", () => {
       "Use the formula $alpha$ here.",
     ]) {
       assert.isUndefined(await hook({ text }, { ui: { notify: assert.fail } }));
+    }
+  });
+
+  it("ignores skills inside Markdown code and preserves leading built-in commands", async () => {
+    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-skill-guards-"));
+    try {
+      const alpha = NodePath.join(directory, "alpha.md");
+      const goal = NodePath.join(directory, "goal.md");
+      await NodeFSP.writeFile(alpha, "ALPHA_BODY");
+      await NodeFSP.writeFile(goal, "GOAL_BODY");
+      const hook = await loadInputHook([
+        { name: "skill:alpha", source: "skill", sourceInfo: { path: alpha } },
+        { name: "skill:goal", source: "skill", sourceInfo: { path: goal } },
+        { name: "custom", source: "builtin", sourceInfo: { path: "/builtin" } },
+      ]);
+
+      for (const text of [
+        "```md\n/alpha\n$goal\n```",
+        "Explain this example:\n```\n/alpha",
+        "- ```md\n  /alpha\n  ```",
+        "   ```\n      ```\n/alpha",
+        "```\n> ```\n/alpha",
+        "- ```\n  x\n```\n/alpha",
+        "> ```\n> x\n```\n/alpha\n> ```\nUse /goal",
+        "1.  item\n    ```\n    /alpha\n    ```",
+        "* * *\n  ```\n  x\n     ```\nUse /goal",
+        "Pasted:\n```\nnotes\n\nUser message:\n/alpha",
+        "paragraph\n2. ```\n\n   ```\n/alpha\n   ```",
+        "Keep ` /alpha ` and `$goal` as code",
+        "/compact focus on /alpha",
+        "  \n/goal implement now",
+        "/custom /alpha",
+      ]) {
+        assert.isUndefined(await hook({ text }, { ui: { notify: assert.fail } }));
+      }
+
+      for (const inline of [
+        "Use /goal",
+        "$goal",
+        "- ```js\n  const x = 1;\n  ```\n\nUse /goal",
+        "> ```\n> /alpha\n> ```\n\nUse /goal",
+        "  ```\n  /alpha\n   ```\n\nUse /goal",
+        "1.  item\n    ```\n    /alpha\n    ```\n\nUse /goal",
+        "  ```\n  sample\n```\n\nUse /goal",
+      ]) {
+        const result = await hook({ text: inline }, { ui: { notify: assert.fail } });
+        assert.equal(result?.action, "transform");
+        assert.include(result?.text ?? "", "GOAL_BODY");
+      }
+
+      const html = await hook(
+        { text: "<div>\n```\n\n/goal\n```\n/alpha" },
+        { ui: { notify: assert.fail } },
+      );
+      assert.include(html?.text ?? "", "GOAL_BODY");
+      assert.notInclude(html?.text ?? "", "ALPHA_BODY");
+    } finally {
+      await NodeFSP.rm(directory, { recursive: true });
+    }
+  });
+  it("loads skills only with T3's signed mark for that exact prompt", async () => {
+    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-skill-marks-"));
+    try {
+      const alpha = NodePath.join(directory, "alpha.md");
+      const goal = NodePath.join(directory, "goal.md");
+      await NodeFSP.writeFile(alpha, "ALPHA_BODY");
+      await NodeFSP.writeFile(goal, "GOAL_BODY");
+      const skills = [
+        { name: "skill:alpha", source: "skill", sourceInfo: { path: alpha } },
+        { name: "skill:goal", source: "skill", sourceInfo: { path: goal } },
+      ];
+      const hook = await loadInputHook(skills);
+      const ctx = { ui: { notify: assert.fail } };
+
+      const history = "Earlier turn:\n```ts\nconst cut = 1;\n\nUser message:\n";
+      const text = `${history}Use /goal`;
+      assert.isUndefined(await hook({ text }, ctx));
+      assert.include(
+        (await hook({ text }, ctx, { start: history.length }))?.text ?? "",
+        "GOAL_BODY",
+      );
+      const mentioned = "Earlier turn: use /alpha\n\nUser message:\n";
+      assert.isUndefined(
+        await hook({ text: `${mentioned}Thanks` }, ctx, { start: mentioned.length }),
+      );
+
+      const request = "Use /alpha";
+      const noted = `${request}\n\nAttached window: "Open /goal"`;
+      const fromRequest = await hook({ text: noted }, ctx, { end: request.length });
+      assert.include(fromRequest?.text ?? "", "ALPHA_BODY");
+      assert.notInclude(fromRequest?.text ?? "", "GOAL_BODY");
+      assert.include((await hook.raw({ text: noted }, ctx))?.text ?? "", "ALPHA_BODY");
+
+      assert.isUndefined(await hook.raw({ text: "Use /goal" }, ctx));
+      const stretched = JSON.parse(
+        piRequestMark(REQUEST_MARK_KEY, noted, 0, request.length).contents,
+      ) as { end: number };
+      stretched.end = noted.length;
+      for (const [target, contents] of [
+        ["Use /goal", piRequestMark("another-key", "Use /goal").contents],
+        ["Use /goal", piRequestMark(REQUEST_MARK_KEY, "Use /goal!").contents],
+        ["Use /goal", "not json"],
+        [noted, JSON.stringify(stretched)],
+      ] as const) {
+        await hook.mark(target, {}, contents);
+        assert.isUndefined(await hook.raw({ text: target }, ctx));
+      }
+
+      await hook.mark("First /alpha");
+      await hook.mark("Second /goal");
+      assert.include((await hook.raw({ text: "Second /goal" }, ctx))?.text ?? "", "GOAL_BODY");
+      const first = await hook.raw({ text: "First /alpha" }, ctx);
+      assert.include(first?.text ?? "", "ALPHA_BODY");
+      assert.notInclude(first?.text ?? "", "GOAL_BODY");
+
+      await hook.mark("Use /goal");
+      assert.isUndefined(await hook.raw({ text: "Use /goal", source: "extension" }, ctx));
+      assert.include((await hook.raw({ text: "Use /goal" }, ctx))?.text ?? "", "GOAL_BODY");
+
+      const keyless = await loadInputHook(skills, { env: {} });
+      assert.isUndefined(await keyless({ text: "Use /goal" }, ctx));
+
+      const rerun = await loadInputHook(skills, { reruns: 1 });
+      assert.notProperty(rerun.env, T3_PI_REQUEST_MARK_KEY_ENV);
+      assert.notProperty(rerun.env, T3_PI_REQUEST_MARK_DIR_ENV);
+      assert.include((await rerun({ text: "Use /goal" }, ctx))?.text ?? "", "GOAL_BODY");
+    } finally {
+      await NodeFSP.rm(directory, { recursive: true });
     }
   });
 });

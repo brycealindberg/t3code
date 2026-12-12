@@ -46,6 +46,7 @@ import type { ComposerEditorProps, ComposerEditorSelection } from "./T3ComposerE
 
 const NATIVE_MODULE_NAME = "T3ComposerEditor";
 const EMPTY_SKILLS: NonNullable<ComposerEditorProps["skills"]> = [];
+const EMPTY_SLASH_COMMANDS: NonNullable<ComposerEditorProps["slashCommands"]> = [];
 const EMPTY_MODELS: NonNullable<ComposerEditorProps["models"]> = [];
 const NO_RESET = () => 0;
 
@@ -142,6 +143,7 @@ function settleViewCommand(command: Promise<void> | undefined): void {
 export function ComposerEditor({
   ref,
   skills = EMPTY_SKILLS,
+  slashCommands = EMPTY_SLASH_COMMANDS,
   models = EMPTY_MODELS,
   selection,
   style,
@@ -192,8 +194,15 @@ export function ComposerEditor({
   const { modelsBySource, modelTokens } = useComposerModelTokens(props.value, models);
   const chipTextColor = createNativeComposerTheme(theme).text;
   const tokensJson = useMemo(() => {
+    const editorTokens = composerContextEditorTokens(
+      props.value,
+      tokens,
+      skillLabels,
+      modelTokens,
+      slashCommands,
+    );
     return JSON.stringify(
-      composerContextEditorTokens(props.value, tokens, skillLabels, modelTokens).map((token) => {
+      editorTokens.map((token) => {
         const model = token.type === "model" ? modelsBySource.get(token.source) : undefined;
         const record =
           token.type === "context"
@@ -238,6 +247,7 @@ export function ComposerEditor({
     tokens,
     props.context,
     skillLabels,
+    slashCommands,
     modelsBySource,
     modelTokens,
     theme,

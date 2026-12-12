@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 
 import {
   buildClaudeCapabilitiesProbeQueryOptions,
+  probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
 } from "./ClaudeProvider.ts";
 
@@ -96,5 +97,44 @@ it.effect("keeps slash commands whose argument hint Claude Code sends as an arra
       ["compact", "review", "mem:backup-setup"],
     );
     assert.strictEqual(snapshot.slashCommandsPending, false);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("preserves builtin and alias metadata across slash command deduplication", () =>
+  Effect.gen(function* () {
+    const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+      () =>
+        ({
+          initializationResult: async () => ({
+            account: { email: "dev@example.test", subscriptionType: "pro", tokenSource: "oauth" },
+            commands: [
+              { name: "review", description: "Review changes", argumentHint: "[path]" },
+              { name: "status", description: "Skill status", argumentHint: "" },
+              {
+                name: "status",
+                description: "Native status",
+                argumentHint: "",
+                builtin: true,
+                aliases: ["st"],
+              },
+            ],
+            models: [{ value: "gateway/claude-relay", displayName: "Relay", description: "" }],
+          }),
+          close: () => undefined,
+        }) as unknown as ReturnType<typeof ClaudeSdk.query>,
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+    const fileSystem = yield* FileSystem.FileSystem;
+    const workspace = yield* fileSystem.makeTempDirectoryScoped();
+    const capabilities = yield* probeClaudeCapabilities(
+      yield* decodeClaudeSettings({ binaryPath: "claude" }),
+      { PATH: hostPath, HOME: workspace },
+      workspace,
+      false,
+    );
+    assert.deepEqual(capabilities.slashCommands, [
+      { name: "review", description: "Review changes", input: { hint: "[path]" } },
+      { name: "status", description: "Native status", builtin: true, aliases: ["st"] },
+    ]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

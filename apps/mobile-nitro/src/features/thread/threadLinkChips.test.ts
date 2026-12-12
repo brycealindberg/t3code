@@ -95,20 +95,35 @@ describe("mention links", () => {
 
   it("recognises only the skills and models a message names", () => {
     const pattern = new RegExp(mentionLinkPattern(skills, models)!, "u");
+    expect(pattern.exec("run /review now")?.[0]).toBe("/review");
     expect(pattern.exec("run $review now")?.[0]).toBe("$review");
     expect(pattern.exec("ask model:codex/gpt-6.")?.[0]).toBe("model:codex/gpt-6");
-    expect(pattern.test("$reviewer and $$review and xmodel:codex/gpt-6")).toBe(false);
+    expect(
+      pattern.test(
+        "$reviewer and $$review and /review/file and https://example.com/review and xmodel:codex/gpt-6",
+      ),
+    ).toBe(false);
     expect(mentionedSkills("echo $HOME", skills)).toEqual([]);
     expect(mentionLinksJson([], [], mentionLook)).toBe("");
+    const parsed = JSON.parse(mentionLinksJson(skills, models, mentionLook)) as Array<{
+      url?: string;
+      pattern?: string;
+      icon?: string;
+      pill?: { label: string };
+    }>;
+    expect(parsed.find((entry) => entry.url === "/review")?.pattern).toBe("^[/\\p{Sc}]review$");
+    expect(parsed.find((entry) => entry.url === "$review")?.pill?.label).toBe("Review");
   });
 
   it("names what a mention's URL opens", () => {
-    expect(mentionLinkTarget("$review", skills, models)).toEqual({
-      kind: "skill",
-      name: "review",
-      title: "Review",
-      instructionsPath: "/skills/review/SKILL.md",
-    });
+    for (const source of ["/review", "$review"]) {
+      expect(mentionLinkTarget(source, skills, models)).toEqual({
+        kind: "skill",
+        name: "review",
+        title: "Review",
+        instructionsPath: "/skills/review/SKILL.md",
+      });
+    }
     expect(mentionLinkTarget("model:codex/gpt-6", skills, models)).toEqual({
       kind: "model",
       title: "GPT-6",

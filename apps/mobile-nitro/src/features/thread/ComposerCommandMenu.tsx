@@ -52,6 +52,7 @@ import {
   type ComposerTrigger,
   type ComposerTriggerKind,
   serializeComposerFileLink,
+  skillInsertionToken,
 } from "@t3tools/shared/composerTrigger";
 import { sanitizeComposerContextLabel } from "@t3tools/shared/composerContextReferences";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
@@ -257,6 +258,7 @@ const PULL_REQUEST_STATE_LABELS = {
 /** `/`: apps/mobile's T3 and provider commands, then skills. */
 function slashItems(input: {
   readonly trigger: ComposerTrigger;
+  readonly atMessageStart: boolean;
   readonly provider: ServerProvider | null;
   readonly cwd: string | null;
   readonly hasThread: boolean;
@@ -276,7 +278,13 @@ function slashItems(input: {
       ]
     : [];
   const skills = input.provider ? resolveProviderSkillsForCwd(input.provider, input.cwd) : [];
-  const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
+  const slashCommands = input.provider
+    ? resolveProviderSlashCommandsForCwd(input.provider, input.cwd)
+    : [];
+  const visibleSkills = getProviderSkillsForSlashMenu(skills, true, {
+    atMessageStart: input.atMessageStart,
+    slashCommands,
+  });
   const local = (command: "side" | "btw" | "clear" | "usage", description: string) => {
     if (command.includes(query)) {
       items.push({
@@ -289,18 +297,15 @@ function slashItems(input: {
     }
   };
   // Providers expand commands only at the start of a message, and T3's own run only there too.
-  if (input.trigger.rangeStart === 0 && input.local.sideChatUnavailableReason === null) {
+  if (input.atMessageStart && input.local.sideChatUnavailableReason === null) {
     local("side", resolve(msg("Ask a side question in a new side chat")));
     local("btw", resolve(msg("Same as /side")));
   }
-  if (input.trigger.rangeStart === 0 && input.local.offersFreshSession) {
+  if (input.atMessageStart && input.local.offersFreshSession) {
     local("clear", resolve(msg("Start a fresh session")));
   }
-  if (input.trigger.rangeStart === 0 && input.provider) {
-    const commands = getProviderSlashCommandsForSlashMenu(
-      resolveProviderSlashCommandsForCwd(input.provider, input.cwd),
-      visibleSkills,
-    );
+  if (input.atMessageStart && input.provider) {
+    const commands = getProviderSlashCommandsForSlashMenu(slashCommands, visibleSkills);
     for (const command of commands) {
       if (!command.name.toLowerCase().includes(query)) continue;
       if (command.name === "clear" && input.local.offersFreshSession) continue;
@@ -328,7 +333,7 @@ function slashItems(input: {
       return score === null ? [] : [{ skill, score }];
     })
     .sort((left, right) => left.score - right.score)
-    .map(({ skill }) => skillItem(skill, `skill:${skill.name}`));
+    .map(({ skill }) => skillItem(skill, `/${skill.name}`));
   return [...items, ...ranked];
 }
 
@@ -434,7 +439,10 @@ function modelItems(
   }));
 }
 
-function replacementFor(item: CommandItem): string {
+function replacementFor(
+  item: CommandItem,
+  slashCommands: ReadonlyArray<ServerProviderSlashCommand>,
+): string {
   switch (item.type) {
     case "command":
       return item.command === "side" || item.command === "btw" ? `/${item.command} ` : "";
@@ -445,7 +453,7 @@ function replacementFor(item: CommandItem): string {
     case "path":
       return `${serializeComposerFileLink(item.path)} `;
     case "skill":
-      return `$${item.skill.name} `;
+      return `${skillInsertionToken(item.skill.name, slashCommands)} `;
     case "provider-slash-command":
       return `/${item.command.name} `;
     case "model":
@@ -645,7 +653,7 @@ function Row(props: {
             numberOfLines={1}
             iosRenderer="label"
           >
-            skill:
+            /
           </Text>
           <Text
             fontSize={16}
@@ -689,6 +697,7 @@ function MenuPopover(props: {
   readonly threadRef: ScopedThreadRef;
   readonly draftKey: string;
   readonly trigger: ComposerTrigger;
+  readonly atMessageStart: boolean;
   readonly provider: ServerProvider | null;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly options: ReadonlyArray<ModelOption>;
@@ -760,6 +769,7 @@ function MenuPopover(props: {
     trigger.kind === "slash-command"
       ? slashItems({
           trigger,
+          atMessageStart: props.atMessageStart,
           provider: props.provider,
           cwd: props.cwd,
           hasThread: props.hasThread,
@@ -874,7 +884,13 @@ function MenuPopover(props: {
       default:
         break;
     }
-    props.onEdit(trigger, replacementFor(item));
+    props.onEdit(
+      trigger,
+      replacementFor(
+        item,
+        props.provider ? resolveProviderSlashCommandsForCwd(props.provider, props.cwd) : [],
+      ),
+    );
     if (item.type === "model-picker") openModelPicker(props.threadRef);
     if (item.type === "command" && item.command === "clear") {
       setFreshSessionPending(props.draftKey, true);
@@ -970,6 +986,7 @@ export const ComposerCommandMenu = memo(
     readonly draftKey: string;
     /** Null hides the popover. */
     readonly trigger: ComposerTrigger | null;
+    readonly atMessageStart: boolean;
     /** Whether the composer is an existing thread's rather than a new-thread draft's. */
     readonly hasThread: boolean;
     /** Must keep its identity across renders. */
@@ -993,6 +1010,7 @@ export const ComposerCommandMenu = memo(
         threadRef={props.threadRef}
         draftKey={props.draftKey}
         trigger={props.trigger}
+        atMessageStart={props.atMessageStart}
         provider={provider}
         providers={providers}
         options={picks.options}
@@ -1008,6 +1026,7 @@ export const ComposerCommandMenu = memo(
   },
   (previous, next) =>
     previous.trigger === next.trigger &&
+    previous.atMessageStart === next.atMessageStart &&
     previous.hasThread === next.hasThread &&
     previous.onEdit === next.onEdit &&
     previous.draftKey === next.draftKey &&

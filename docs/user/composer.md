@@ -165,10 +165,12 @@ If you stop the agent or the server restarts, queued messages pause in order. Cl
 
 ## Commands and skills
 
-Type `/` for commands or `$` for skills from the selected environment and provider.
+Type `/` for commands and skills from the selected environment and provider. Select a skill to insert `/skill-name`; you can also type it directly. Existing `$skill-name` mentions still work.
 
-- Skills also appear in the `/` menu unless you disable **Settings → Chat → Show skills in slash menu** (under Advanced).
-- Provider commands must start the message; T3 Code commands (like `/model`) and `$` skills work on any line.
+- Skills appear in the `/` menu unless you disable **Settings → Chat → Show skills in slash menu** (under Advanced).
+- Provider commands must start the message; T3 Code commands (like `/model`) and skills work on any line.
+- Built-in commands take precedence over skills with the same name. To invoke such a skill, put it within a prompt, such as `Use /goal`.
+- Skill invocations keep conversation context and follow the same queue or steering behavior as ordinary prompts.
 - `/compact` reduces context usage when supported by the provider.
 - `/clear` starts a fresh provider session in the same thread (earlier messages and diffs stay visible above a **New session** divider).
 - After adding or changing skills, plugins, or MCP servers, run **Restart agent session** from the command palette so your next message picks up the new config.

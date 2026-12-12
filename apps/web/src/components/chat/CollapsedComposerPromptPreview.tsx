@@ -1,6 +1,11 @@
 import { isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSkills";
-import type { ServerProviderSkill } from "@t3tools/contracts";
+import type { ServerProviderSkill, ServerProviderSlashCommand } from "@t3tools/contracts";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
+import {
+  markdownCodeRanges,
+  overlapsMarkdownCodeRange,
+} from "@t3tools/shared/composerContextReferences";
+import { isLeadingBuiltinSlashToken } from "@t3tools/shared/composerTrigger";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import { fileDisplayName } from "@t3tools/shared/path";
 import {
@@ -61,13 +66,25 @@ function resolvedContextRecord(
 export function CollapsedComposerPromptPreview(props: {
   prompt: string;
   skills: ReadonlyArray<ServerProviderSkill>;
+  slashCommands?:
+    | ReadonlyArray<Pick<ServerProviderSlashCommand, "name" | "builtin" | "aliases">>
+    | undefined;
   contextRecords: ComposerDraftContextRecords;
   theme: Theme;
 }) {
+  const codeRanges = markdownCodeRanges(props.prompt, true, true);
   let offset = 0;
   return splitPromptIntoComposerSegments(props.prompt).map((segment) => {
     const key = offset;
-    offset += segment.type === "text" ? segment.text.length : segment.source.length;
+    const length = segment.type === "text" ? segment.text.length : segment.source.length;
+    offset += length;
+    if (
+      segment.type !== "text" &&
+      segment.type !== "model" &&
+      overlapsMarkdownCodeRange(codeRanges, key, key + length)
+    ) {
+      return segment.source;
+    }
     switch (segment.type) {
       case "text":
         return segment.text;
@@ -111,6 +128,17 @@ export function CollapsedComposerPromptPreview(props: {
         );
       }
       case "skill": {
+        if (
+          isLeadingBuiltinSlashToken(
+            props.prompt,
+            key,
+            segment.name,
+            segment.source,
+            props.slashCommands,
+          )
+        ) {
+          return segment.source;
+        }
         const skill = props.skills.find(
           (candidate) => candidate.name === segment.name && isProviderSkillUserInvocable(candidate),
         );

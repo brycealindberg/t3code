@@ -68,7 +68,7 @@ import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
+import { serializeComposerFileLink, skillInsertionToken } from "@t3tools/shared/composerTrigger";
 import {
   canFallbackLocalFileToPath,
   type FolderDropTarget,
@@ -1412,6 +1412,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     emptyState: composerMenuEmptyState,
   } = useComposerMenuItems({
     composerTrigger,
+    prompt,
     environmentId,
     linkedEnvironments,
     gitCwd,
@@ -2440,7 +2441,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     if (item.type === "skill") {
-      const replacement = `$${item.skill.name} `;
+      const replacement = `${skillInsertionToken(item.skill.name, selectedProviderSlashCommands)} `;
       const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
         snapshot.value,
         trigger.rangeEnd,
@@ -4481,6 +4482,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     <CollapsedComposerPromptPreview
                       prompt={prompt}
                       skills={selectedProviderSkills}
+                      slashCommands={selectedProviderSlashCommands}
                       contextRecords={composerContextRecords}
                       theme={resolvedTheme}
                     />
@@ -4664,6 +4666,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     buildContextClipboardFragment={buildContextClipboardFragmentStable}
                     importContextFragment={importContextFragmentStable}
                     skills={selectedProviderSkills}
+                    slashCommands={selectedProviderSlashCommands}
                     className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
                     onChange={onPromptChangeStable}
                     onCommandKeyDown={onComposerCommandKeyStable}

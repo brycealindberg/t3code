@@ -30,6 +30,7 @@ import {
   isUnchangedSinceRemovedWrite,
 } from "./claudeAutoMemoryRollback.ts";
 
+import { providerRequestEnd } from "@t3tools/shared/composerContextReferences";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { pastedUrl } from "@t3tools/shared/oauthCallback";
@@ -64,6 +65,7 @@ import {
   type PermissionUpdate,
   type Query as ClaudeQuery,
   type Settings as ClaudeSdkSettings,
+  type SlashCommand as ClaudeSlashCommand,
   type SpawnOptions as ClaudeSpawnOptions,
   type SpawnedProcess as ClaudeSpawnedProcess,
   type SDKAssistantMessage,
@@ -866,6 +868,10 @@ export interface ClaudeAgentSdkQueryOpenInput {
 
 export interface ClaudeAgentSdkQuerySession {
   readonly messages: Stream.Stream<SDKMessage, ClaudeAgentSdkQueryRunnerError>;
+  readonly slashCommands?: Effect.Effect<
+    ReadonlyArray<ClaudeSlashCommand>,
+    ClaudeAgentSdkQueryRunnerError
+  >;
   readonly offer: (
     message: SDKUserMessage,
     onQueued?: () => void,
@@ -2173,6 +2179,21 @@ export const layerQueryRunner: Layer.Layer<
               payload: message,
             }),
           ),
+        ),
+        slashCommands: Effect.tryPromise({
+          try: () => queryRuntime.supportedCommands(),
+          catch: (cause) => queryRunnerError(cause, "supportedCommands"),
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: CLAUDE_BOOT_TIMEOUT,
+            orElse: () =>
+              Effect.fail(
+                queryRunnerError(
+                  new Error("Timed out waiting for Claude's supported commands."),
+                  "supportedCommands",
+                ),
+              ),
+          }),
         ),
         offer: (message, onQueued) =>
           Effect.uninterruptibleMask((restore) =>
@@ -3545,6 +3566,7 @@ export function makeClaudeUserMessage(input: {
   readonly text: string;
   readonly priority?: SDKUserMessage["priority"];
   readonly skills?: ReadonlyMap<string, ClaudeSkillTarget>;
+  readonly commands?: ReadonlyArray<Pick<ClaudeSlashCommand, "name" | "builtin" | "aliases">>;
   readonly skillMentionsFrom?: number;
   readonly uuid?: SDKUserMessage["uuid"];
 }): SDKUserMessage {
@@ -3553,7 +3575,7 @@ export function makeClaudeUserMessage(input: {
   const dispatch =
     input.skills === undefined
       ? undefined
-      : planClaudeSkillDispatch(input.text, input.skills, input.skillMentionsFrom);
+      : planClaudeSkillDispatch(input.text, input.skills, input.skillMentionsFrom, input.commands);
   // Claude runs `/goal` only when it opens the prompt, so a goal stays one block.
   const isGoalCommand = parseGoalCommand({ text: input.text }) !== null;
   return {
@@ -3782,12 +3804,14 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
   readonly fileSystem: FileSystem.FileSystem;
   readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
   readonly skills?: ReadonlyMap<string, ClaudeSkillTarget>;
+  readonly commands?: ReadonlyArray<Pick<ClaudeSlashCommand, "name" | "builtin" | "aliases">>;
   readonly skillMentionsFrom?: number;
 }) {
   if (input.attachments.length === 0) {
     const message = makeClaudeUserMessage({
       text: input.text,
       ...(input.skills === undefined ? {} : { skills: input.skills }),
+      ...(input.commands === undefined ? {} : { commands: input.commands }),
       ...(input.skillMentionsFrom === undefined
         ? {}
         : { skillMentionsFrom: input.skillMentionsFrom }),
@@ -3814,7 +3838,13 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
   const dispatch =
     input.skills === undefined
       ? undefined
-      : planClaudeSkillDispatch(textWithAttachmentPaths, input.skills, input.skillMentionsFrom);
+      : planClaudeSkillDispatch(
+          textWithAttachmentPaths,
+          input.skills,
+          input.skillMentionsFrom,
+          input.commands,
+          providerRequestEnd(input.text, input.skillMentionsFrom ?? 0),
+        );
   const content: Array<ClaudeUserContentBlock> = [];
   // Base64 adds a third to the payload. Leave room below Anthropic's 32 MB
   // request limit for text, instructions, and SDK framing. The SDK does not
@@ -6808,7 +6838,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   // The skills each running turn loaded at its start, so promotion can check a message without disk I/O.
   const runningTurnSkills = new Map<
     string,
-    { readonly providerTurnId: string; readonly skills: ReadonlyMap<string, ClaudeSkillTarget> }
+    {
+      readonly providerTurnId: string;
+      readonly skills: ReadonlyMap<string, ClaudeSkillTarget>;
+      readonly commands?: ReadonlyArray<ClaudeSlashCommand>;
+    }
   >();
 
   // Outlives sessions: idle release reopens one every few minutes. A connected server is forgotten,
@@ -6835,10 +6869,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
       readonly text: string;
       readonly providerThreadId: string;
     }) {
-      const skills = runningTurnSkills.get(providerThreadId)?.skills;
-      return Effect.succeed(
-        skills !== undefined && planClaudeSkillDispatch(text, skills) !== undefined,
-      );
+      const entry = runningTurnSkills.get(providerThreadId);
+      const dispatch =
+        entry === undefined
+          ? undefined
+          : planClaudeSkillDispatch(text, entry.skills, 0, entry.commands);
+      return Effect.succeed(dispatch !== undefined && dispatch.commandText.startsWith("/"));
     }),
     openSession: Effect.fn("ClaudeAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
@@ -15609,7 +15645,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               promptUuid !== null &&
               !turnInput.resume &&
               (turnInput.message.attachments.length > 0 ||
-                hasClaudeSkillMention(turnInput.message.text));
+                hasClaudeSkillMention(turnInput.message.text, turnInput.inlineContextLength));
             const [skills, queryPolicy] = yield* Effect.all(
               [
                 needsSkillsBeforeMessage ? loadTurnSkills : Effect.undefined,
@@ -15617,6 +15653,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ],
               { concurrency: "unbounded" },
             );
+            const [querySession] = yield* Effect.all(
+              [
+                openQuery(turnInput, nativeThreadId, queryPolicy),
+                promptUuid !== null && !needsSkillsBeforeMessage ? loadTurnSkills : Effect.void,
+              ],
+              { concurrency: "unbounded" },
+            );
+            const commands = yield* querySession.query.slashCommands ?? Effect.succeed([]);
+            const cachedSkills = runningTurnSkills.get(turnInput.providerThread.id);
+            if (cachedSkills?.providerTurnId === providerTurnId) {
+              runningTurnSkills.set(turnInput.providerThread.id, { ...cachedSkills, commands });
+            }
             const pdfReservation = yield* reserveClaudePdfBudget(
               pdfBudgets.get(nativeThreadId)!,
               persistAttachmentBudget(nativeThreadId),
@@ -15657,6 +15705,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       fileSystem,
                       pdfReservation,
                       ...(skills === undefined ? {} : { skills }),
+                      commands,
                       uuid: promptUuid,
                     }).pipe(
                       Effect.map((message) => {
@@ -15671,13 +15720,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                       Effect.provideService(Path.Path, path),
                     );
-            const [querySession] = yield* Effect.all(
-              [
-                openQuery(turnInput, nativeThreadId, queryPolicy),
-                promptUuid !== null && !needsSkillsBeforeMessage ? loadTurnSkills : Effect.void,
-              ],
-              { concurrency: "unbounded" },
-            );
             yield* applySessionTitle(
               querySession.query,
               querySession.nativeThreadId,
@@ -16242,9 +16284,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
+            let steerSkills: ReadonlyMap<string, ClaudeSkillTarget> | undefined;
+            let steerCommands: ReadonlyArray<ClaudeSlashCommand> | undefined;
             if (hasClaudeSkillMention(turnInput.message.text)) {
-              const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
-              if (planClaudeSkillDispatch(turnInput.message.text, skills) !== undefined) {
+              steerSkills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
+              steerCommands = yield* existing.query.slashCommands ?? Effect.succeed([]);
+              const dispatch = planClaudeSkillDispatch(
+                turnInput.message.text,
+                steerSkills,
+                0,
+                steerCommands,
+              );
+              if (dispatch !== undefined && dispatch.commandText.startsWith("/")) {
                 return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                   driver: CLAUDE_PROVIDER,
                   providerThreadId: turnInput.providerThread.id,
@@ -16304,6 +16355,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               attachmentsDir,
               fileSystem,
               pdfReservation,
+              skills:
+                steerSkills ?? (yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd)),
+              commands:
+                steerCommands ?? (yield* existing.query.slashCommands ?? Effect.succeed([])),
             }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.provideService(Path.Path, path),

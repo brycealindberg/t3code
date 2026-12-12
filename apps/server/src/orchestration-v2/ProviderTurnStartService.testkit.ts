@@ -29,6 +29,7 @@ export const layerNoTaskFolders = Layer.mock(TaskFolders.TaskFolders)({
 });
 
 export const layer = Layer.mergeAll(
+  Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
     runForThread: () => Effect.succeed({ status: "no-script" }),
   }),
@@ -39,6 +40,7 @@ export const layer = Layer.mergeAll(
   }),
   Layer.mock(ProjectService.ProjectService)({
     getById: () => Effect.succeedNone,
+    getShell: () => Effect.succeedNone,
   }),
 );
 

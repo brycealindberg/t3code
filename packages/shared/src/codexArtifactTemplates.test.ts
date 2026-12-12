@@ -46,11 +46,33 @@ describe("resolveCodexArtifactTemplate", () => {
 });
 
 describe("appendCodexArtifactTemplateUsePrompt", () => {
-  const prompt = "Create a document using this $artifact-template-hello-world about…";
+  const prompt = "Create a document using this /artifact-template-hello-world about…";
+  const legacyPrompt = "Create a document using this $artifact-template-hello-world about…";
 
   it("preserves existing draft text", () => {
     expect(appendCodexArtifactTemplateUsePrompt("Write about otters", HELLO_WORLD_TEMPLATE)).toBe(
       `Write about otters ${prompt}`,
     );
   });
+
+  it.each([
+    prompt,
+    `${prompt}\n`,
+    `Notes\n\n${prompt}`,
+    legacyPrompt,
+    `${legacyPrompt}\n`,
+    `Notes\n\n${legacyPrompt}`,
+  ])("does not append the same final prompt twice: %s", (draft) => {
+    expect(appendCodexArtifactTemplateUsePrompt(draft, HELLO_WORLD_TEMPLATE)).toBe(draft);
+  });
+
+  it.each([prompt, legacyPrompt])(
+    "does not mistake %s within text for a final prompt",
+    (source) => {
+      const draft = `${source}\nAdditional instructions`;
+      expect(appendCodexArtifactTemplateUsePrompt(draft, HELLO_WORLD_TEMPLATE)).toBe(
+        `${draft} ${prompt}`,
+      );
+    },
+  );
 });

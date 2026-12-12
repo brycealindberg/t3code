@@ -1,5 +1,8 @@
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
+import { providerSlashCommandCatalog } from "@t3tools/shared/composerTrigger";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { resolveSlashCommandCatalog } from "../provider/skillCommandCatalog.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { matchesPinnedThread } from "./pinnedModelSelection.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -20,6 +23,7 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  type ProviderInstanceId,
   isDeliveredProviderTurn,
   parseGoalCommand,
   RunId,
@@ -414,6 +418,7 @@ export const layer: Layer.Layer<
   | ProjectService.ProjectService
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
   | ProviderAuthService.ProviderAuthService
+  | ProviderRegistry.ProviderRegistry
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
@@ -433,6 +438,7 @@ export const layer: Layer.Layer<
     const projects = yield* ProjectService.ProjectService;
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
+    const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
@@ -712,6 +718,42 @@ export const layer: Layer.Layer<
         return;
       }
       captureStartingRun(run);
+      const catalogCwd =
+        projection.thread.worktreePath ??
+        Option.getOrUndefined(yield* projects.getShell(projection.thread.projectId))?.workspaceRoot;
+      const runsByMessage = new Map(
+        projection.runs.map((source) => [source.userMessageId, source]),
+      );
+      const historicalSlashTexts = new Map<ProviderInstanceId, string[]>();
+      for (const candidate of projection.messages) {
+        const instanceId = runsByMessage.get(candidate.id)?.modelSelection?.instanceId;
+        if (instanceId && candidate.role === "user" && candidate.text.trimStart().startsWith("/")) {
+          const texts = historicalSlashTexts.get(instanceId) ?? [];
+          texts.push(candidate.text);
+          historicalSlashTexts.set(instanceId, texts);
+        }
+      }
+      for (const [instanceId, texts] of historicalSlashTexts) {
+        yield* resolveSlashCommandCatalog(
+          providerRegistry,
+          texts,
+          instanceId,
+          catalogCwd,
+          catalogCwd ? () => projects.workspaceScanDirectory(catalogCwd) : undefined,
+        );
+      }
+      const providers = yield* providerRegistry.getProviders;
+      const isHistoricalSlashCommand = (
+        candidate: OrchestrationV2ThreadProjection["messages"][number],
+      ) => {
+        const instanceId = runsByMessage.get(candidate.id)?.modelSelection?.instanceId;
+        return isSlashCommandMessage(
+          candidate,
+          instanceId === undefined
+            ? undefined
+            : providerSlashCommandCatalog(providers, instanceId, catalogCwd),
+        );
+      };
       if (!matchesPinnedThread(run, projection.thread)) {
         return yield* new ProviderTurnStartError({
           runId,
@@ -759,7 +801,7 @@ export const layer: Layer.Layer<
         projection.providerTurns.filter(isDeliveredProviderTurn).map((turn) => turn.runAttemptId),
       );
       const slashCommandMessageIds = new Set(
-        projection.messages.filter(isSlashCommandMessage).map((candidate) => candidate.id),
+        projection.messages.filter(isHistoricalSlashCommand).map((candidate) => candidate.id),
       );
       const keptAcceptedRunsAfter = (ordinal: number) => {
         const deliveredRunIds = new Set(
@@ -1479,7 +1521,18 @@ export const layer: Layer.Layer<
           records: providerMessage.context?.records ?? [],
         }),
       );
-      const slashCommand = isSlashCommandMessage(providerMessage);
+      const slashCommand = isSlashCommandMessage(
+        providerMessage,
+        yield* resolveSlashCommandCatalog(
+          providerRegistry,
+          providerMessage.text,
+          run.modelSelection.instanceId,
+          resolvedRuntimePolicy.cwd,
+          resolvedRuntimePolicy.cwd
+            ? () => projects.workspaceScanDirectory(resolvedRuntimePolicy.cwd!)
+            : undefined,
+        ),
+      );
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
@@ -1500,7 +1553,7 @@ export const layer: Layer.Layer<
       let compactionMessageIdSet: ReadonlySet<string> | undefined;
       const compactionMessageIds = () =>
         (compactionMessageIdSet ??= new Set(
-          projection.messages.filter(isSlashCommandMessage).map((candidate) => candidate.id),
+          projection.messages.filter(isHistoricalSlashCommand).map((candidate) => candidate.id),
         ));
       const restartCancelledWork = pendingRestartCancelledBackgroundWork({
         runs: projection.runs,
@@ -1744,7 +1797,7 @@ export const layer: Layer.Layer<
             const source = runsById.get(attempt.runId);
             if (source === undefined) continue;
             const message = messagesById.get(source.userMessageId);
-            if (message !== undefined && isSlashCommandMessage(message)) continue;
+            if (message !== undefined && isHistoricalSlashCommand(message)) continue;
             lastPromptOrdinal = Math.max(lastPromptOrdinal, source.ordinal);
           }
           const attachments = missedHistory.flatMap((item) =>

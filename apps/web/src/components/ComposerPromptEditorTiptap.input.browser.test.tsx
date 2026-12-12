@@ -7,7 +7,7 @@ import {
   useRetainedContextPayloads,
 } from "./chat/composerContextUndo";
 
-import { type ServerProviderSkill } from "@t3tools/contracts";
+import { type ServerProviderSkill, type ServerProviderSlashCommand } from "@t3tools/contracts";
 import type { Editor } from "@tiptap/core";
 import { createElement, createRef, useEffect, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -47,10 +47,23 @@ const babysit: ServerProviderSkill = {
   enabled: true,
 };
 
+const goalSkill: ServerProviderSkill = {
+  name: "goal",
+  path: "/skills/goal/SKILL.md",
+  enabled: true,
+};
+
+const costSkill: ServerProviderSkill = {
+  name: "cost",
+  path: "/skills/cost/SKILL.md",
+  enabled: true,
+};
+
 function Composer({
   value,
   richTextEnabled,
   skills,
+  slashCommands,
   onChange,
   onCommandKeyDown = () => false,
   importContextFragment,
@@ -63,6 +76,7 @@ function Composer({
   value: string;
   richTextEnabled: boolean;
   skills: ReadonlyArray<ServerProviderSkill>;
+  slashCommands?: ReadonlyArray<ServerProviderSlashCommand> | undefined;
   onChange?: ComposerPromptEditorProps["onChange"] | undefined;
   onCommandKeyDown?: ComposerPromptEditorProps["onCommandKeyDown"] | undefined;
   importContextFragment?: ComposerPromptEditorProps["importContextFragment"];
@@ -81,6 +95,7 @@ function Composer({
       richTextEnabled={richTextEnabled}
       contextRecords={new Map()}
       skills={skills}
+      slashCommands={slashCommands}
       disabled={disabled}
       placeholder={placeholder}
       placeholderSuffix={placeholderSuffix}
@@ -102,12 +117,14 @@ function composer(
   skills: ReadonlyArray<ServerProviderSkill> = [],
   onChange?: ComposerPromptEditorProps["onChange"],
   onCommandKeyDown?: ComposerPromptEditorProps["onCommandKeyDown"],
+  slashCommands?: ReadonlyArray<ServerProviderSlashCommand>,
 ) {
   return (
     <Composer
       value={value}
       richTextEnabled={richTextEnabled}
       skills={skills}
+      slashCommands={slashCommands}
       onChange={onChange}
       onCommandKeyDown={onCommandKeyDown}
     />
@@ -345,6 +362,79 @@ it("keeps unknown dollar names editable when restoring and pasting a draft", asy
   });
   expect(editor.state.doc.textContent).toBe(value.replace("$babysit", ""));
   expect(serializeEditorDoc(editor.state.doc).value).toBe(value);
+});
+
+it("keeps typed slash skills through editing, copying, and undo", async () => {
+  await using screen = await mountEditor("", true, [babysit]);
+  const { editor } = screen;
+  const value = "Use /babysit then /compact and /babysit/file ";
+  await userEvent.type(screen.getByRole("textbox"), value);
+  await expect.element(screen.getByText("babysit", { exact: true })).toBeVisible();
+  await screen.getByRole("textbox").screenshot();
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(value);
+  expect(editor.state.doc.textContent).toBe(value.replace("/babysit ", " "));
+  const clipboardData = new DataTransfer();
+  await act(async () => {
+    editor.commands.selectAll();
+    editor.view.dom.dispatchEvent(
+      new ClipboardEvent("copy", { clipboardData, cancelable: true, bubbles: true }),
+    );
+  });
+  expect(clipboardData.getData("text/plain")).toBe(value);
+  await act(async () => {
+    editor.commands.deleteSelection();
+    editor.commands.undo();
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(value);
+});
+
+it("does not chipify leading built-in slash commands while chipping inline, $skill, and un-chipping on prefix delete or command refresh", async () => {
+  await using leadingScreen = await mountEditor("", true, [goalSkill, costSkill]);
+  await userEvent.type(leadingScreen.getByRole("textbox"), "/goal ");
+  expect(serializeEditorDoc(leadingScreen.editor.state.doc).value).toBe("/goal ");
+  expect(leadingScreen.editor.state.doc.textContent).toBe("/goal ");
+
+  await using legacyScreen = await mountEditor("", true, [goalSkill]);
+  await act(async () => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "$goal");
+    legacyScreen.editor.view.dom.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData, cancelable: true }),
+    );
+  });
+  await expect.element(legacyScreen.getByText("goal", { exact: true })).toBeVisible();
+  expect(serializeEditorDoc(legacyScreen.editor.state.doc).value).toBe("$goal ");
+  expect(legacyScreen.editor.state.doc.textContent).toBe(" ");
+
+  await using pastedLeadingScreen = await mountEditor("", true, [goalSkill]);
+  await act(async () => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "/goal");
+    pastedLeadingScreen.editor.view.dom.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData, cancelable: true }),
+    );
+  });
+  expect(serializeEditorDoc(pastedLeadingScreen.editor.state.doc).value).toBe("/goal");
+  expect(pastedLeadingScreen.editor.state.doc.textContent).toBe("/goal");
+
+  await using inlineScreen = await mountEditor("", true, [goalSkill, costSkill]);
+  await userEvent.type(inlineScreen.getByRole("textbox"), "Use /goal ");
+  await expect.element(inlineScreen.getByText("goal", { exact: true })).toBeVisible();
+  expect(serializeEditorDoc(inlineScreen.editor.state.doc).value).toBe("Use /goal ");
+  await act(async () => {
+    inlineScreen.editor.commands.deleteRange({ from: 1, to: 5 });
+  });
+  expect(serializeEditorDoc(inlineScreen.editor.state.doc).value).toBe("/goal ");
+  expect(inlineScreen.editor.state.doc.textContent).toBe("/goal ");
+
+  await using refreshScreen = await mountEditor("", true, [costSkill]);
+  await userEvent.type(refreshScreen.getByRole("textbox"), "/cost ");
+  await expect.element(refreshScreen.getByText("cost", { exact: true })).toBeVisible();
+  await refreshScreen.update("/cost ", true, [costSkill], undefined, undefined, [
+    { name: "cost", builtin: true },
+  ]);
+  expect(serializeEditorDoc(refreshScreen.editor.state.doc).value).toBe("/cost ");
+  expect(refreshScreen.editor.state.doc.textContent).toBe("/cost ");
 });
 
 // regression: #25180 Tiptap's paste rules styled the pasted text a second time

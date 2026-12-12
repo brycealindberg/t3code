@@ -41,6 +41,55 @@ const provider = {
 } satisfies ServerProvider;
 
 describe("getProviderSkillsForSlashMenu", () => {
+  it("keeps builtins at the start and offers colliding skills inline", () => {
+    const skills = ["goal", "clear", "review", "status"].map((name) => ({
+      name,
+      path: `/${name}/SKILL.md`,
+      enabled: true,
+    }));
+    const slashCommands = [{ name: "goal" }, { name: "review" }, { name: "status", builtin: true }];
+    const leading = getProviderSkillsForSlashMenu(skills, true, {
+      atMessageStart: true,
+      slashCommands,
+    });
+    expect(leading.map((skill) => skill.name)).toEqual(["review"]);
+    expect(
+      getProviderSlashCommandsForSlashMenu(slashCommands, leading).map((command) => command.name),
+    ).toEqual(["goal", "status"]);
+    const inline = getProviderSkillsForSlashMenu(skills, true, {
+      atMessageStart: false,
+      slashCommands,
+    });
+    expect(inline).toEqual(skills);
+    expect(
+      getProviderSlashCommandsForSlashMenu(slashCommands, inline).map((command) => command.name),
+    ).toEqual(["goal", "status"]);
+  });
+  it("shows one row when enabled skills share a name", () => {
+    const skills = [
+      {
+        name: "babysit-pr",
+        path: "/home/dev/.codex/skills/babysit-pr/SKILL.md",
+        enabled: true,
+      },
+      {
+        name: "browser",
+        path: "/home/dev/.agents/skills/browser/SKILL.md",
+        enabled: true,
+      },
+      {
+        name: "babysit-pr",
+        path: "/home/dev/.agents/skills/babysit-pr/SKILL.md",
+        enabled: true,
+      },
+    ];
+
+    expect(getProviderSkillsForSlashMenu(skills, true).map((skill) => skill.name)).toEqual([
+      "babysit-pr",
+      "browser",
+    ]);
+  });
+
   it("keeps an enabled skill when a disabled duplicate appears first", () => {
     const enabledSkill = {
       name: "babysit-pr",

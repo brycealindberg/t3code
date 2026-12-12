@@ -1,3 +1,5 @@
+import type { ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+
 import { parseMarkdownFileLink } from "./markdownLinks.ts";
 import { trimMessageText } from "./model.ts";
 
@@ -178,12 +180,98 @@ export function replaceTextRange(
   return { text: nextText, cursor: safeStart + replacement.length };
 }
 
-/** A message that only invokes a slash command, such as `/context all`, not a path like `/src/a.ts`. */
-export function isSlashCommand(message: {
-  readonly text: string;
-  readonly attachments: ReadonlyArray<unknown>;
-}): boolean {
-  return message.attachments.length === 0 && /^\/[\w:-]+(?:\s|$)/u.test(message.text.trim());
+export type SlashCommandCatalog = {
+  readonly skills: ReadonlyArray<{
+    readonly name: string;
+    readonly enabled: boolean;
+    readonly userInvocable?: boolean | undefined;
+  }>;
+  readonly slashCommands: ReadonlyArray<{
+    readonly name: string;
+    readonly builtin?: boolean | undefined;
+    readonly aliases?: ReadonlyArray<string> | undefined;
+  }>;
+};
+
+export const BUILTIN_SLASH_COMMAND_NAMES = new Set([
+  "model",
+  "side",
+  "btw",
+  "clear",
+  "goal",
+  "compact",
+  "logout",
+  "feedback",
+  "usage-limits",
+]);
+
+export function isBuiltinSlashCommandName(
+  name: string,
+  commands: SlashCommandCatalog["slashCommands"] = [],
+): boolean {
+  const normalized = name.toLowerCase();
+  if (BUILTIN_SLASH_COMMAND_NAMES.has(normalized)) return true;
+  const exact = commands.filter((command) => command.name.toLowerCase() === normalized);
+  if (exact.length > 0) return exact.some((command) => command.builtin === true);
+  return commands.some(
+    (command) =>
+      command.builtin === true &&
+      command.aliases?.some((alias) => alias.toLowerCase() === normalized),
+  );
+}
+
+/** Menu text for a picked skill: `$name` where `/name` would run a built-in command instead. */
+export function skillInsertionToken(
+  name: string,
+  commands: SlashCommandCatalog["slashCommands"] = [],
+): string {
+  return `${isBuiltinSlashCommandName(name, commands) ? "$" : "/"}${name}`;
+}
+
+export function isLeadingBuiltinSlashToken(
+  text: string,
+  start: number,
+  name: string,
+  source: string,
+  commands: SlashCommandCatalog["slashCommands"] = [],
+): boolean {
+  return (
+    source.startsWith("/") &&
+    text.slice(0, start).trim() === "" &&
+    isBuiltinSlashCommandName(name, commands)
+  );
+}
+
+export function providerSlashCommandCatalog(
+  providers: ReadonlyArray<ServerProvider>,
+  instanceId: ProviderInstanceId,
+  cwd?: string | null,
+): SlashCommandCatalog | undefined {
+  const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+  return provider?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd) ?? provider;
+}
+
+export function isSlashSkillInvocation(text: string, catalog?: SlashCommandCatalog): boolean {
+  const name = /^\/([\w:-]+)(?:\s|$)/u.exec(text.trim())?.[1];
+  return Boolean(
+    name &&
+    catalog &&
+    !isBuiltinSlashCommandName(name, catalog.slashCommands) &&
+    catalog.skills.some(
+      (skill) => skill.name === name && skill.enabled && skill.userInvocable !== false,
+    ),
+  );
+}
+
+export function isSlashCommand(
+  message: { readonly text: string; readonly attachments: ReadonlyArray<unknown> },
+  catalog?: SlashCommandCatalog,
+): boolean {
+  return (
+    message.attachments.length === 0 &&
+    /^\/[\w:-]+(?:\s|$)/u.test(message.text.trim()) &&
+    !isSlashSkillInvocation(message.text, catalog)
+  );
 }
 
 /** `/clear` as the whole message arms a fresh session instead of sending. */

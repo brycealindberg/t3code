@@ -9,6 +9,7 @@ import {
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
+import { isBuiltinSlashCommandName } from "@t3tools/shared/composerTrigger";
 
 import { deadlineStore } from "./clock.ts";
 import { type AtomCommand, runAtomCommand } from "./state/runtime.ts";
@@ -51,9 +52,20 @@ export function isProviderSkillUserInvocable(
 export function getProviderSkillsForSlashMenu(
   skills: ReadonlyArray<ServerProviderSkill>,
   showSkillsInSlashMenu: boolean,
+  position?: {
+    readonly atMessageStart: boolean;
+    readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
+  },
 ): ServerProviderSkill[] {
   return showSkillsInSlashMenu
-    ? dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable))
+    ? dedupeProviderSkillsByName(
+        skills.filter(
+          (skill) =>
+            isProviderSkillUserInvocable(skill) &&
+            (!position?.atMessageStart ||
+              !isBuiltinSlashCommandName(skill.name, position.slashCommands)),
+        ),
+      )
     : [];
 }
 
@@ -65,7 +77,11 @@ export function getProviderSlashCommandsForSlashMenu(
   const skillNames = new Set(
     skills.filter(isProviderSkillUserInvocable).map((skill) => skill.name.trim().toLowerCase()),
   );
-  return slashCommands.filter((command) => !skillNames.has(command.name.trim().toLowerCase()));
+  return slashCommands.filter(
+    (command) =>
+      isBuiltinSlashCommandName(command.name, slashCommands) ||
+      !skillNames.has(command.name.trim().toLowerCase()),
+  );
 }
 
 export function resolveProviderSkillSourceKind(

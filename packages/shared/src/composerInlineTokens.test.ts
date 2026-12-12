@@ -15,6 +15,16 @@ const collectComposerInlineTokens = (
 ) => collectWithoutMath(text, { findMath: markdownMathRanges, ...options });
 
 describe("collectComposerInlineTokens", () => {
+  it("recognizes slash skills without consuming paths, URLs, or unfinished names", () => {
+    expect(collectComposerInlineTokens("Use /review then /pdf:pdf now")).toEqual([
+      { type: "skill", value: "review", source: "/review", start: 4, end: 11 },
+      { type: "skill", value: "pdf:pdf", source: "/pdf:pdf", start: 17, end: 25 },
+    ]);
+    expect(
+      collectComposerInlineTokens("/usr/local /review/file https://example.com/review /review"),
+    ).toEqual([]);
+  });
+
   it("collects file links, mentions, and skills with source ranges", () => {
     const text = "Use $ui and inspect [Chat.tsx](src/Chat.tsx) with @AGENTS.md please";
 

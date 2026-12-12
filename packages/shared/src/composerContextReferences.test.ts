@@ -15,6 +15,7 @@ import {
   isImageReferencesOnly,
   parseComposerContextHref,
   projectComposerContextForProvider,
+  providerRequestEnd,
   restoreAttachmentOnlyBootstrapPrompt,
   sanitizeComposerContextLabel,
   stripAttachmentOnlyBootstrapPrompt,
@@ -207,6 +208,41 @@ describe("provider projection", () => {
     });
     expect(captured).toContain(citation);
     expect(captured).not.toContain("assistant_citations");
+  });
+
+  it("ends the provider request where quoted excerpts and context records begin", () => {
+    const citation = serializeAssistantCitation({
+      version: 1,
+      environmentId: EnvironmentId.make("env"),
+      threadId: ThreadId.make("thread"),
+      messageId: MessageId.make("message"),
+      text: "Try /review now",
+      start: 0,
+      end: 15,
+      prefix: "",
+      suffix: "",
+    });
+    const projected = projectComposerContextForProvider({
+      text: `Explain ${citation} with [Terminal 1](t3-context://v1/terminal/ctx_t)`,
+      records: [terminal],
+    });
+    const end = providerRequestEnd(projected);
+    expect(projected.slice(0, end)).toBe(
+      "Explain [assistant-quote-1] with [Terminal: Terminal 1; ref=ctx_t]",
+    );
+    expect(projected.slice(end)).toContain("Try /review now");
+    const records = projectComposerContextForProvider({
+      text: "Read [Terminal 1](t3-context://v1/terminal/ctx_t)",
+      records: [terminal],
+    });
+    expect(records.slice(0, providerRequestEnd(records))).toBe(
+      "Read [Terminal: Terminal 1; ref=ctx_t]",
+    );
+    expect(providerRequestEnd("Use /review")).toBe("Use /review".length);
+    const history = `Earlier:\n${projected}\n\nUser message:\n`;
+    expect(providerRequestEnd(`${history}Use /review`, history.length)).toBe(
+      `${history}Use /review`.length,
+    );
   });
 
   it("escapes envelope markup in reference labels", () => {
