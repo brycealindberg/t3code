@@ -10,6 +10,7 @@ import {
   type ServerProviderModel,
   type ServerSettings,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import type { PromptSuggestionMessage } from "@t3tools/provider-core/server/textGeneration";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
@@ -216,12 +217,17 @@ export interface RecentSuggestionContext {
 export function extractRecentSuggestionContext(input: {
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
 }): RecentSuggestionContext {
-  const filtered = input.messages.filter(
-    (
-      message,
-    ): message is OrchestrationV2ConversationMessage & { readonly role: "user" | "assistant" } =>
-      (message.role === "user" || message.role === "assistant") && message.text.trim().length > 0,
-  );
+  const filtered = input.messages
+    .filter(
+      (
+        message,
+      ): message is OrchestrationV2ConversationMessage & { readonly role: "user" | "assistant" } =>
+        (message.role === "user" || message.role === "assistant") && message.text.trim().length > 0,
+    )
+    .toSorted(
+      (left, right) =>
+        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+    );
   const recentMessages = filtered.slice(-6).map((message) => ({
     role: message.role,
     text: message.text.trim(),

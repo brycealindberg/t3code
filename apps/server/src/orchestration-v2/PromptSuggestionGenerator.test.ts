@@ -486,6 +486,50 @@ describe("extractRecentSuggestionContext", () => {
       hasAttachments: true,
     });
   });
+
+  it("orders messages chronologically by createdAt when older wake messages sort after assistant replies", () => {
+    const at = (seconds: number) => DateTime.makeUnsafe(NOW_MS + seconds * 1_000);
+    const attachment: ChatAttachment = {
+      type: "image",
+      id: "att-3",
+      name: "latest.png",
+      mimeType: "image/png",
+      sizeBytes: 32,
+    };
+
+    const result = extractRecentSuggestionContext({
+      messages: [
+        makeMessage(10, "user", "Ship the fix", {
+          createdAt: at(100),
+          updatedAt: at(100),
+          attachments: [attachment],
+        }),
+        makeMessage(11, "assistant", "PR #21 is merged and staged.", {
+          createdAt: at(120),
+          updatedAt: at(120),
+        }),
+        ...Array.from({ length: 7 }, (_, offset) =>
+          makeMessage(offset + 1, "user", `Monitor wake ${offset + 1}`, {
+            createdAt: at(offset * 10),
+            updatedAt: at(offset * 10),
+          }),
+        ),
+      ],
+    });
+
+    expect(result.recentMessages).toEqual([
+      { role: "user", text: "Monitor wake 4" },
+      { role: "user", text: "Monitor wake 5" },
+      { role: "user", text: "Monitor wake 6" },
+      { role: "user", text: "Monitor wake 7" },
+      { role: "user", text: "Ship the fix" },
+      { role: "assistant", text: "PR #21 is merged and staged." },
+    ]);
+    expect(result.lastUserMessage).toEqual({
+      text: "Ship the fix",
+      hasAttachments: true,
+    });
+  });
 });
 
 describe("sanitizePromptSuggestion", () => {
