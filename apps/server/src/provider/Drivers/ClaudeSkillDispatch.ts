@@ -1,7 +1,8 @@
 import type { ServerProviderSkill, ServerProviderSlashCommand } from "@t3tools/contracts";
 import {
-  markdownCodeRanges,
   overlapsMarkdownCodeRange,
+  providerRequestEnd,
+  requestMarkdownCodeRanges,
 } from "@t3tools/shared/composerContextReferences";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { isBuiltinSlashCommandName } from "@t3tools/shared/composerTrigger";
@@ -12,12 +13,12 @@ import { isBuiltinSlashCommandName } from "@t3tools/shared/composerTrigger";
  * https://github.com/anthropics/claude-code/issues/87113
  */
 
-export function hasClaudeSkillMention(text: string): boolean {
-  const code = markdownCodeRanges(text, true, true);
+export function hasClaudeSkillMention(text: string, mentionsFrom = 0): boolean {
+  const code = requestMarkdownCodeRanges(text, mentionsFrom);
   for (const match of text.matchAll(SKILL_MENTION_PATTERN)) {
     const start = match.index + (match[1]?.length ?? 0);
     const end = match.index + match[0].length;
-    if (!overlapsMarkdownCodeRange(code, start, end)) return true;
+    if (start >= mentionsFrom && !overlapsMarkdownCodeRange(code, start, end)) return true;
   }
   return false;
 }
@@ -37,18 +38,26 @@ export function planClaudeSkillDispatch(
   /** Mentions before this offset, such as inline handoff history, stay plain text. */
   mentionsFrom = 0,
   commands: ReadonlyArray<Pick<ServerProviderSlashCommand, "name" | "builtin" | "aliases">> = [],
+  mentionsTo = providerRequestEnd(prompt, mentionsFrom),
 ): ClaudeSkillDispatch | undefined {
   const leadingCommand = /^\s*\/([^\s/]+)(?=\s|$)/u.exec(prompt)?.[1];
   if (leadingCommand !== undefined && isBuiltinSlashCommandName(leadingCommand, commands)) {
     return undefined;
   }
-  const code = markdownCodeRanges(prompt, true, true);
+  const code = requestMarkdownCodeRanges(prompt.slice(0, mentionsTo), mentionsFrom);
   const mentions = [...prompt.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => {
     const name = match[2] ?? "";
     const skill = skills.get(name);
     const start = (match.index ?? 0) + (match[1]?.length ?? 0);
     const end = (match.index ?? 0) + match[0].length;
-    if (!skill || start < mentionsFrom || overlapsMarkdownCodeRange(code, start, end)) return [];
+    if (
+      !skill ||
+      start < mentionsFrom ||
+      end > mentionsTo ||
+      overlapsMarkdownCodeRange(code, start, end)
+    ) {
+      return [];
+    }
     return [
       {
         name,

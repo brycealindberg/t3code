@@ -12,6 +12,8 @@ import {
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
+  T3_PI_REQUEST_MARK_DIR_ENV,
+  T3_PI_REQUEST_MARK_KEY_ENV,
 } from "./mcpExtensionSource.ts";
 
 const RESERVED_PI_LAUNCH_ARGUMENTS = new Set([
@@ -264,6 +266,8 @@ export function buildPiRpcLaunch(input: {
   readonly disableExtensions?: boolean;
   readonly disableTools?: boolean;
   readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+  readonly requestMarkKey?: string;
+  readonly requestMarkDir?: string;
 }): {
   readonly args: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
@@ -303,6 +307,8 @@ export function buildPiRpcLaunch(input: {
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_MCP_BROWSER_TOOLS_ENV];
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
+  delete environment[T3_PI_REQUEST_MARK_KEY_ENV];
+  delete environment[T3_PI_REQUEST_MARK_DIR_ENV];
 
   return {
     args,
@@ -310,6 +316,12 @@ export function buildPiRpcLaunch(input: {
       ...environment,
       ...(hasT3Extension && input.extensionPath !== undefined
         ? { [T3_PI_MCP_EXTENSION_PATH_ENV]: input.extensionPath }
+        : {}),
+      ...(hasT3Extension && input.requestMarkKey !== undefined && input.requestMarkDir !== undefined
+        ? {
+            [T3_PI_REQUEST_MARK_KEY_ENV]: input.requestMarkKey,
+            [T3_PI_REQUEST_MARK_DIR_ENV]: input.requestMarkDir,
+          }
         : {}),
       ...(hasT3Extension && input.runtimeMode !== undefined
         ? {

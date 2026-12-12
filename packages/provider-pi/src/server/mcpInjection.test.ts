@@ -7,6 +7,8 @@ import {
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
+  T3_PI_REQUEST_MARK_DIR_ENV,
+  T3_PI_REQUEST_MARK_KEY_ENV,
 } from "./mcpExtensionSource.ts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -45,6 +47,8 @@ describe("pi T3 MCP injection", () => {
       mcpSession,
       extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
       runtimeMode: "approval-required",
+      requestMarkKey: "mark-key",
+      requestMarkDir: "/tmp/marks",
     });
     assert.deepEqual(launch.args, [
       "--mode",
@@ -68,6 +72,8 @@ describe("pi T3 MCP injection", () => {
     assert.notInclude(launch.args, "--no-extensions");
     assert.equal(launch.env[T3_MCP_URL_ENV], "http://127.0.0.1:43123/mcp");
     assert.equal(launch.env[T3_MCP_BEARER_ENV], "secret-pi-token");
+    assert.equal(launch.env[T3_PI_REQUEST_MARK_KEY_ENV], "mark-key");
+    assert.equal(launch.env[T3_PI_REQUEST_MARK_DIR_ENV], "/tmp/marks");
     for (const preview of [false, true]) {
       const gated = buildPiRpcLaunch({
         launchArgs: [],
@@ -87,6 +93,8 @@ describe("pi T3 MCP injection", () => {
         [T3_MCP_BEARER_ENV]: "stale-token",
         [T3_MCP_BROWSER_TOOLS_ENV]: "1",
         [T3_PI_MCP_EXTENSION_PATH_ENV]: "/stale/extension.ts",
+        [T3_PI_REQUEST_MARK_KEY_ENV]: "stale-mark-key",
+        [T3_PI_REQUEST_MARK_DIR_ENV]: "/stale/marks",
       },
       mcpSession: undefined,
       extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
@@ -101,6 +109,8 @@ describe("pi T3 MCP injection", () => {
     assert.isUndefined(permissionOnly.env[T3_MCP_URL_ENV]);
     assert.isUndefined(permissionOnly.env[T3_MCP_BEARER_ENV]);
     assert.isUndefined(permissionOnly.env[T3_MCP_BROWSER_TOOLS_ENV]);
+    assert.isUndefined(permissionOnly.env[T3_PI_REQUEST_MARK_KEY_ENV]);
+    assert.isUndefined(permissionOnly.env[T3_PI_REQUEST_MARK_DIR_ENV]);
     assert.equal(permissionOnly.env[T3_PI_RUNTIME_MODE_ENV], "auto-accept-edits");
     assert.equal(
       permissionOnly.env[T3_PI_MCP_EXTENSION_PATH_ENV],
@@ -127,6 +137,8 @@ describe("pi T3 MCP injection", () => {
       shortLived: true,
       disableExtensions: true,
       disableTools: true,
+      requestMarkKey: "mark-key",
+      requestMarkDir: "/tmp/marks",
     });
     assert.deepEqual(launch.args, [
       "--mode",
@@ -138,6 +150,8 @@ describe("pi T3 MCP injection", () => {
       "--no-extensions",
       "--no-tools",
     ]);
+    assert.isUndefined(launch.env[T3_PI_REQUEST_MARK_KEY_ENV]);
+    assert.isUndefined(launch.env[T3_PI_REQUEST_MARK_DIR_ENV]);
     const alreadyOffline = buildPiRpcLaunch({
       launchArgs: ["--offline"],
       environment: {},

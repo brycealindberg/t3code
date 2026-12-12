@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ContextHandoffBudgetError } from "@t3tools/provider-core/server/failure";
+import { INLINE_HANDOFF_REQUEST_HEADER } from "@t3tools/shared/composerContextReferences";
 import { isSlashSkillInvocation, type SlashCommandCatalog } from "@t3tools/shared/composerTrigger";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -31,7 +32,7 @@ export const isSlashCommandMessage = (
 
 /** The provider prompt for a turn that carries inline context ahead of the user's text. */
 export const withInlineContext = (context: string, userText: string): string =>
-  context === "" ? userText : `${context}\n\nUser message:\n${userText}`;
+  context === "" ? userText : `${context}${INLINE_HANDOFF_REQUEST_HEADER}${userText}`;
 
 /** Persist around injection; ambiguous delivery requires a fresh native thread. Call unsent if refused before prompt consumption. */
 export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextHandoffs")(

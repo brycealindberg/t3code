@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { ASSISTANT_CITATIONS_OPENER } from "@t3tools/shared/assistantCitations";
 import { codexSkillMentionText, slashSkillNames } from "./CodexSkillDispatch.ts";
 
 describe("Codex skill dispatch", () => {
@@ -8,6 +9,17 @@ describe("Codex skill dispatch", () => {
     expect(codexSkillMentionText(text, new Set(["review"]))).toBe(
       "$review /compact /missing /review/file /usr/local https://example.com/review",
     );
+  });
+
+  it("leaves skill names in quoted excerpts T3 appends after the request as text", () => {
+    const quoted = `${ASSISTANT_CITATIONS_OPENER}Quoted.\n[{"text": "Try /review now"}]\n</assistant_citations>`;
+    expect(slashSkillNames(`Explain [assistant-quote-1]${quoted}`)).toEqual(new Set());
+    expect(
+      codexSkillMentionText(
+        `Use /implement on [assistant-quote-1]${quoted}`,
+        new Set(["implement", "review"]),
+      ),
+    ).toBe(`Use $implement on [assistant-quote-1]${quoted}`);
   });
 
   it("preserves legacy dollar and currency aliases alongside namespaced slash skills", () => {

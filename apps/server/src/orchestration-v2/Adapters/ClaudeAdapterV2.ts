@@ -30,6 +30,7 @@ import {
   isUnchangedSinceRemovedWrite,
 } from "./claudeAutoMemoryRollback.ts";
 
+import { providerRequestEnd } from "@t3tools/shared/composerContextReferences";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { pastedUrl } from "@t3tools/shared/oauthCallback";
@@ -3842,6 +3843,7 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
           input.skills,
           input.skillMentionsFrom,
           input.commands,
+          providerRequestEnd(input.text, input.skillMentionsFrom ?? 0),
         );
   const content: Array<ClaudeUserContentBlock> = [];
   // Base64 adds a third to the payload. Leave room below Anthropic's 32 MB
@@ -15643,7 +15645,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               promptUuid !== null &&
               !turnInput.resume &&
               (turnInput.message.attachments.length > 0 ||
-                hasClaudeSkillMention(turnInput.message.text));
+                hasClaudeSkillMention(turnInput.message.text, turnInput.inlineContextLength));
             const [skills, queryPolicy] = yield* Effect.all(
               [
                 needsSkillsBeforeMessage ? loadTurnSkills : Effect.undefined,

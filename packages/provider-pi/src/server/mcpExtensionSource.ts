@@ -1,9 +1,12 @@
 // No T3 imports inside the string; resolve Pi and typebox from the user's Pi install.
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { requestMarkdownCodeRanges } from "@t3tools/shared/composerContextReferences";
 import { SKILL_TRAILING_PUNCTUATION } from "@t3tools/shared/composerInlineTokens";
 import { BUILTIN_SLASH_COMMAND_NAMES } from "@t3tools/shared/composerTrigger";
 import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
@@ -17,6 +20,8 @@ export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
+export const T3_PI_REQUEST_MARK_KEY_ENV = "T3_PI_REQUEST_MARK_KEY";
+export const T3_PI_REQUEST_MARK_DIR_ENV = "T3_PI_REQUEST_MARK_DIR";
 // Anthropic models with fast mode (the \`speed\` field, no beta header); Pi's catalog lists no tiers for them.
 export const PI_ANTHROPIC_FAST_MODE_MODELS = [
   "claude-fable-5-2",
@@ -26,6 +31,34 @@ export const PI_ANTHROPIC_FAST_MODE_MODELS = [
 
 // These tools trigger file-change approvals, bypassed by Auto-accept edits.
 export const PI_FILE_CHANGE_TOOLS = ["edit", "write"] as const;
+
+export function makePiRequestMarkKey(): string {
+  return NodeCrypto.randomBytes(32).toString("base64url");
+}
+
+/**
+ * The mark for one prompt: where the user's request starts and ends (inline handoff history before
+ * it, attachment notes and T3's context blocks after it), its Markdown code, and an HMAC over all
+ * of them and the exact prompt text. The file is named by the text's SHA-256, so the newest mark
+ * for a text replaces an older one.
+ */
+export function piRequestMark(
+  key: string,
+  message: string,
+  requestStart = 0,
+  requestEnd = message.length,
+): { readonly fileName: string; readonly contents: string } {
+  const ranges = requestMarkdownCodeRanges(message.slice(0, requestEnd), requestStart).map(
+    ({ start, end }) => [start, end],
+  );
+  const mac = NodeCrypto.createHmac("sha256", key)
+    .update(JSON.stringify([requestStart, requestEnd, ranges, message]))
+    .digest("hex");
+  return {
+    fileName: `${NodeCrypto.createHash("sha256").update(message).digest("hex")}.json`,
+    contents: JSON.stringify({ start: requestStart, end: requestEnd, ranges, mac }),
+  };
+}
 
 export const PI_T3_MCP_EXTENSION_SOURCE = `\
 import { stripFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -45,87 +78,13 @@ const BROWSER_INSTRUCTIONS = ${JSON.stringify(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
 const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
 const SERVICE_TIER_COMMAND = ${JSON.stringify(PI_T3_SERVICE_TIER_COMMAND)};
+const REQUEST_MARK_KEY_ENV = ${JSON.stringify(T3_PI_REQUEST_MARK_KEY_ENV)};
+const REQUEST_MARK_DIR_ENV = ${JSON.stringify(T3_PI_REQUEST_MARK_DIR_ENV)};
 const ANTHROPIC_FAST_MODE_MODELS = new Set(${JSON.stringify(PI_ANTHROPIC_FAST_MODE_MODELS)});
 const PI_SKILL_MENTION_PATTERN = new RegExp(${JSON.stringify(String.raw`(?<=^|\s|${SCRIPT_PUNCTUATION.source})[/$]((?:(?!${SCRIPT_PUNCTUATION.source})\S)+)`)}, "gu");
 const PI_SKILL_TRAILING_PUNCTUATION = new Set(${JSON.stringify([...SKILL_TRAILING_PUNCTUATION])});
 const PI_CURRENCY_NAME_PATTERN = /^[0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?$/;
 const PI_BUILTIN_SLASH_COMMANDS = new Set(${JSON.stringify([...BUILTIN_SLASH_COMMAND_NAMES])});
-const PI_FENCE_OPEN_RE = new RegExp(${JSON.stringify(String.raw`^ {0,3}(\`{3,}|~{3,})(.*)$`)});
-const PI_FENCE_CLOSE_RE = new RegExp(${JSON.stringify(String.raw`^ {0,3}(\`{3,}|~{3,})[ \t]*$`)});
-function piMarkdownCodeRanges(text: string): Array<readonly [number, number]> {
-  const fenced: Array<readonly [number, number]> = [];
-  let fence: { readonly char: string; readonly len: number; readonly start: number } | null = null;
-  let offset = 0;
-  while (offset <= text.length) {
-    let lineEnd = offset;
-    while (lineEnd < text.length && text[lineEnd] !== "\\n" && text[lineEnd] !== "\\r") lineEnd++;
-    const line = text.slice(offset, lineEnd);
-    if (fence !== null) {
-      const close = PI_FENCE_CLOSE_RE.exec(line);
-      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.len) {
-        fenced.push([fence.start, lineEnd]);
-        fence = null;
-      }
-    } else {
-      const open = PI_FENCE_OPEN_RE.exec(line);
-      if (open) {
-        const marker = open[1]!;
-        const info = open[2]!;
-        if (marker[0] !== "\\x60" || !info.includes("\\x60")) {
-          fence = { char: marker[0]!, len: marker.length, start: offset };
-        }
-      }
-    }
-    if (lineEnd >= text.length) break;
-    offset = text[lineEnd] === "\\r" && text[lineEnd + 1] === "\\n" ? lineEnd + 2 : lineEnd + 1;
-  }
-  if (fence !== null) {
-    fenced.push([fence.start, text.length]);
-  }
-  const ranges = [...fenced];
-  let fenceIndex = 0;
-  let pos = 0;
-  while (pos < text.length) {
-    while (fenceIndex < fenced.length && fenced[fenceIndex]![1] <= pos) fenceIndex++;
-    if (fenced[fenceIndex] !== undefined && pos >= fenced[fenceIndex]![0]) {
-      pos = fenced[fenceIndex]![1];
-      continue;
-    }
-    if (text[pos] === "\\\\") {
-      pos += 2;
-      continue;
-    }
-    if (text[pos] !== "\\x60") {
-      pos++;
-      continue;
-    }
-    let ticks = 1;
-    while (pos + ticks < text.length && text[pos + ticks] === "\\x60") ticks++;
-    let search = pos + ticks;
-    let close = -1;
-    while (search < text.length) {
-      const candidate = text.indexOf("\\x60", search);
-      if (candidate < 0) break;
-      let run = 1;
-      while (text[candidate + run] === "\\x60") run++;
-      if (run === ticks) {
-        const blockedByFence = fenced.some(([start, end]) => candidate >= start && candidate < end);
-        if (!blockedByFence && !/\\r?\\n[ \\t]*\\r?\\n/.test(text.slice(pos + ticks, candidate))) {
-          close = candidate;
-        }
-        break;
-      }
-      search = candidate + run;
-    }
-    if (close >= 0) {
-      ranges.push([pos, close + ticks]);
-      pos = close + ticks;
-    } else {
-      pos += ticks;
-    }
-  }
-  return ranges;
-}
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE_CHANGE_TOOLS = new Set(${JSON.stringify(PI_FILE_CHANGE_TOOLS)});
@@ -431,8 +390,58 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
 
   // Keep skill chips in the request. Pi expands only one leading /skill:
   // command, so use its own frontmatter loader for every selected chip here.
+  // Before each prompt T3 writes a mark with the request bounds and the code ranges it parsed,
+  // named by the prompt's hash. The HMAC binds it to that exact text, so a held, retried or
+  // interleaved prompt cannot use another's mark, and a written or pasted one fails. Unmarked
+  // input loads no skill. Pi's shell tools inherit its environment, so the key lives in memory
+  // only; a replaced session reruns this factory in the same process.
+  const requestMarkSlot = Symbol.for("t3code.piRequestMark");
+  const slots = globalThis as Record<symbol, { key?: string; dir?: string } | undefined>;
+  const requestMark = {
+    key: env(REQUEST_MARK_KEY_ENV) ?? slots[requestMarkSlot]?.key,
+    dir: env(REQUEST_MARK_DIR_ENV) ?? slots[requestMarkSlot]?.dir,
+  };
+  slots[requestMarkSlot] = requestMark;
+  delete process.env[REQUEST_MARK_KEY_ENV];
+  delete process.env[REQUEST_MARK_DIR_ENV];
+  const readRequestMark = async (text: string) => {
+    const { key, dir } = requestMark;
+    if (key === undefined || dir === undefined) return undefined;
+    const name = NodeCrypto.createHash("sha256").update(text).digest("hex");
+    let mark: { start?: unknown; end?: unknown; ranges?: unknown; mac?: unknown };
+    try {
+      mark = JSON.parse(await NodeFSP.readFile(NodePath.join(dir, name + ".json"), "utf8"));
+    } catch {
+      return undefined;
+    }
+    const { start, end, ranges, mac } = mark ?? {};
+    if (
+      !Number.isSafeInteger(start) ||
+      !Number.isSafeInteger(end) ||
+      (start as number) < 0 ||
+      typeof mac !== "string" ||
+      !Array.isArray(ranges) ||
+      !ranges.every(
+        (range) =>
+          Array.isArray(range) && range.length === 2 && range.every((offset) => Number.isSafeInteger(offset)),
+      )
+    ) {
+      return undefined;
+    }
+    const expected = NodeCrypto.createHmac("sha256", key)
+      .update(JSON.stringify([start, end, ranges, text]))
+      .digest();
+    const given = Buffer.from(mac, "hex");
+    if (given.length !== expected.length || !NodeCrypto.timingSafeEqual(given, expected)) return undefined;
+    return { start: start as number, end: end as number, ranges: ranges as Array<[number, number]> };
+  };
+
   pi.on("input", async (event, ctx) => {
+    // Only T3's prompts carry marks; input another extension sends never takes one.
+    if (event.source !== "rpc") return;
     if (!event.text.includes("$") && !event.text.includes("/")) return;
+    const mark = await readRequestMark(event.text);
+    if (mark === undefined) return;
     const allCommands = pi.getCommands();
     const commands = allCommands.filter((command) => command.source === "skill");
     const builtinCommands = new Set(PI_BUILTIN_SLASH_COMMANDS);
@@ -441,7 +450,6 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     }
     const leadingCommand = /^\\s*\\/([^\\s/]+)(?=\\s|$)/u.exec(event.text)?.[1];
     if (leadingCommand !== undefined && builtinCommands.has(leadingCommand.toLowerCase())) return;
-    const codeRanges = piMarkdownCodeRanges(event.text);
     const nativeSkill = /^\\/skill:([^ ]+)(?: |$)/.exec(event.text)?.[1];
     const seen = new Set<string>(nativeSkill === undefined ? [] : [nativeSkill]);
     const blocks: string[] = [];
@@ -452,9 +460,12 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       const name = token.slice(0, end);
       if (
         name === "" ||
+        // Skills named only in handoff history or attachment notes stay unloaded, as on Claude.
+        match.index < mark.start ||
+        match.index + 1 + name.length > mark.end ||
         seen.has(name) ||
         PI_CURRENCY_NAME_PATTERN.test(name) ||
-        codeRanges.some(([start, rangeEnd]) => match.index < rangeEnd && match.index + 1 + name.length > start)
+        mark.ranges.some(([start, rangeEnd]) => match.index < rangeEnd && match.index + 1 + name.length > start)
       ) {
         continue;
       }

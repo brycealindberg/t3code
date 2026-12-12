@@ -1,3 +1,4 @@
+import { ASSISTANT_CITATIONS_OPENER } from "@t3tools/shared/assistantCitations";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -123,5 +124,33 @@ describe("planClaudeSkillDispatch", () => {
       leadingText: "```\n/implement\n```\nNow /review the diff",
       commandText: "/review the diff",
     });
+  });
+
+  it("keeps an unclosed fence in handoff history out of the request", () => {
+    const prompt = "Earlier turn:\n```ts\nconst cut = 1;\n\nUser message:\nUse /review now";
+    const from = prompt.indexOf("Use /review");
+    expect(hasClaudeSkillMention(prompt, from)).toBe(true);
+    expect(planClaudeSkillDispatch(prompt, SKILLS, from)?.commandText).toBe("/review now");
+  });
+
+  it("leaves skill names in attachment notes after the request as text", () => {
+    const note = '\n\nAttached window: "Open /review now"';
+    const request = "Summarize the attached window";
+    expect(planClaudeSkillDispatch(`${request}${note}`, SKILLS, 0, [], request.length)).toBe(
+      undefined,
+    );
+    const own = "Use /implement here";
+    expect(planClaudeSkillDispatch(`${own}${note}`, SKILLS, 0, [], own.length)).toEqual({
+      leadingText: `${own}${note}`,
+      commandText: `/implement here${note}`,
+    });
+  });
+
+  it("ends the request where T3 appends quoted excerpts, for every caller", () => {
+    const quoted = `Explain [assistant-quote-1]${ASSISTANT_CITATIONS_OPENER}[{"text": "Try /review now"}]\n</assistant_citations>`;
+    expect(planClaudeSkillDispatch(quoted, SKILLS)).toBeUndefined();
+    expect(planClaudeSkillDispatch(`Use /implement on ${quoted}`, SKILLS)?.commandText).toBe(
+      `/implement on ${quoted}`,
+    );
   });
 });

@@ -5,6 +5,7 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { providerRequestEnd } from "@t3tools/shared/composerContextReferences";
 import * as Predicate from "effect/Predicate";
 import {
   ProviderDriverKind,
@@ -80,7 +81,12 @@ import {
   materializePiT3McpExtension,
   resolvePiLaunchArgs,
 } from "./mcpInjection.ts";
-import { PI_FILE_CHANGE_TOOLS, PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
+import {
+  makePiRequestMarkKey,
+  PI_FILE_CHANGE_TOOLS,
+  PI_T3_SERVICE_TIER_COMMAND,
+  piRequestMark,
+} from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
 
 export const PI_PROVIDER = ProviderDriverKind.make("pi");
@@ -519,6 +525,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const extensionPath = yield* provideCacheFs(
         materializePiT3McpExtension(host.paths.providerStatusCacheDir),
       );
+      const requestMarkKey = makePiRequestMarkKey();
+      const requestMarkDir = yield* fileSystem
+        .makeTempDirectoryScoped({ prefix: "t3-pi-request-marks-" })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderAdapter.ProviderAdapterOpenSessionError({
+                driver: PI_PROVIDER,
+                providerSessionId: input.providerSessionId,
+                cause,
+              }),
+          ),
+        );
       const resolvedLaunchArgs = resolvePiLaunchArgs(options.settings.launchArgs);
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
@@ -555,6 +574,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             extensionPath,
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
+            requestMarkKey,
+            requestMarkDir,
           });
           const scopedLaunch = yield* agentScope.wrap({
             command: options.settings.binaryPath || "pi",
@@ -3446,6 +3467,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
       });
 
+      let requestMarkWrites = 0;
+      const markRequest = Effect.fn("PiAdapter.markRequest")(
+        function* (message: string, requestStart: number, requestEnd: number) {
+          if (!message.includes("/") && !message.includes("$")) return;
+          const mark = piRequestMark(requestMarkKey, message, requestStart, requestEnd);
+          const target = path.join(requestMarkDir, mark.fileName);
+          const staged = `${target}.${++requestMarkWrites}.tmp`;
+          yield* fileSystem.writeFileString(staged, mark.contents);
+          yield* fileSystem.rename(staged, target);
+        },
+        Effect.catch((cause) => Effect.logWarning("Pi request mark was not written", { cause })),
+      );
+
       const resolvePromptPayload = Effect.fnUntraced(function* (
         text: string,
         attachments: ReadonlyArray<ChatAttachment>,
@@ -3594,6 +3628,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               !continuation && compactCommand === null
                 ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
                 : null;
+            if (payload !== null) {
+              const requestStart = turnInput.inlineContextLength ?? 0;
+              yield* markRequest(
+                payload.message,
+                requestStart,
+                providerRequestEnd(turnInput.message.text, requestStart),
+              );
+            }
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
             const providerTurn: OrchestrationV2ProviderTurn = {
@@ -3759,6 +3801,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                     steerInput.message.attachments,
                   )
                 : null;
+            if (payload !== null) {
+              yield* markRequest(payload.message, 0, providerRequestEnd(steerInput.message.text));
+            }
             // prompt with steer atomically queues or starts; fire-and-forget under the permit avoids dialog deadlocks.
             // /compact uses its RPC, which aborts the agent first.
             yield* sessionEventPermit.withPermits(1)(

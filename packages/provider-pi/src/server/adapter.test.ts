@@ -49,6 +49,7 @@ import { handoffBudget } from "@t3tools/provider-core/server/handoffBudget";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { toolOutputImages, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
+import { ASSISTANT_CITATIONS_OPENER } from "@t3tools/shared/assistantCitations";
 import {
   makePiAdapterV2,
   PiAdapterV2Driver,
@@ -57,7 +58,12 @@ import {
 } from "./adapter.ts";
 import { makePiRpcConnection, type PiRpcRecord } from "./rpc.ts";
 import { loadMcpBridge } from "./mcpBridge.testkit.ts";
-import { PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
+import {
+  PI_T3_SERVICE_TIER_COMMAND,
+  piRequestMark,
+  T3_PI_REQUEST_MARK_DIR_ENV,
+  T3_PI_REQUEST_MARK_KEY_ENV,
+} from "./mcpExtensionSource.ts";
 import { turnItemOutputText } from "../../../client-runtime/src/work-log/itemDetail.ts";
 
 const layerTest = Layer.mergeAll(
@@ -2024,6 +2030,116 @@ describe("PiAdapterV2", () => {
           `/${PI_T3_SERVICE_TIER_COMMAND}`,
         ],
       );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("writes a signed mark before each prompt that may name a skill, with its bounds", () =>
+    Effect.gen(function* () {
+      const host = yield* ProviderHost.ProviderHost;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const attachment: ChatAttachment = {
+        id: ChatAttachmentId.make("marked-image"),
+        type: "image",
+        name: "image.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+      };
+      const imagePath = host.resolveAttachmentPath(attachment)!;
+      yield* fileSystem.writeFile(imagePath, new Uint8Array([1, 2, 3]));
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const key = fake.lastSpawn().env[T3_PI_REQUEST_MARK_KEY_ENV];
+      const dir = fake.lastSpawn().env[T3_PI_REQUEST_MARK_DIR_ENV];
+      if (typeof key !== "string" || typeof dir !== "string") {
+        return assert.fail("Pi started without its request mark key and folder");
+      }
+      assert.equal((yield* fileSystem.stat(dir)).mode & 0o777, 0o700);
+      const readMark = (message: string) =>
+        fileSystem
+          .readFileString(`${dir}/${piRequestMark(key, message).fileName}`)
+          .pipe(Effect.orElseSucceed(() => undefined));
+      const history = "Earlier turn:\n```ts\nconst cut = 1;\n\nUser message:\n";
+      const request = "Use /goal on [assistant-quote-1]";
+      const quoted = `${ASSISTANT_CITATIONS_OPENER}Quoted.\n[{"text": "Try /review"}]\n</assistant_citations>`;
+      const text = `${history}${request}${quoted}`;
+      const appThread = yield* makeAppThread("default", THREAD_ID);
+      const runId = RunId.make(`run:${THREAD_ID}:1`);
+      yield* runtime.startTurn({
+        appThread,
+        threadId: THREAD_ID,
+        runId,
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId: RunAttemptId.make(`run-attempt:${runId}:1`),
+        rootNodeId: NodeId.make(`node:${runId}:root`),
+        providerThread,
+        message: {
+          messageId: `message:${THREAD_ID}:1` as never,
+          text,
+          attachments: [attachment],
+          createdBy: "user",
+          creationSource: "web",
+        },
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+        inlineContextLength: history.length,
+      });
+      const firstPrompt = String((yield* fake.takeRequest("prompt"))["message"]);
+      assert.isTrue(
+        firstPrompt.startsWith(text) && firstPrompt.slice(text.length).includes(imagePath),
+      );
+      assert.equal(
+        yield* readMark(firstPrompt),
+        piRequestMark(key, firstPrompt, history.length, history.length + request.length).contents,
+      );
+      const running = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+      );
+      const providerTurnId =
+        running.type === "provider_turn.updated" ? running.providerTurn.id : undefined;
+      yield* fake.emit({ type: "agent_start" });
+      const steer = (steerText: string, attachments: ReadonlyArray<ChatAttachment> = []) =>
+        Effect.gen(function* () {
+          yield* runtime.steerTurn({
+            threadId: THREAD_ID,
+            runId,
+            providerThread,
+            providerTurnId: providerTurnId!,
+            message: {
+              messageId: `message:${THREAD_ID}:${steerText}` as never,
+              text: steerText,
+              attachments: [...attachments],
+              createdBy: "user",
+              creationSource: "web",
+            },
+          });
+          const message = String((yield* fake.takeRequest("prompt"))["message"]);
+          assert.isTrue(message.startsWith(steerText));
+          return message;
+        });
+      yield* steer("Also /alpha");
+      assert.equal(
+        yield* readMark("Also /alpha"),
+        piRequestMark(key, "Also /alpha", 0, "Also /alpha".length).contents,
+      );
+      const plain = yield* steer("Plain words", [attachment]);
+      assert.include(plain, imagePath);
+      assert.equal(
+        yield* readMark(plain),
+        piRequestMark(key, plain, 0, "Plain words".length).contents,
+      );
+      yield* steer("No skill named");
+      assert.isUndefined(yield* readMark("No skill named"));
+      const prompts = fake
+        .allRequests()
+        .flatMap((request) => (request["type"] === "prompt" ? [String(request["message"])] : []));
+      assert.deepEqual(prompts, [firstPrompt, "Also /alpha", plain, "No skill named"]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

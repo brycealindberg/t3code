@@ -27,6 +27,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ASSISTANT_CITATIONS_OPENER } from "@t3tools/shared/assistantCitations";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import {
   ChatAttachmentId,
@@ -5727,6 +5728,88 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           : (content ?? []).map((block) => (block.type === "text" ? block.text : ""));
       assert.isFalse(blocks.some((text) => text.startsWith("/review")));
       assert.include(blocks.join("\n"), "$review the diff");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { case: "a quoted excerpt", quoted: true, image: undefined, command: undefined },
+    {
+      case: "a quoted excerpt with an image",
+      quoted: true,
+      image: "diagram.png",
+      command: undefined,
+    },
+    {
+      case: "an attachment note",
+      quoted: false,
+      image: "Try /review now.png",
+      command: "/implement",
+    },
+  ])("dispatches no skill named only in $case", ({ quoted, image, command }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skill-quote-" });
+      for (const name of ["review", "implement"]) {
+        const directory = path.join(homePath, "skills", name);
+        yield* fs.makeDirectory(directory, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(directory, "SKILL.md"),
+          `---\nname: ${name}\n---\nFollow the ${name} instructions.\n`,
+        );
+      }
+      const harness = yield* makeWakeHarnessWithOptions({
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath },
+      });
+      const attachments =
+        image === undefined
+          ? []
+          : [
+              ChatImageAttachment.make({
+                type: "image",
+                id: ChatAttachmentId.make("skill-quote-12345678-1234-1234-1234-123456789abc"),
+                name: image,
+                mimeType: "image/png",
+                sizeBytes: 4,
+              }),
+            ];
+      for (const attachment of attachments) {
+        yield* fs.writeFile(
+          path.join(harness.attachmentsDir, attachmentRelativePath(attachment)!),
+          Uint8Array.from([1, 2, 3, 4]),
+        );
+      }
+      const text = quoted
+        ? `Explain [assistant-quote-1]${ASSISTANT_CITATIONS_OPENER}Quoted.\n[{"text": "Try /review now"}]\n</assistant_citations>`
+        : "Use /implement on the screenshot";
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("skill-quote"),
+          text,
+          attachments,
+          runtimePolicy: { ...CLAUDE_TEST_RUNTIME_POLICY, cwd: homePath },
+        }),
+      );
+
+      const content = harness.offeredMessages[0]?.message.content;
+      const blocks =
+        typeof content === "string"
+          ? [content]
+          : (content ?? []).map((block) => (block.type === "text" ? block.text : ""));
+      assert.strictEqual(blocks.find((block) => block.startsWith("/"))?.split(/\s/u)[0], command);
+      assert.include(blocks.join("\n"), "Try /review now");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
