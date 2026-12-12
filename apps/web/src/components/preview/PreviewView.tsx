@@ -88,7 +88,11 @@ import { BROWSER_DEVICE_TOOLBAR_HEIGHT } from "~/browser/browserViewportLayout";
 import { useBrowserLayoutZoomFactor } from "~/browser/useBrowserLayoutZoomFactor";
 import { previewRuntimeTabId } from "~/browser/previewRuntimeTabId";
 import { isBrowserSettingsReadError } from "~/browser/openFileInPreview";
-import { PreviewFileNotShown, PreviewUnreachable } from "./PreviewUnreachable";
+import {
+  PreviewFileNotShown,
+  PreviewSignInOpenedInBrowser,
+  PreviewUnreachable,
+} from "./PreviewUnreachable";
 import type { MessageResolver } from "~/i18n/messages";
 import { revealInFileExplorerLabel } from "./fileExplorerLabel";
 import { Badge } from "~/components/ui/badge";
@@ -273,6 +277,10 @@ export function PreviewView({
   const canGoForward = desktopOverlay?.canGoForward ?? snapshot?.canGoForward ?? false;
   const refreshDisabled = navStatus._tag === "Idle";
   const isUnreachable = navStatus._tag === "LoadFailed";
+  const signInHandoff = desktopOverlay?.signInHandoff ?? null;
+  const [dismissedSignInHandoff, setDismissedSignInHandoff] = useState<string | null>(null);
+  const showSignInHandoff =
+    signInHandoff !== null && signInHandoff.openedAt !== dismissedSignInHandoff;
   const showEmptyState = navStatus._tag === "Idle";
   const serverStreamPending =
     isServerTab && !showEmptyState && !isUnreachable && serverStreamSettledTabId !== runtimeTabId;
@@ -1129,7 +1137,7 @@ export function PreviewView({
             <BrowserSurfaceSlot
               key={runtimeTabId}
               tabId={runtimeTabId}
-              visible={visible && !isUnreachable}
+              visible={visible && !isUnreachable && !showSignInHandoff}
               className="absolute inset-0 h-full w-full"
             >
               {pageOverlays}
@@ -1156,7 +1164,16 @@ export function PreviewView({
           <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
         ) : null}
         {desktopSlotShown ? null : pageOverlays}
-        {navStatus._tag === "LoadFailed" && navStatus.download ? (
+        {showSignInHandoff ? (
+          <div className="absolute inset-0 z-10 bg-background">
+            <PreviewSignInOpenedInBrowser
+              onOpenAgain={() =>
+                void localApi?.shell.openExternal(signInHandoff.url).catch(() => undefined)
+              }
+              onDismiss={() => setDismissedSignInHandoff(signInHandoff.openedAt)}
+            />
+          </div>
+        ) : navStatus._tag === "LoadFailed" && navStatus.download ? (
           <div className="absolute inset-0 z-10 bg-background">
             <ServerTabFileNotShown
               threadRef={threadRef}

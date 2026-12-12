@@ -16,6 +16,7 @@ import type {
   DesktopPreviewFindResultEvent,
   DesktopPreviewOpenLinkEvent,
   DesktopPreviewPointerEvent,
+  DesktopPreviewSignInHandoff,
   PreviewAnnotationPayload,
   PreviewAnnotationRect,
   PreviewAnnotationSubmissionResult,
@@ -74,6 +75,8 @@ import {
   PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL,
 } from "../ipc/channels.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
+import { googleSignInHandoffUrl } from "./GoogleSignInHandoff.ts";
+import * as LoopbackTunnel from "./LoopbackTunnel.ts";
 import { flattenBitmapOntoWhite } from "./flattenOntoWhite.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
 import * as BrowserSession from "./BrowserSession.ts";
@@ -127,6 +130,7 @@ export interface PreviewTabState {
   viewerSize: { readonly width: number; readonly height: number } | null;
   favicon?: DesktopPreviewFavicon;
   serverTab?: { readonly threadId: string; readonly tabId: string };
+  signInHandoff?: DesktopPreviewSignInHandoff;
   updatedAt: string;
 }
 
@@ -590,6 +594,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const browserSession = yield* BrowserSession.BrowserSession;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
   const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
+  const loopbackTunnel = yield* LoopbackTunnel.LoopbackTunnel;
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
@@ -966,6 +971,33 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     }
   });
 
+  /** Opens Google's OAuth flow in the system browser instead of the guest; false when it loads here. */
+  const handOffGoogleSignIn = (
+    tabId: string,
+    wc: Electron.WebContents,
+    rawUrl: string,
+  ): boolean => {
+    const url = googleSignInHandoffUrl(rawUrl, loopbackTunnel.isTunnelled(wc.session));
+    if (url === null) return false;
+    runFork(
+      Effect.gen(function* () {
+        const opened = yield* Effect.promise(() =>
+          shell.openExternal(url).then(
+            () => true,
+            () => false,
+          ),
+        );
+        if (!opened)
+          yield* Effect.logWarning("Could not open Google sign-in externally.", { tabId });
+        yield* update(tabId, {
+          ...(wc.isDestroyed() ? {} : { navStatus: computeNavStatus(wc) }),
+          signInHandoff: { url, openedAt: yield* currentIso },
+        });
+      }),
+    );
+    return true;
+  };
+
   /** Read zoom after awaits so concurrent zoom actions cannot be rolled back by an older snapshot. */
   const assertTabZoom = Effect.fn("PreviewManager.assertTabZoom")(function* (tabId: string) {
     const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
@@ -1299,8 +1331,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           safeHttpOrigin(current.favicon.pageUrl) !==
             safeHttpOrigin(navStatus.kind === "Idle" ? wc.getURL() : navStatus.url);
         const { favicon: _favicon, ...currentWithoutFavicon } = current;
+        const kept = clearFavicon ? currentWithoutFavicon : current;
+        const { signInHandoff: _signInHandoff, ...keptWithoutHandoff } = kept;
         const state: PreviewTabState = {
-          ...(clearFavicon ? currentWithoutFavicon : current),
+          ...(confirmedNavigation ? keptWithoutHandoff : kept),
           navStatus,
           canGoBack,
           canGoForward,
@@ -1646,6 +1680,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         !isPreviewEditingShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
       );
     };
+    const leaveForGoogleSignIn = (
+      event: Electron.Event<
+        Electron.WebContentsWillNavigateEventParams | Electron.WebContentsWillRedirectEventParams
+      >,
+    ): void => {
+      if (event.isMainFrame && handOffGoogleSignIn(tabId, wc, event.url)) event.preventDefault();
+    };
     // Popups inherit Electron's unrestricted window handler; block nested popups to bound the chain.
     const windowCreated = (window: Electron.BrowserWindow): void => {
       window.webContents.setIgnoreMenuShortcuts(true);
@@ -1653,6 +1694,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       window.webContents.on("before-input-event", (_event, input) => {
         syncMenuShortcuts(window.webContents, input);
       });
+      const popupToGoogleSignIn = (
+        event: Electron.Event<
+          Electron.WebContentsWillNavigateEventParams | Electron.WebContentsWillRedirectEventParams
+        >,
+      ): void => {
+        if (!event.isMainFrame || !handOffGoogleSignIn(tabId, wc, event.url)) return;
+        event.preventDefault();
+        window.close();
+      };
+      window.webContents.on("will-navigate", popupToGoogleSignIn);
+      window.webContents.on("will-redirect", popupToGoogleSignIn);
     };
     const matchForwardedShortcut = (
       keys: Parameters<typeof matchesKeybindingShortcut>[0],
@@ -1754,6 +1806,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.off("audio-state-changed", audioStateChanged);
         wc.off("found-in-page", foundInPage as never);
         wc.off("did-create-window", windowCreated);
+        wc.off("will-navigate", leaveForGoogleSignIn);
+        wc.off("will-redirect", leaveForGoogleSignIn);
         wc.off("before-input-event", beforeInput);
         wc.off("before-mouse-event", beforeMouse);
         wc.ipc.off(HUMAN_INPUT_CHANNEL, humanInput);
@@ -1782,6 +1836,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.ipc.on(PAGE_UNHANDLED_SHORTCUT_CHANNEL, pageUnhandledShortcut);
         detachPasskeys = passkeys.attachGuest(wc);
         wc.setWindowOpenHandler((details) => {
+          if (handOffGoogleSignIn(tabId, wc, details.url)) return { action: "deny" };
           const action = previewWindowOpenAction(details);
           if (action === "popup") {
             return { action: "allow", overrideBrowserWindowOptions: POPUP_WINDOW_OPTIONS };
@@ -1817,6 +1872,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           return { action: "deny" };
         });
         wc.on("did-create-window", windowCreated);
+        wc.on("will-navigate", leaveForGoogleSignIn);
+        wc.on("will-redirect", leaveForGoogleSignIn);
         wc.on("before-input-event", beforeInput);
         wc.on("before-mouse-event", beforeMouse);
       });
@@ -2134,7 +2191,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       pendingUrl &&
       latestNavStatus?.kind === "Loading" &&
       latestNavStatus.url === pendingUrl &&
-      wc.getURL() !== pendingUrl
+      wc.getURL() !== pendingUrl &&
+      !handOffGoogleSignIn(tabId, wc, pendingUrl)
     ) {
       runFork(
         attemptPromise({ operation: "registerWebview.loadPendingUrl", tabId, webContentsId }, () =>
@@ -2267,6 +2325,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const url = yield* attempt({ operation: "navigate.normalizeUrl", tabId }, () =>
       normalizePreviewUrl(rawUrl),
     );
+    const guestId = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.webContentsId;
+    const guest = guestId == null ? null : webContents.fromId(guestId);
+    if (guest && !guest.isDestroyed() && handOffGoogleSignIn(tabId, guest, url)) return;
     const updatedAt = yield* currentIso;
     const pending = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
       const current = tabs.get(tabId);

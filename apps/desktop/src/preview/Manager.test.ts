@@ -32,6 +32,7 @@ import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as BrowserSession from "./BrowserSession.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
+import * as LoopbackTunnel from "./LoopbackTunnel.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
 import { ELEMENT_PICKED_CHANNEL, START_PICK_CHANNEL } from "./GuestProtocol.ts";
@@ -88,7 +89,9 @@ const {
   createFromPath,
   fromId,
   getFocusedWebContents,
+  isTunnelled,
   mkdir,
+  openExternal,
   previewSession,
   showItemInFolder,
   showMessageBoxSync,
@@ -106,7 +109,9 @@ const {
   })),
   fromId: vi.fn<(_id?: number) => Electron.WebContents | null>((_id?: number) => null),
   getFocusedWebContents: vi.fn(() => null),
+  isTunnelled: vi.fn((_session: Electron.Session) => false),
   mkdir: vi.fn((_path: string) => undefined),
+  openExternal: vi.fn(async (_url: string): Promise<void> => undefined),
   previewSession: { on: vi.fn() },
   showItemInFolder: vi.fn(),
   webviewSend: vi.fn(),
@@ -130,6 +135,7 @@ vi.mock("electron", () => ({
     createFromPath,
   },
   shell: {
+    openExternal,
     showItemInFolder,
   },
   session: {
@@ -200,6 +206,7 @@ const managerLayer = (
     ),
     Layer.provideMerge(DesktopBrowserHost.layer),
     Layer.provideMerge(layerBrowserSession),
+    Layer.provideMerge(Layer.mock(LoopbackTunnel.LoopbackTunnel)({ isTunnelled })),
     Layer.provideMerge(
       Layer.mock(ElectronDialog.ElectronDialog)({
         showMessageBoxSync: (options) => Effect.sync(() => showMessageBoxSync(options)),
@@ -1753,6 +1760,95 @@ describe("PreviewManager", () => {
       expect(JSON.parse(yield* Queue.take(lines))).toEqual({ type: "detached", ...serverTab });
       expect(JSON.parse(yield* Queue.take(lines))).toEqual({ type: "attached", ...serverTab });
       expect(statuses.at(-1)?.kind).toBe("Success");
+    }).pipe(Effect.provide(managerLayer())),
+  );
+
+  effectIt.effect("opens Google OAuth in the system browser instead of the guest", () =>
+    Effect.gen(function* () {
+      const changes = makeChangeSignal();
+      openExternal.mockClear();
+      openExternal.mockImplementation(async () => changes.notify());
+      const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+      const on = (event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+      };
+      const loadURL = vi.fn(async () => undefined);
+      const wc = Object.assign(
+        makeTestPreviewWebContents(async () => {
+          throw new Error("unused");
+        }, 42),
+        { isDevToolsOpened: () => false, getUserAgent: () => "Electron", loadURL, on },
+      );
+      const emit = (event: string, ...args: unknown[]) => {
+        for (const listener of listeners.get(event) ?? []) listener(...args);
+      };
+      /** Fires a main-frame navigation event and reports whether the manager cancelled it. */
+      const cancels = (event: string, url: string) => {
+        const preventDefault = vi.fn();
+        emit(event, { url, isMainFrame: true, preventDefault });
+        return preventDefault.mock.calls.length > 0;
+      };
+      fromId.mockReturnValue(wc);
+      const manager = yield* PreviewManager.PreviewManager;
+      let handoffUrl: string | undefined;
+      yield* manager.subscribeStateChanges((_tabId, state) =>
+        Effect.sync(() => {
+          handoffUrl = state.signInHandoff?.url;
+          changes.notify();
+        }),
+      );
+      yield* manager.createTab("tab_1");
+      yield* manager.registerWebview("tab_1", 42);
+      const oauth =
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id=cli&redirect_uri=http%3A%2F%2F127.0.0.1%3A8085%2F";
+
+      // A local tab's loopback redirect is this machine's, which the system browser reaches.
+      expect(cancels("will-navigate", oauth)).toBe(true);
+      yield* changes.until(() => handoffUrl === oauth);
+      expect(openExternal).toHaveBeenCalledWith(oauth);
+
+      // A tunnelled tab's loopback is the remote environment's, so the panel keeps the flow.
+      isTunnelled.mockReturnValueOnce(true);
+      expect(cancels("will-navigate", oauth)).toBe(false);
+      expect(
+        cancels(
+          "will-navigate",
+          "https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fmyaccount.google.com%2F",
+        ),
+      ).toBe(false);
+      expect(openExternal).toHaveBeenCalledTimes(1);
+
+      emit("did-navigate");
+      yield* changes.until(() => handoffUrl === undefined);
+
+      expect(cancels("will-redirect", oauth)).toBe(true);
+      const openWindow = vi.mocked(wc.setWindowOpenHandler).mock.calls[0]![0];
+      expect(
+        openWindow({ url: oauth, disposition: "new-window" } as Electron.HandlerDetails),
+      ).toEqual({ action: "deny" });
+      const popupListeners = new Map<string, (...args: unknown[]) => void>();
+      const popup = {
+        close: vi.fn(),
+        webContents: {
+          setIgnoreMenuShortcuts: vi.fn(),
+          setWindowOpenHandler: vi.fn(),
+          on: (event: string, listener: (...args: unknown[]) => void) => {
+            popupListeners.set(event, listener);
+          },
+        },
+      };
+      emit("did-create-window", popup);
+      const popupPreventDefault = vi.fn();
+      popupListeners.get("will-redirect")?.({
+        url: oauth,
+        isMainFrame: true,
+        preventDefault: popupPreventDefault,
+      });
+      expect(popupPreventDefault).toHaveBeenCalledOnce();
+      expect(popup.close).toHaveBeenCalledOnce();
+      yield* manager.navigate("tab_1", oauth);
+      yield* changes.until(() => openExternal.mock.calls.length === 5);
+      expect(loadURL).not.toHaveBeenCalled();
     }).pipe(Effect.provide(managerLayer())),
   );
 

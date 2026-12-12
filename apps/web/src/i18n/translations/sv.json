@@ -23102,5 +23102,7 @@
   "39b83a62239554fc": "Återställ riktning för användningsgränsstaplar till standard",
   "1d28859f957f9a4b": "Använt",
   "4817dcff4ca87b3a": [["elapsed"], " % använt vid det här laget"],
-  "e94e84ad2ecbd75f": "Orkestrerare"
+  "e94e84ad2ecbd75f": "Orkestrerare",
+  "be4a9fdb5edfb843": "Google-inloggningen öppnades i din webbläsare",
+  "0f768bf3f008dabf": "Google blockerar inloggning i appar som den här. Slutför inloggningen där och kom sedan tillbaka."
 }

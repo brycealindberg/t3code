@@ -1,4 +1,5 @@
 import { T, useGT, useMessages, Var } from "gt-react";
+import { ExternalLink } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -50,6 +51,40 @@ export function PreviewFileNotShown({
               <T context="verb">Download</T>
             </Button>
           ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function PreviewSignInOpenedInBrowser({
+  onOpenAgain,
+  onDismiss,
+}: {
+  onOpenAgain: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div className="scrollbar-gutter-both relative flex h-full min-h-0 w-full overflow-y-auto bg-background">
+      <div className="mx-auto flex w-full max-w-xl flex-1 flex-col px-8 py-12 sm:py-16">
+        <ExternalLink className="mb-6 size-12 text-muted-foreground/70" strokeWidth={1.5} />
+        <h1 className="mb-3 text-2xl font-semibold leading-tight text-foreground">
+          <T>Google sign-in opened in your browser</T>
+        </h1>
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          <T>
+            Google blocks sign-in inside apps like this one. Finish signing in there, then come
+            back.
+          </T>
+        </p>
+        <div className="mt-auto flex items-center gap-2 pt-8">
+          <div className="flex-1" />
+          <Button type="button" variant="outline" size="sm" onClick={onOpenAgain}>
+            <T>Open again</T>
+          </Button>
+          <Button type="button" size="sm" onClick={onDismiss}>
+            <T>Dismiss</T>
+          </Button>
         </div>
       </div>
     </div>

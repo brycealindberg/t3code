@@ -24896,5 +24896,7 @@
   "39b83a62239554fc": "Zresetuj kierunek pasków limitów użycia do domyślnego",
   "1d28859f957f9a4b": "Wykorzystano",
   "4817dcff4ca87b3a": ["Do tej pory wykorzystano ", ["elapsed"], "%"],
-  "e94e84ad2ecbd75f": "Orkiestrator"
+  "e94e84ad2ecbd75f": "Orkiestrator",
+  "be4a9fdb5edfb843": "Logowanie Google otwarto w przeglądarce",
+  "0f768bf3f008dabf": "Google blokuje logowanie w aplikacjach takich jak ta. Dokończ logowanie w przeglądarce, a potem wróć."
 }

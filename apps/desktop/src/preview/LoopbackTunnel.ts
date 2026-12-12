@@ -306,6 +306,8 @@ export class LoopbackTunnel extends Context.Service<
       readonly session: Electron.Session;
       readonly tunnelled: boolean;
     }) => Effect.Effect<void, LoopbackTunnelRouteError>;
+    /** Whether the session's loopback reaches its environment rather than this machine. */
+    readonly isTunnelled: (session: Electron.Session) => boolean;
     readonly resolveAccess: (input: {
       readonly requestId: string;
       readonly url: string | null;
@@ -697,6 +699,7 @@ const make = Effect.gen(function* () {
 
   return LoopbackTunnel.of({
     route,
+    isTunnelled: (session) => routed.has(session),
     resolveAccess,
     forward,
     stopForward,

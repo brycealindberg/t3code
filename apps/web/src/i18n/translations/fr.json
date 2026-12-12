@@ -23368,5 +23368,7 @@
   "39b83a62239554fc": "Réinitialiser le sens des barres de limite d’utilisation à la valeur par défaut",
   "1d28859f957f9a4b": "Utilisé",
   "4817dcff4ca87b3a": [["elapsed"], " % utilisé à ce stade"],
-  "e94e84ad2ecbd75f": "Orchestrateur"
+  "e94e84ad2ecbd75f": "Orchestrateur",
+  "be4a9fdb5edfb843": "La connexion Google s’est ouverte dans votre navigateur",
+  "0f768bf3f008dabf": "Google bloque la connexion dans les applications comme celle-ci. Terminez la connexion là-bas, puis revenez."
 }
