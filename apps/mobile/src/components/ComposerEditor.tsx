@@ -205,7 +205,7 @@ export function ComposerEditor({
   const selectedCitation = selected
     ? collectAssistantCitations(selected.source)[0]?.citation
     : undefined;
-  const selectedSkillName = selected?.source.match(/^\p{Sc}(.+)$/u)?.[1];
+  const selectedSkillName = selected?.source.match(/^[/\p{Sc}](.+)$/u)?.[1];
   const selectedSkill = selectedSkillName
     ? props.skills?.find((skill) => skill.name === selectedSkillName)
     : undefined;

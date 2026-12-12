@@ -128,6 +128,8 @@ export const ServerProviderSlashCommand = Schema.Struct({
   name: TrimmedNonEmptyString,
   description: Schema.optional(TrimmedNonEmptyString),
   input: Schema.optional(ServerProviderSlashCommandInput),
+  builtin: Schema.optional(Schema.Boolean),
+  aliases: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
 export type ServerProviderSlashCommand = typeof ServerProviderSlashCommand.Type;
 

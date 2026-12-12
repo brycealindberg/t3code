@@ -5,9 +5,83 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   detectComposerTrigger,
+  isBuiltinSlashCommandName,
+  isLeadingBuiltinSlashToken,
+  isSlashCommand,
+  isSlashSkillInvocation,
   parseSideChatCommand,
   serializeComposerFileLink,
+  skillInsertionToken,
 } from "./composerTrigger.ts";
+
+describe("slash command precedence", () => {
+  const catalog = {
+    skills: [
+      { name: "review", enabled: true },
+      { name: "goal", enabled: true },
+      { name: "clear", enabled: true },
+      { name: "status", enabled: true },
+      { name: "disabled", enabled: false },
+      { name: "private", enabled: true, userInvocable: false },
+    ],
+    slashCommands: [
+      { name: "review" },
+      { name: "status", builtin: true, aliases: ["st", "review"] },
+    ],
+  };
+
+  it.each(["/review", "/review these changes", "  /review\nchanges"])(
+    "preserves prompt context for %j",
+    (text) => {
+      expect(isSlashSkillInvocation(text, catalog)).toBe(true);
+      expect(isSlashCommand({ text, attachments: [] }, catalog)).toBe(false);
+    },
+  );
+
+  it.each(["/clear", "/goal", "/status", "/st", "/unknown", "/disabled", "/private"])(
+    "keeps %j as a command",
+    (text) => {
+      expect(isSlashSkillInvocation(text, catalog)).toBe(false);
+      expect(isSlashCommand({ text, attachments: [] }, catalog)).toBe(true);
+    },
+  );
+
+  it("keeps exact skill commands ahead of builtin aliases", () => {
+    expect(isBuiltinSlashCommandName("review", catalog.slashCommands)).toBe(false);
+    expect(isBuiltinSlashCommandName("st", catalog.slashCommands)).toBe(true);
+    expect(isBuiltinSlashCommandName("GOAL")).toBe(true);
+    expect(isBuiltinSlashCommandName("review", [{ name: "review", builtin: true }])).toBe(true);
+    expect(skillInsertionToken("review", catalog.slashCommands)).toBe("/review");
+    expect(skillInsertionToken("clear")).toBe("$clear");
+    expect(skillInsertionToken("st", catalog.slashCommands)).toBe("$st");
+  });
+
+  it.each(["Use /review", "/review/file.ts", "/review\\file.ts", "$review"])(
+    "does not treat %j as a native command",
+    (text) => {
+      expect(isSlashSkillInvocation(text, catalog)).toBe(false);
+      expect(isSlashCommand({ text, attachments: [] }, catalog)).toBe(false);
+    },
+  );
+
+  it("detects leading built-in slash tokens only when prefixed by / at message start", () => {
+    expect(isLeadingBuiltinSlashToken("/goal plan", 0, "goal", "/goal")).toBe(true);
+    expect(isLeadingBuiltinSlashToken(" \n/goal plan", 2, "goal", "/goal")).toBe(true);
+    expect(
+      isLeadingBuiltinSlashToken("/cost", 0, "cost", "/cost", [{ name: "cost", builtin: true }]),
+    ).toBe(true);
+    expect(isLeadingBuiltinSlashToken("Use /goal", 4, "goal", "/goal")).toBe(false);
+    expect(isLeadingBuiltinSlashToken("$goal", 0, "goal", "$goal")).toBe(false);
+    expect(
+      isLeadingBuiltinSlashToken("/review", 0, "review", "/review", catalog.slashCommands),
+    ).toBe(false);
+  });
+
+  it("retains unknown-catalog and attachment behavior", () => {
+    expect(isSlashCommand({ text: "/review", attachments: [] })).toBe(true);
+    expect(isSlashCommand({ text: "/goal", attachments: [{}] }, catalog)).toBe(false);
+  });
+});
 
 interface MarkdownNode {
   readonly type: string;

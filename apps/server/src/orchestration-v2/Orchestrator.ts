@@ -118,6 +118,8 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { resolveSlashCommandCatalog } from "../provider/skillCommandCatalog.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
@@ -1863,6 +1865,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const commandReceipts = yield* CommandReceiptStoreV2;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const commandCatalogFor = Effect.fnUntraced(function* (
+    command: OrchestrationV2Command,
+    thread: OrchestrationV2AppThread,
+    instanceId: ProviderInstanceId,
+    text: string,
+  ) {
+    const project = Option.getOrUndefined(
+      yield* projects.get(thread.projectId).pipe(mapDispatchError(command)),
+    );
+    const cwd = thread.worktreePath ?? project?.workspaceRoot;
+    return yield* resolveSlashCommandCatalog(
+      providerRegistry,
+      text,
+      instanceId,
+      cwd,
+      cwd
+        ? () =>
+            fileSystem.exists(cwd).pipe(
+              Effect.orElseSucceed(() => true),
+              Effect.map((exists) => (exists ? cwd : (project?.workspaceRoot ?? cwd))),
+            )
+        : undefined,
+    );
+  });
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
@@ -7135,7 +7162,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     yield* ensureSteeringMessage(input.command, input);
     // An explicit restart already gives up the turn, so only steering holds commands back.
-    if (!input.forceRestart && isSlashCommand(input)) {
+    if (
+      !input.forceRestart &&
+      isSlashCommand(
+        input,
+        yield* commandCatalogFor(
+          input.command,
+          input.projection.thread,
+          input.modelSelection.instanceId,
+          input.text,
+        ),
+      )
+    ) {
       return yield* new OrchestratorDispatchError({
         commandId: input.command.commandId,
         commandType: input.command.type,
@@ -8366,6 +8404,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
       projection = applyToProjection(projection, event);
     }
+    const commandCatalog = yield* commandCatalogFor(
+      command,
+      projection.thread,
+      modelSelection.instanceId,
+      command.text,
+    );
     // Native goal commands must not steer an existing turn.
     const parsedGoalCommand = parseGoalCommand(command);
     const goalCommand =
@@ -8376,7 +8420,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A goal command keeps the run it was sent at; the goal handling below queues it.
     let dispatchMode =
       goalCommand === null
-        ? resolveMessageDispatch(projection, command)
+        ? resolveMessageDispatch(projection, command, commandCatalog)
         : resolveMessageDispatchIntent(projection, command.dispatchMode, command.deliveryIntent);
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       const targetRunId = dispatchMode.targetRunId;
@@ -8648,7 +8692,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // A steer follow-up was declined by the active turn; steering it again loses it.
       command.steerFollowUpOfRunId === undefined &&
       // Steering refuses a command, so a notice that reads like one stays queued.
-      !isSlashCommand(command) &&
+      !isSlashCommand(command, commandCatalog) &&
       (delegatedCompletion !== undefined
         ? delegatedCompletion.taskIds.every(
             (id) =>
@@ -13546,7 +13590,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     // A steered command replaces the turn's task, so promoting one only moves it first.
-    const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
+    const isCommand =
+      goalCommand !== null ||
+      isSlashCommand(
+        queuedMessage,
+        yield* commandCatalogFor(
+          command,
+          projection.thread,
+          modelSelection.instanceId,
+          queuedMessage.text,
+        ),
+      );
     // The agent would decline this steer and queue it again, so it runs next like a command.
     const needsOwnTurn =
       !isCommand && target !== undefined && isLiveRun(target)
@@ -14011,10 +14065,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
     if (
       updatedRun.steerWhenReadyRunId !== undefined &&
-      (isSlashCommand({
-        text: command.text,
-        attachments: command.attachments ?? queuedMessage.attachments,
-      }) ||
+      (isSlashCommand(
+        {
+          text: command.text,
+          attachments: command.attachments ?? queuedMessage.attachments,
+        },
+        yield* commandCatalogFor(
+          command,
+          projection.thread,
+          modelSelection.instanceId,
+          command.text,
+        ),
+      ) ||
         (yield* limitForbidsParkedSteer))
     ) {
       const { steerWhenReadyRunId: _, ...queued } = updatedRun;
@@ -19853,6 +19915,7 @@ export const layer: Layer.Layer<
   | IdAllocator.IdAllocatorV2
   | ProjectStore.ProjectStoreV2
   | ProviderAdapterRegistryV2
+  | ProviderRegistry.ProviderRegistry
   | ProviderSessionManagerV2
   | ProviderSwitchServiceV2
   | ProjectionStoreV2

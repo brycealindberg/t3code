@@ -928,6 +928,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   // The save uses a draft snapshot; further typing would be discarded on success.
                   readOnly={isSubmissionLocked}
                   skills={composerMenu.skills}
+                  slashCommands={composerMenu.slashCommands}
                   selection={composerMenu.selection}
                   onChangeText={(text) => {
                     perfProbe?.key();

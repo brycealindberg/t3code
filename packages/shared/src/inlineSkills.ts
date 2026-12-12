@@ -25,6 +25,11 @@ export function* matchInlineSkills<Skill extends InlineSkill>(
     const skill = byName.get(name);
     if (!skill) continue;
     const start = match.index + (match[1]?.length ?? 0);
-    yield { start, end: match.index + match[0].length, skill, rawText: `$${name}` };
+    yield {
+      start,
+      end: match.index + match[0].length,
+      skill,
+      rawText: text[start] === "/" ? `/${name}` : `$${name}`,
+    };
   }
 }

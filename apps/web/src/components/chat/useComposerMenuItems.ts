@@ -66,6 +66,7 @@ const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<Pull
 /** Builds the @, /, $ and # suggestion lists, running the searches each trigger needs. */
 export function useComposerMenuItems({
   composerTrigger,
+  prompt,
   environmentId,
   linkedEnvironments,
   gitCwd,
@@ -86,6 +87,7 @@ export function useComposerMenuItems({
   modelMentions,
 }: {
   readonly composerTrigger: ComposerTrigger | null;
+  readonly prompt: string;
   readonly environmentId: EnvironmentId;
   readonly linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
   readonly gitCwd: string | null;
@@ -265,6 +267,7 @@ export function useComposerMenuItems({
       ];
     }
     if (composerTrigger.kind === "slash-command") {
+      const atMessageStart = prompt.slice(0, composerTrigger.rangeStart).trim() === "";
       const builtInSlashCommandItems = [
         {
           id: "slash:model",
@@ -306,6 +309,10 @@ export function useComposerMenuItems({
       const slashMenuSkills = getProviderSkillsForSlashMenu(
         selectedProviderSkills,
         showSkillsInSlashMenu,
+        {
+          atMessageStart,
+          slashCommands: selectedProviderSlashCommands,
+        },
       );
       const providerSlashCommandItems = getProviderSlashCommandsForSlashMenu(
         selectedProviderSlashCommands,
@@ -324,7 +331,7 @@ export function useComposerMenuItems({
         type: "skill" as const,
         provider: selectedProvider,
         skill,
-        label: `/skill:${skill.name}`,
+        label: `/${skill.name}`,
         description:
           skill.shortDescription ??
           skill.description ??
@@ -338,7 +345,7 @@ export function useComposerMenuItems({
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],
-        composerTrigger.rangeStart === 0,
+        atMessageStart,
       );
       return searchSlashCommandItems(slashCommandItems, query);
     }

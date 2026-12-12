@@ -56,7 +56,10 @@ import {
   type TurnItemId,
 } from "@t3tools/contracts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
-import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+import {
+  codexSkillMentionText,
+  slashSkillNames,
+} from "../../provider/Drivers/CodexSkillDispatch.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
@@ -568,14 +571,6 @@ function codexItemStatus(status: "inProgress" | "completed" | "failed" | "declin
         completed: true,
       };
   }
-}
-
-/**
- * The composers let a skill be typed with any currency sigil (`€review`), but
- * Codex only parses `$name` as a skill mention.
- */
-function codexSkillMentionText(text: string): string {
-  return text.replace(SKILL_MENTION_PATTERN, "$1$$$2");
 }
 
 const BACKGROUND_COMMAND_DETAIL_COMMAND_MAX_LENGTH = 200;
@@ -4377,10 +4372,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             | ProviderAdapter.ProviderAdapterV2SteerInput,
             "message"
           >,
+          cwd = input.runtimePolicy.cwd ?? serverConfig.cwd,
         ) {
           const inputItems: Array<CodexSchema.V2TurnStartParams__UserInput> = [];
+          const skillNames = new Set<string>();
+          if (slashSkillNames(turnInput.message.text).size > 0) {
+            const response = yield* client
+              .request("skills/list", { cwds: [cwd] })
+              .pipe(withAppServerDeadline("skills/list"));
+            const skills =
+              response.data.find((entry) => entry.cwd === cwd)?.skills ??
+              response.data.flatMap((entry) => entry.skills);
+            for (const skill of skills) {
+              if (skill.enabled) skillNames.add(skill.name);
+            }
+          }
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: codexSkillMentionText(turnInput.message.text),
+            text: codexSkillMentionText(turnInput.message.text, skillNames),
             attachments: turnInput.message.attachments,
             resolveExtractedTextPath: (path) =>
               DocumentText.resolveExtractedTextPath(path).pipe(
@@ -8754,13 +8762,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               turnInput,
               threadId,
               command.type === "set"
-                ? toCodexInput({
-                    ...turnInput,
-                    message: {
-                      ...turnInput.message,
-                      text: `This thread's goal is already set. Do not call create_goal. Start working on it now: ${command.objective}`,
+                ? toCodexInput(
+                    {
+                      ...turnInput,
+                      message: {
+                        ...turnInput.message,
+                        text: `This thread's goal is already set. Do not call create_goal. Start working on it now: ${command.objective}`,
+                      },
                     },
-                  })
+                    turnInput.runtimePolicy.cwd,
+                  )
                 : Effect.succeed([]),
             );
           },
@@ -9207,7 +9218,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 goalsPausedForWake.has(nativeThreadId) &&
                 goalsByNativeThread.get(nativeThreadId)?.status === "paused"
               ) {
-                return yield* activateGoal(turnInput, nativeThreadId, toCodexInput(turnInput));
+                return yield* activateGoal(
+                  turnInput,
+                  nativeThreadId,
+                  toCodexInput(turnInput, turnInput.runtimePolicy.cwd),
+                );
               }
               // Not in startNativeTurn: a capacity retry would replay its captured, possibly stale title.
               if (nativeThreadId != null) {
@@ -9215,7 +9230,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
               yield* startNativeTurn(
                 turnInput,
-                !continuation ? yield* toCodexInput(turnInput) : [],
+                !continuation ? yield* toCodexInput(turnInput, turnInput.runtimePolicy.cwd) : [],
               );
             }).pipe(
               Effect.mapError(
@@ -9256,7 +9271,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
 
               yield* applyServiceTier(threadId, turnInput.modelSelection);
-              const codexInput = yield* toCodexInput(turnInput);
+              const codexInput = yield* toCodexInput(turnInput, activeTurn.input.runtimePolicy.cwd);
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.
               const sentContext = (yield* Ref.get(additionalContextByThread)).get(threadId);

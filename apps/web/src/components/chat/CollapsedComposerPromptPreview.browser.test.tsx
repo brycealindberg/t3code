@@ -78,3 +78,37 @@ it("shows quotes, file mentions, context references and skills as chips", async 
   // The row is one tap target that expands the composer, so chips stay inert.
   expect(container.querySelector("button, a, [tabindex]")).toBeNull();
 });
+
+it("keeps leading built-in commands and skills in code un-chipified while chipping inline or $skill forms", async () => {
+  const skills = [
+    { name: "goal", path: "/skills/goal", enabled: true },
+    { name: "cost", path: "/skills/cost", enabled: true },
+    { name: "review-pr", displayName: "Review PR", path: "/skills/review-pr", enabled: true },
+  ];
+  const slashCommands = [{ name: "usage", builtin: true, aliases: ["cost"] }];
+
+  for (const [prompt, expectedChips] of [
+    ["/goal focus", []],
+    ["\n/cost now", []],
+    ["`/review-pr` in code", []],
+    ["```\n/review-pr\n```", []],
+    ["```\n/review-pr $review-pr", []],
+    ["`[package.json](package.json)` and `[notes.md](t3-context://v1/file/ctx_1)`", []],
+    [`\`${quote("Inside code.")}\`\n\`\`\`\n[package.json](package.json)\n\`\`\``, []],
+    ["Use /goal and /cost then /review-pr please", ["goal", "cost", "Review PR"]],
+    ["$goal then /review-pr please", ["goal", "Review PR"]],
+  ] as const) {
+    await using screen = await render(
+      <CollapsedComposerPromptPreview
+        prompt={prompt}
+        skills={skills}
+        slashCommands={slashCommands}
+        contextRecords={new Map()}
+        theme="light"
+      />,
+      { router: false },
+    );
+    const chips = [...screen.container.querySelectorAll('[data-slot="context-chip"]')];
+    expect(chips.map((chip) => chip.textContent)).toEqual(expectedChips);
+  }
+});

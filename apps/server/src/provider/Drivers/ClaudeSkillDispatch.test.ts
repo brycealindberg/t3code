@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { planClaudeSkillDispatch, type ClaudeSkillTarget } from "./ClaudeSkillDispatch.ts";
+import {
+  hasClaudeSkillMention,
+  planClaudeSkillDispatch,
+  type ClaudeSkillTarget,
+} from "./ClaudeSkillDispatch.ts";
 
 const skillPath = (name: string) => `/home/me/.claude/skills/${name}/SKILL.md`;
 
@@ -10,6 +14,46 @@ const skillMap = (names: Iterable<string>) =>
 const SKILLS = skillMap(["2spec", "implement", "review", "re-release-version"]);
 
 describe("planClaudeSkillDispatch", () => {
+  it("dispatches slash skills without treating paths or built-in commands as skills", () => {
+    expect(planClaudeSkillDispatch("Use /review then /implement the fixes", SKILLS)).toEqual({
+      leadingText: "Use /review then /implement the fixes",
+      commandText: "/implement the fixes",
+    });
+    expect(planClaudeSkillDispatch("/compact /review/file /usr/local", SKILLS)).toBeUndefined();
+  });
+
+  it("preserves leading native commands and their aliases when arguments mention skills", () => {
+    const commands = [{ name: "usage", builtin: true, aliases: ["cost"] }];
+    for (const prompt of [
+      "/compact focus on /review",
+      "/goal fix this with /review",
+      "/cost /review",
+    ]) {
+      expect(planClaudeSkillDispatch(prompt, SKILLS, 0, commands)).toBeUndefined();
+    }
+    expect(
+      planClaudeSkillDispatch("/review the changes", SKILLS, 0, [
+        { name: "review", builtin: false },
+      ]),
+    ).toEqual({ leadingText: undefined, commandText: "/review the changes" });
+  });
+
+  it("uses skill-file instructions for inline native-command collisions", () => {
+    const skills = skillMap(["goal", "review"]);
+    expect(planClaudeSkillDispatch("Use /goal", skills)).toEqual({
+      leadingText: undefined,
+      commandText: `User request:\nUse /goal [The user invoked this skill. Follow the instructions at: ${skillPath("goal")}]`,
+    });
+    expect(planClaudeSkillDispatch("/review then /goal", skills)).toEqual({
+      leadingText: undefined,
+      commandText: `/review then /goal [The user invoked this skill. Follow the instructions at: ${skillPath("goal")}]`,
+    });
+    expect(planClaudeSkillDispatch("$goal", skills)).toEqual({
+      leadingText: undefined,
+      commandText: `User request:\n/goal [The user invoked this skill. Follow the instructions at: ${skillPath("goal")}]`,
+    });
+  });
+
   // regression: #9128 skills picked from the composer did not run
   it("leaves a prompt without a known skill untouched", () => {
     expect(planClaudeSkillDispatch("fix the build", SKILLS)).toBeUndefined();
@@ -60,6 +104,24 @@ describe("planClaudeSkillDispatch", () => {
     ).toEqual({
       leadingText: `/interrogate [The user invoked this skill. Follow the instructions at: ${skillPath("interrogate")}] then /interrogate then /implement and /implement the fixes`,
       commandText: "/implement the fixes",
+    });
+  });
+
+  it("ignores skill mentions inside fenced code blocks and inline code spans", () => {
+    const fenced = "```\n/review\n$review\n```";
+    const inline = "Check `/review` and `$implement` examples";
+    expect(hasClaudeSkillMention(fenced)).toBe(false);
+    expect(hasClaudeSkillMention(inline)).toBe(false);
+    expect(planClaudeSkillDispatch(fenced, SKILLS)).toBeUndefined();
+    expect(planClaudeSkillDispatch(inline, SKILLS)).toBeUndefined();
+    expect(hasClaudeSkillMention("Explain this example:\n```\n/review")).toBe(false);
+    expect(planClaudeSkillDispatch("Explain this example:\n```\n/review", SKILLS)).toBeUndefined();
+
+    const mixed = "```\n/implement\n```\nNow /review the diff";
+    expect(hasClaudeSkillMention(mixed)).toBe(true);
+    expect(planClaudeSkillDispatch(mixed, SKILLS)).toEqual({
+      leadingText: "```\n/implement\n```\nNow /review the diff",
+      commandText: "/review the diff",
     });
   });
 });

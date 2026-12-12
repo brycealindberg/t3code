@@ -1401,6 +1401,31 @@ describe("CodexAdapterV2 session initialize", () => {
   // regression: #24300 a stopped shared app-server left a loaded thread's next turn pending forever
   it.effect.each([
     {
+      method: "skills/list",
+      entries: [
+        ...turnPreamble.slice(0, 5),
+        {
+          type: "expect_outbound",
+          label: "thread/name/set",
+          frame: {
+            id: 3,
+            method: "thread/name/set",
+            params: { threadId: "turn-start-unanswered", name: CODEX_TEST_THREAD_TITLE },
+          },
+        } satisfies CodexReplay.CodexAppServerReplayEntry,
+        {
+          type: "emit_inbound",
+          label: "thread/name/set",
+          frame: { id: 3, result: {} },
+        } satisfies CodexReplay.CodexAppServerReplayEntry,
+        {
+          type: "expect_outbound",
+          label: "skills/list",
+          frame: { id: 4, method: "skills/list", params: { cwds: ["/workspace"] } },
+        } satisfies CodexReplay.CodexAppServerReplayEntry,
+      ],
+    },
+    {
       method: "config/read",
       entries: [
         ...turnPreamble.slice(0, 5),
@@ -1430,7 +1455,7 @@ describe("CodexAdapterV2 session initialize", () => {
       ],
     },
     { method: "turn/start", entries: turnPreamble.slice(0, 6) },
-  ])("fails a turn whose $method the shared app-server never answers", ({ entries }) =>
+  ])("fails a turn whose $method the shared app-server never answers", ({ entries, method }) =>
     Effect.gen(function* () {
       const written = yield* Deferred.make<void>();
       const session = yield* openReplaySession(
@@ -1450,7 +1475,7 @@ describe("CodexAdapterV2 session initialize", () => {
             providerThread,
             now: yield* DateTime.now,
             attemptId: RunAttemptId.make("turn-start-unanswered-attempt"),
-            text: "Hello",
+            text: method === "skills/list" ? "Use /review" : "Hello",
           }),
         )
         .pipe(
@@ -1656,6 +1681,116 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         awaitTerminal: (count: number) => changes.until(() => terminalEvents().length >= count),
       };
     });
+
+  it.effect.each(["/workspace", "/canonical/workspace"])(
+    "dispatches slash skills from the native catalog for cwd %s",
+    (catalogCwd) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "slash-skills-thread";
+        const nativeTurnId = "slash-skills-turn";
+        const prompt = "/review /disabled /missing /review/file /usr/local";
+        const entries = codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId,
+          prompt,
+          sentPrompt: "$review /disabled /missing /review/file /usr/local",
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `slash-skills-${catalogCwd.replaceAll("/", "-")}`,
+            entries: [
+              ...entries.slice(0, 5),
+              {
+                type: "expect_outbound",
+                label: "thread/name/set",
+                frame: {
+                  id: 3,
+                  method: "thread/name/set",
+                  params: { threadId: nativeThreadId, name: CODEX_TEST_THREAD_TITLE },
+                },
+              },
+              { type: "emit_inbound", label: "thread/name/set", frame: { id: 3, result: {} } },
+              {
+                type: "expect_outbound",
+                label: "skills/list",
+                frame: { id: 4, method: "skills/list", params: { cwds: ["/workspace"] } },
+              },
+              {
+                type: "emit_inbound",
+                label: "skills/list",
+                frame: {
+                  id: 4,
+                  result: {
+                    data: [
+                      {
+                        cwd: catalogCwd,
+                        errors: [],
+                        skills: [
+                          {
+                            name: "review",
+                            description: "Review changes",
+                            path: "/workspace/.agents/skills/review/SKILL.md",
+                            scope: "repo",
+                            enabled: true,
+                          },
+                          {
+                            name: "disabled",
+                            description: "Disabled skill",
+                            path: "/workspace/.agents/skills/disabled/SKILL.md",
+                            scope: "repo",
+                            enabled: false,
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              },
+              ...entries
+                .slice(5)
+                .map((entry) =>
+                  entry.type !== "runtime_exit" &&
+                  Predicate.isObject(entry.frame) &&
+                  typeof entry.frame.id === "number"
+                    ? withReplayRequestId(entry, 5)
+                    : entry,
+                ),
+              {
+                type: "emit_inbound",
+                label: "turn/completed",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("slash-skills-attempt"),
+            text: prompt,
+          }),
+        );
+        yield* harness.awaitTerminal(1);
+        assert.equal(harness.terminalEvents()[0]?.status, "completed");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
 
   it.effect.each([
     { serverName: "t3-code", asked: true, expected: { own: true } },

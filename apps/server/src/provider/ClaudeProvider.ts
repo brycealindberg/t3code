@@ -401,6 +401,8 @@ function parseClaudeInitializationCommands(
           name,
           ...(description ? { description } : {}),
           ...(argumentHint ? { input: { hint: argumentHint } } : {}),
+          ...(command.builtin !== undefined ? { builtin: command.builtin } : {}),
+          ...(command.aliases ? { aliases: command.aliases } : {}),
         } satisfies ServerProviderSlashCommand,
       ];
     }),
@@ -430,6 +432,10 @@ function dedupeSlashCommands(
 
     commandsByName.set(key, {
       ...existing,
+      ...(command.builtin === true ? { ...command, name, builtin: true } : {}),
+      ...(existing.aliases || command.aliases
+        ? { aliases: [...new Set([...(existing.aliases ?? []), ...(command.aliases ?? [])])] }
+        : {}),
       ...(existing.description
         ? {}
         : command.description

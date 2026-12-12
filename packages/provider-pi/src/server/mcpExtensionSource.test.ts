@@ -745,31 +745,33 @@ async function loadInputHook(commands: ReadonlyArray<SkillCommand>) {
 }
 
 describe("Pi skill references", () => {
-  it("loads every selected skill once while preserving inline prose, whitespace, and images", async () => {
-    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-skill-mentions-"));
-    try {
-      const alpha = NodePath.join(directory, "alpha.md");
-      const beta = NodePath.join(directory, "beta.md");
-      await NodeFSP.writeFile(alpha, "ALPHA_INSTRUCTIONS");
-      await NodeFSP.writeFile(beta, "BETA_INSTRUCTIONS");
-      const hook = await loadInputHook([
-        { name: "skill:alpha", source: "skill", sourceInfo: { path: alpha } },
-        { name: "skill:beta", source: "skill", sourceInfo: { path: beta } },
-      ]);
-      const text =
-        "Please use the $alpha philosophy，$beta。 And $alpha.\n```ts\n  const x = 1;\n```";
-      const images = [{ type: "image", data: "fixture" }];
-      const result = await hook({ text, images }, { ui: { notify: assert.fail } });
-      assert.equal(result?.action, "transform");
-      assert.isTrue(result?.text.startsWith(text + "\n\n"));
-      assert.equal(result?.text.split("ALPHA_INSTRUCTIONS").length, 2);
-      assert.equal(result?.text.split("BETA_INSTRUCTIONS").length, 2);
-      assert.include(result?.text ?? "", `References are relative to ${directory}.`);
-      assert.strictEqual(result?.images, images);
-    } finally {
-      await NodeFSP.rm(directory, { recursive: true });
-    }
-  });
+  it.each(["$", "/"])(
+    "loads every %s skill once while preserving inline prose, whitespace, and images",
+    async (prefix) => {
+      const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-skill-mentions-"));
+      try {
+        const alpha = NodePath.join(directory, "alpha.md");
+        const beta = NodePath.join(directory, "beta.md");
+        await NodeFSP.writeFile(alpha, "ALPHA_INSTRUCTIONS");
+        await NodeFSP.writeFile(beta, "BETA_INSTRUCTIONS");
+        const hook = await loadInputHook([
+          { name: "skill:alpha", source: "skill", sourceInfo: { path: alpha } },
+          { name: "skill:beta", source: "skill", sourceInfo: { path: beta } },
+        ]);
+        const text = `Please use the ${prefix}alpha philosophy，${prefix}beta。 And ${prefix}alpha.\n\`\`\`ts\n  const x = 1;\n\`\`\``;
+        const images = [{ type: "image", data: "fixture" }];
+        const result = await hook({ text, images }, { ui: { notify: assert.fail } });
+        assert.equal(result?.action, "transform");
+        assert.isTrue(result?.text.startsWith(text + "\n\n"));
+        assert.equal(result?.text.split("ALPHA_INSTRUCTIONS").length, 2);
+        assert.equal(result?.text.split("BETA_INSTRUCTIONS").length, 2);
+        assert.include(result?.text ?? "", `References are relative to ${directory}.`);
+        assert.strictEqual(result?.images, images);
+      } finally {
+        await NodeFSP.rm(directory, { recursive: true });
+      }
+    },
+  );
 
   it("leaves unknown references and native skill commands for Pi", async () => {
     const hook = await loadInputHook([
@@ -784,6 +786,40 @@ describe("Pi skill references", () => {
       "Use the formula $alpha$ here.",
     ]) {
       assert.isUndefined(await hook({ text }, { ui: { notify: assert.fail } }));
+    }
+  });
+
+  it("ignores skills inside Markdown code and preserves leading built-in commands", async () => {
+    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-skill-guards-"));
+    try {
+      const alpha = NodePath.join(directory, "alpha.md");
+      const goal = NodePath.join(directory, "goal.md");
+      await NodeFSP.writeFile(alpha, "ALPHA_BODY");
+      await NodeFSP.writeFile(goal, "GOAL_BODY");
+      const hook = await loadInputHook([
+        { name: "skill:alpha", source: "skill", sourceInfo: { path: alpha } },
+        { name: "skill:goal", source: "skill", sourceInfo: { path: goal } },
+        { name: "custom", source: "builtin", sourceInfo: { path: "/builtin" } },
+      ]);
+
+      for (const text of [
+        "```md\n/alpha\n$goal\n```",
+        "Explain this example:\n```\n/alpha",
+        "Keep ` /alpha ` and `$goal` as code",
+        "/compact focus on /alpha",
+        "  \n/goal implement now",
+        "/custom /alpha",
+      ]) {
+        assert.isUndefined(await hook({ text }, { ui: { notify: assert.fail } }));
+      }
+
+      for (const inline of ["Use /goal", "$goal"]) {
+        const result = await hook({ text: inline }, { ui: { notify: assert.fail } });
+        assert.equal(result?.action, "transform");
+        assert.include(result?.text ?? "", "GOAL_BODY");
+      }
+    } finally {
+      await NodeFSP.rm(directory, { recursive: true });
     }
   });
 });

@@ -3,6 +3,7 @@ import { formatComposerModelMention } from "@t3tools/client-runtime/composer-mod
 import {
   isProviderSkillUserInvocable,
   resolveProviderSkillsForCwd,
+  resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
 import {
   type ActiveTurnComposerAction,
@@ -498,6 +499,9 @@ export function Composer(props: {
   const local = useComposerLocalCommands(props.threadRef, props.run !== undefined);
   const picks = useThreadPicks(props.threadRef);
   const { cwd } = useComposerWorkspace(props.threadRef, props.run !== undefined);
+  const slashCommands = local.provider
+    ? resolveProviderSlashCommandsForCwd(local.provider, cwd)
+    : [];
   // What the draft's `$skill` and `model:` mentions chip as.
   const skillLabels = new Map(
     (local.provider ? resolveProviderSkillsForCwd(local.provider, cwd) : [])
@@ -520,6 +524,7 @@ export function Composer(props: {
       text,
       records: readComposerDraft(composerKey).records,
       skillLabels,
+      slashCommands,
       modelLabels,
       theme,
       previous: inlineTokens.current,
@@ -529,7 +534,11 @@ export function Composer(props: {
     inlineTokens.current = result.inlineTokens;
     return result.chips;
   };
-  const chipInputsKey = `${[...skillLabels].join()}\u0000${[...modelLabels].join()}`;
+  const builtinCommandKey = slashCommands
+    .filter((command) => command.builtin)
+    .map((command) => `${command.name}:${command.aliases?.join(",") ?? ""}`)
+    .join();
+  const chipInputsKey = `${[...skillLabels].join()}\u0000${[...modelLabels].join()}\u0000${builtinCommandKey}`;
   const latestChipsFor = useRef(chipsFor);
   useLayoutEffect(() => {
     latestChipsFor.current = chipsFor;
@@ -1131,6 +1140,7 @@ export function Composer(props: {
         threadRef={props.threadRef}
         draftKey={composerKey}
         trigger={capturing || transcribing || !editable ? null : trigger}
+        atMessageStart={trigger !== null && draft.slice(0, trigger.rangeStart).trim() === ""}
         hasThread={props.run !== undefined}
         onEdit={menuEdit}
       />

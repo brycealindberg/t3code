@@ -1,6 +1,8 @@
 // Frame untrusted values with unpredictable per-request tags and break their mentions, preserving template mentions.
 // Whole-set placeholders redact credentials; named placeholders return raw values.
 
+import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+
 export interface WebhookRequest {
   readonly method: string;
   readonly path: string;
@@ -50,6 +52,15 @@ const PLACEHOLDER = /\{\{([^{}]*)\}\}/g;
 // Break mentions before provider CLI parsing, including currency signs, embedded @, commands, context links and frame tags.
 // Checked with Claude Code 2.1.296, Codex 0.162.1, Pi 1.2.0 and dsh 0.2.0-rc.2; others may parse more.
 const MENTION = /[\p{Sc}@]|(?<=^|\s)\/(?=[^\s/]+(?:\s|$))|t3-context(?=:)|webhook(?=-data)/giu;
+
+const breakMentions = (text: string) =>
+  text
+    .replace(MENTION, "$&\u2060")
+    .replace(
+      SKILL_MENTION_PATTERN,
+      (match, prefix: string) =>
+        `${match.slice(0, prefix.length + 1)}\u2060${match.slice(prefix.length + 1)}`,
+    );
 
 // The string constructor drops one leading "?", which in bare query or form text is data.
 const parseParams = (text: string) => new URLSearchParams(`?${text}`);
@@ -198,7 +209,7 @@ export function renderWebhookPrompt(
     if (text === "") return "";
     if (raw) return text;
     framed = true;
-    return `<${tag}>${text.replace(MENTION, "$&\u2060")}</${tag}>`;
+    return `<${tag}>${breakMentions(text)}</${tag}>`;
   });
   if (!framed) return { prompt, missing };
   return {

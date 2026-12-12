@@ -76,6 +76,19 @@ describe("renderWebhookPrompt", () => {
     assert.deepEqual(collectComposerContextReferences(rendered.prompt), []);
   });
 
+  it("keeps script-punctuation-bounded slash skill mentions in a request inert", () => {
+    const text =
+      "Check 。/review （/review） 。/review。次/foo and /review. while keeping https://github.com/org/repo/pull/45 and /api/hooks/task-1 intact";
+    const rendered = renderWebhookPrompt(
+      "{{body.text}}",
+      { ...githubPullRequest, bodyText: JSON.stringify({ text }) },
+      "id",
+    );
+    assert.deepEqual([...rendered.prompt.matchAll(SKILL_MENTION_PATTERN)], []);
+    assert.include(rendered.prompt, "https://github.com/org/repo/pull/45");
+    assert.include(rendered.prompt, "/api/hooks/task-1");
+  });
+
   it("addresses form-encoded bodies and leaves other bodies to {{body}}", () => {
     const form = renderWebhookPrompt(
       "{{body.event.type}} by {{body.user_name}}",

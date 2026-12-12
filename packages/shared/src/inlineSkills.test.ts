@@ -2,6 +2,15 @@ import { describe, expect, it } from "vite-plus/test";
 import { matchInlineSkills } from "./inlineSkills.ts";
 
 describe("matchInlineSkills", () => {
+  it("matches known slash skills and retains their slash when copied", () => {
+    const skill = { name: "review" };
+    expect([
+      ...matchInlineSkills("Use /review and /clear /review/file https://example.com/review", [
+        skill,
+      ]),
+    ]).toEqual([{ start: 4, end: 11, skill, rawText: "/review" }]);
+  });
+
   it("preserves offsets, skill identity, first-name precedence, and unknown tokens", () => {
     const first = { name: "design", displayName: "Design" };
     const duplicate = { name: "design", displayName: "Other design" };

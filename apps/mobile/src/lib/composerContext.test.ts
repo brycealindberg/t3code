@@ -187,6 +187,21 @@ describe("mobile composer context", () => {
         .filter((token) => token.type === "skill")
         .map((token) => token.source),
     ).toEqual(["$babysit"]);
+    const builtinText = "/goal and /cost then /goal ";
+    expect(
+      composerContextEditorTokens(
+        builtinText,
+        collectComposerInlineTokens(builtinText, { findMath: markdownMathRanges }),
+        composerSkillLabels([
+          { ...babysit, name: "goal" },
+          { ...babysit, name: "cost" },
+        ]),
+        [],
+        [{ name: "cost", builtin: true }],
+      )
+        .filter((token) => token.type === "skill")
+        .map((token) => `${token.start}:${token.source}`),
+    ).toEqual(["10:/cost", "21:/goal"]);
   });
 
   it("removes deleted payloads but keeps the screenshot linked to a remaining annotation", () => {

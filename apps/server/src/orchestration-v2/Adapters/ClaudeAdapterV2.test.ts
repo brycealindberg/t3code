@@ -3506,6 +3506,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     });
 
   const makeWakeHarnessWithOptions = (options?: {
+    readonly slashCommands?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["slashCommands"];
     readonly close?: (sdkMessages: Queue.Queue<SDKMessage>) => Effect.Effect<void>;
     readonly interrupt?: Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
     readonly setPermissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["setPermissionMode"];
@@ -3645,6 +3646,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 processQueues.push(processMessages);
                 return {
                   messages,
+                  ...(options?.slashCommands === undefined
+                    ? {}
+                    : { slashCommands: options.slashCommands }),
                   offer: (message: SDKUserMessage) =>
                     Effect.sync(() => {
                       offeredMessages.push(message);
@@ -3677,6 +3681,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               processQueues.push(sdkMessages);
               return {
                 messages,
+                ...(options?.slashCommands === undefined
+                  ? {}
+                  : { slashCommands: options.slashCommands }),
                 offer: (message) =>
                   Effect.sync(() => {
                     offeredMessages.push(message);
@@ -5279,6 +5286,119 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it("keeps a /goal that mentions a skill as one native goal command (#29750)", () => {
+    const message = ClaudeAdapterV2.makeClaudeUserMessage({
+      text: "/goal fix all the gaps.\ndecompile target.ipa into ./target/\n$review",
+      skills: new Map([["review", { path: "/home/me/.claude/skills/review/SKILL.md" }]]),
+    });
+    const content = message.message.content;
+    assert.isString(content);
+    assert.match(
+      content as string,
+      /^\/goal fix all the gaps\.\ndecompile target\.ipa into \.\/target\/\n/,
+    );
+  });
+
+  it("keeps built-in commands native and inline colliding skills as ordinary requests", () => {
+    const skills = new Map([
+      ["goal", { path: "/home/me/.claude/skills/goal/SKILL.md" }],
+      ["review", { path: "/home/me/.claude/skills/review/SKILL.md" }],
+    ]);
+    for (const text of ["/compact focus on /review", "/goal fix this with /review"]) {
+      assert.equal(ClaudeAdapterV2.makeClaudeUserMessage({ text, skills }).message.content, text);
+    }
+    assert.deepEqual(
+      ClaudeAdapterV2.makeClaudeUserMessage({ text: "Use /goal", skills }).message.content,
+      [
+        {
+          type: "text",
+          text: "User request:\nUse /goal [The user invoked this skill. Follow the instructions at: /home/me/.claude/skills/goal/SKILL.md]",
+        },
+      ],
+    );
+  });
+
+  it.effect(
+    "uses native command metadata on sends and inline skill steering with attachments",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-command-skills-" });
+        for (const name of ["cost", "review"]) {
+          const directory = path.join(homePath, "skills", name);
+          yield* fs.makeDirectory(directory, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(directory, "SKILL.md"),
+            `---\nname: ${name}\n---\nFollow the ${name} instructions.\n`,
+          );
+        }
+        const harness = yield* makeWakeHarnessWithOptions({
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath },
+          slashCommands: Effect.succeed([
+            {
+              name: "usage",
+              description: "Show usage",
+              argumentHint: "",
+              builtin: true,
+              aliases: ["cost"],
+            },
+          ]),
+        });
+        const input = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("command-skill-dispatch"),
+          text: "/cost focus on /review",
+          attachments: [],
+          runtimePolicy: { ...CLAUDE_TEST_RUNTIME_POLICY, cwd: homePath },
+        });
+        yield* harness.runtime.startTurn(input);
+        assert.equal(harness.offeredMessages[0]?.message.content, "/cost focus on /review");
+
+        const attachment = ChatFileAttachment.make({
+          type: "file",
+          id: ChatAttachmentId.make("command-skill-12345678-1234-1234-1234-123456789abc"),
+          name: "requirements.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 4,
+        });
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: input.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: `turn:${input.attemptId}`,
+          }),
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("command-skill-steer"),
+            text: "Use /cost",
+            attachments: [attachment],
+          },
+        });
+        const attachmentNote = `\n\n[Attached file "requirements.pdf" is saved at: ${path.join(harness.attachmentsDir, attachmentRelativePath(attachment)!)}]`;
+        assert.deepEqual(harness.offeredMessages[1]?.message.content, [
+          {
+            type: "text",
+            text: `User request:\nUltrathink:\nUse /cost [The user invoked this skill. Follow the instructions at: ${path.join(homePath, "skills", "cost", "SKILL.md")}]${attachmentNote}`,
+          },
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
   // regression: #15708 Stop must not silently drop a steer Claude queued behind a foreground task
   it.effect.each([
     {

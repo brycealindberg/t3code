@@ -41,6 +41,38 @@ describe("detectComposerMenuTrigger", () => {
 });
 
 describe("mobile slash commands", () => {
+  it("inserts slash skill syntax without changing the rest of the draft", () => {
+    expect(
+      resolveComposerCommandSelection({
+        draftMessage: "Use /rev next",
+        trigger: { rangeStart: 4, rangeEnd: 8 },
+        item: {
+          id: "skill:review",
+          type: "skill",
+          label: "/review",
+          description: "Review the changes",
+          skill: { name: "review", path: "/skills/review/SKILL.md", enabled: true },
+        },
+      }),
+    ).toEqual({ text: "Use /review  next", cursor: 12 });
+  });
+
+  it("inserts a skill named like a built-in command as $name", () => {
+    expect(
+      resolveComposerCommandSelection({
+        draftMessage: "$cl",
+        trigger: { rangeStart: 0, rangeEnd: 3 },
+        item: {
+          id: "skill:clear",
+          type: "skill",
+          label: "$clear",
+          description: "Custom clear skill",
+          skill: { name: "clear", path: "/skills/clear/SKILL.md", enabled: true },
+        },
+      }),
+    ).toEqual({ text: "$clear ", cursor: 7 });
+  });
+
   it("keeps a provider's native /plan", () => {
     const items = buildComposerSlashCommandItems({
       query: "pl",

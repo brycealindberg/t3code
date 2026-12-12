@@ -228,6 +228,22 @@ export function isInsideMarkdownCode(markdown: string, cursor: number): boolean 
   return codeRanges(markdown, true, true).some(({ start, end }) => start < cursor && cursor < end);
 }
 
+export function markdownCodeRanges(
+  markdown: string,
+  inline = false,
+  unclosed = false,
+): ReadonlyArray<{ readonly start: number; readonly end: number }> {
+  return codeRanges(markdown, inline, unclosed);
+}
+
+export function overlapsMarkdownCodeRange(
+  ranges: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+  start: number,
+  end: number,
+): boolean {
+  return ranges.some((range) => start < range.end && end > range.start);
+}
+
 export function collectComposerContextReferences(
   text: string,
 ): ComposerContextReferenceOccurrence[] {

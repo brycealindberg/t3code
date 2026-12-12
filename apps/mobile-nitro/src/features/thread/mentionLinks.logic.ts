@@ -21,7 +21,7 @@ export interface MentionModel {
   readonly driver: string;
 }
 
-const SKILL_SIGN = /\p{Sc}[A-Za-z0-9]/u;
+const SKILL_SIGN = /(?:^|\s)\/[A-Za-z0-9]|\p{Sc}[A-Za-z0-9]/u;
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // apps/mobile's accents (lib/composerChipPresentation.ts, lib/contextChipIcons.generated.ts).
@@ -118,8 +118,9 @@ export function mentionLinkPattern(
 ): string | null {
   const patterns: string[] = [];
   if (skills.length > 0) {
+    const names = alternatives(skills.map((skill) => skill.name));
     patterns.push(
-      `(?<![A-Za-z0-9_-])(?<!\\p{Sc})\\p{Sc}(?:${alternatives(skills.map((skill) => skill.name))})(?![A-Za-z0-9_-])`,
+      `(?<![A-Za-z0-9_-])(?<!\\p{Sc})\\p{Sc}(?:${names})(?![A-Za-z0-9_-])|(?<!\\S)/(?:${names})(?=\\s|$)`,
     );
   }
   if (models.length > 0) {
@@ -155,8 +156,7 @@ export function mentionLinkTarget(
       details: `${model.providerLabel}\n${model.source}`,
     };
   }
-  // Only `$name`: that is the spelling each skill's pill is keyed on.
-  const name = /^\p{Sc}(.+)$/u.exec(url)?.[1];
+  const name = /^[/\p{Sc}](.+)$/u.exec(url)?.[1];
   const skill = name === undefined ? undefined : skills.find((entry) => entry.name === name);
   if (skill === undefined) return null;
   const path = skill.path && !/^[a-z][a-z\d+.-]*:\/\//i.test(skill.path) ? skill.path : undefined;
@@ -190,17 +190,25 @@ export function mentionLinksJson(
   ];
   for (const skill of skills) {
     const color = look.color(SKILL_CHIP_ACCENT);
-    entries.push({
-      // Any currency sign opens a skill, as in apps/mobile, so the pill matches by pattern where
-      // the renderer reads one; `url` is the usual spelling for a renderer that does not.
-      pattern: `^\\p{Sc}${escapeRegExp(skill.name)}$`,
-      url: `$${skill.name}`,
+    const entry = {
       color,
       ...font,
       icon: SKILL_CHIP_ICON,
       iconTint: color,
       pill: markdownLinkPill(formatProviderSkillDisplayName(skill)),
-    });
+    };
+    const legacyDollarEntry = {
+      ...entry,
+      url: `$${skill.name}`,
+    };
+    entries.push(
+      {
+        ...entry,
+        pattern: `^[/\\p{Sc}]${escapeRegExp(skill.name)}$`,
+        url: `/${skill.name}`,
+      },
+      legacyDollarEntry,
+    );
   }
   for (const model of models) {
     const chip = Object.hasOwn(PROVIDER_CHIPS, model.driver) ? PROVIDER_CHIPS[model.driver] : null;

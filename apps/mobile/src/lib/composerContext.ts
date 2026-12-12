@@ -34,6 +34,10 @@ import {
   composerMathRanges,
   type ComposerInlineToken,
 } from "@t3tools/shared/composerInlineTokens";
+import {
+  isLeadingBuiltinSlashToken,
+  type SlashCommandCatalog,
+} from "@t3tools/shared/composerTrigger";
 import { markdownMathRanges } from "@t3tools/shared/markdownMath";
 
 export { reidentifyComposerContext } from "@t3tools/shared/composerContextReferences";
@@ -168,13 +172,22 @@ export function composerContextEditorTokens(
   tokens: readonly ComposerInlineToken[],
   knownSkills: { has(name: string): boolean },
   modelTokens: ReadonlyArray<ComposerModelMentionOccurrence> = [],
+  slashCommands: SlashCommandCatalog["slashCommands"] = [],
 ) {
   const references = collectComposerContextReferences(text);
   const citations = collectAssistantCitations(text);
   const inlineTokens = tokens.filter(
     (token) =>
       // `$HOME` and other `$name` text that is not one of the provider's skills stays prose.
-      (token.type !== "skill" || knownSkills.has(token.value)) &&
+      (token.type !== "skill" ||
+        (knownSkills.has(token.value) &&
+          !isLeadingBuiltinSlashToken(
+            text,
+            token.start,
+            token.value,
+            token.source,
+            slashCommands,
+          ))) &&
       !references.some((ref) => token.start < ref.end && token.end > ref.start) &&
       !citations.some((ref) => token.start < ref.end && token.end > ref.start),
   );

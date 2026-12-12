@@ -39,7 +39,9 @@ import {
   detectComposerTrigger,
   replaceTextRange,
   serializeComposerFileLink,
+  skillInsertionToken,
   type ComposerTrigger,
+  type SlashCommandCatalog,
 } from "@t3tools/shared/composerTrigger";
 import {
   insertRankedSearchResult,
@@ -242,13 +244,14 @@ export function resolveComposerCommandSelection(input: {
   readonly draftMessage: string;
   readonly trigger: Pick<ComposerTrigger, "rangeStart" | "rangeEnd">;
   readonly item: ComposerCommandItem;
+  readonly slashCommands?: SlashCommandCatalog["slashCommands"];
 }): { readonly text: string; readonly cursor: number } {
   const { draftMessage, trigger, item } = input;
   let replacement = "";
   if (item.type === "path") {
     replacement = `${serializeComposerFileLink(item.path)} `;
   } else if (item.type === "skill") {
-    replacement = `$${item.skill.name} `;
+    replacement = `${skillInsertionToken(item.skill.name, input.slashCommands)} `;
   } else if (item.type === "slash-command") {
     replacement = `/${item.command} `;
   } else if (item.type === "provider-slash-command") {
@@ -334,6 +337,9 @@ export function useComposerCommandMenu({
   const skills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, projectCwd)
     : [];
+  const slashCommands = selectedProviderStatus
+    ? resolveProviderSlashCommandsForCwd(selectedProviderStatus, projectCwd)
+    : [];
   const selectedProviderInstanceId = selectedProviderStatus?.instanceId;
   const refreshWorkspaceSnapshot = useAtomRefresh(
     environmentId && projectCwd && selectedProviderInstanceId
@@ -411,11 +417,15 @@ export function useComposerCommandMenu({
 
     if (trigger.kind === "slash-command") {
       const q = trigger.query.toLowerCase();
-      const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
+      const atMessageStart = draftMessage.slice(0, trigger.rangeStart).trim() === "";
+      const visibleSkills = getProviderSkillsForSlashMenu(skills, true, {
+        atMessageStart,
+        slashCommands,
+      });
       const commandItems = buildComposerSlashCommandItems(
         {
           query: q,
-          atMessageStart: trigger.rangeStart === 0,
+          atMessageStart,
           hasThread,
           hasCompactableConversation,
           offersUsageLimits,
@@ -424,10 +434,7 @@ export function useComposerCommandMenu({
           selectedProviderStatus: selectedProviderStatus
             ? {
                 ...selectedProviderStatus,
-                slashCommands: getProviderSlashCommandsForSlashMenu(
-                  resolveProviderSlashCommandsForCwd(selectedProviderStatus, projectCwd),
-                  visibleSkills,
-                ),
+                slashCommands: getProviderSlashCommandsForSlashMenu(slashCommands, visibleSkills),
               }
             : null,
         },
@@ -444,7 +451,7 @@ export function useComposerCommandMenu({
           id: `skill:${skill.name}`,
           type: "skill" as const,
           skill,
-          label: `skill:${skill.name}`,
+          label: `/${skill.name}`,
           description: skill.shortDescription ?? skill.description ?? "",
         }));
 
@@ -707,7 +714,7 @@ export function useComposerCommandMenu({
       return;
     }
 
-    const result = resolveComposerCommandSelection({ draftMessage, trigger, item });
+    const result = resolveComposerCommandSelection({ draftMessage, trigger, item, slashCommands });
     setSelection({ start: result.cursor, end: result.cursor });
     onChangeDraftMessage(result.text);
   };
@@ -718,6 +725,7 @@ export function useComposerCommandMenu({
     trigger,
     items,
     skills,
+    slashCommands,
     isLoading:
       trigger?.kind === "pull-request" ? pullRequestSearch.isPending : pathSearch.isPending,
     error:

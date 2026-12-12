@@ -11,6 +11,10 @@ import {
   composerMathRanges,
   type ComposerInlineToken,
 } from "@t3tools/shared/composerInlineTokens";
+import {
+  isLeadingBuiltinSlashToken,
+  type SlashCommandCatalog,
+} from "@t3tools/shared/composerTrigger";
 import { imageMimeType } from "@t3tools/shared/image";
 import { resolveMarkdownFileIcon } from "@t3tools/shared/markdownFileIcon";
 import { markdownMathRanges } from "@t3tools/shared/markdownMath";
@@ -137,6 +141,8 @@ export interface ComposerChipInputs {
   readonly records: ReadonlyArray<ComposerContextRecord>;
   /** The provider's user-invocable skills by name, to their display label. */
   readonly skillLabels: ReadonlyMap<string, string>;
+  /** Provider slash commands, so a leading built-in `/command` does not render as a skill chip. */
+  readonly slashCommands?: SlashCommandCatalog["slashCommands"] | undefined;
   /** `model:` mention sources the composer can run, to their label. */
   readonly modelLabels: ReadonlyMap<string, string>;
   readonly theme: Theme;
@@ -170,7 +176,15 @@ export function composerChips(input: ComposerChipInputs): {
   const inline = inlineTokens.filter(
     (token) =>
       // `$HOME` and other `$name` text that is not one of the provider's skills stays prose.
-      (token.type !== "skill" || input.skillLabels.has(token.value)) &&
+      (token.type !== "skill" ||
+        (input.skillLabels.has(token.value) &&
+          !isLeadingBuiltinSlashToken(
+            text,
+            token.start,
+            token.value,
+            token.source,
+            input.slashCommands,
+          ))) &&
       !overlaps(token, references) &&
       !overlaps(token, citations),
   );

@@ -7,9 +7,11 @@ const markdown = (text: string) => userMessageMarkdown(text, text);
 describe("userMessageMarkdown", () => {
   it("leaves text without links or markdown to the plain text node", () => {
     expect(markdown("fix the build, then run it again\n\nthanks")).toBeNull();
+    expect(markdown("check path/review next")).toBeNull();
   });
 
-  it("renders links, bare URLs and file code spans as markdown", () => {
+  it("renders links, slash skill mentions, bare URLs and file code spans as markdown", () => {
+    expect(markdown("Use /review next")).toBe("Use /review next");
     expect(markdown("see https://example.com/a")).toBe("see https://example.com/a");
     expect(markdown("open `src/app.ts`")).toBe("open `src/app.ts`");
     expect(markdown("[docs](https://example.com)")).toBe("[docs](https://example.com)");

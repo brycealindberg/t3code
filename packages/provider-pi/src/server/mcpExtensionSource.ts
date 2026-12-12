@@ -5,6 +5,7 @@ import {
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { SKILL_TRAILING_PUNCTUATION } from "@t3tools/shared/composerInlineTokens";
+import { BUILTIN_SLASH_COMMAND_NAMES } from "@t3tools/shared/composerTrigger";
 import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
 
 export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
@@ -45,9 +46,86 @@ const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRU
 const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
 const SERVICE_TIER_COMMAND = ${JSON.stringify(PI_T3_SERVICE_TIER_COMMAND)};
 const ANTHROPIC_FAST_MODE_MODELS = new Set(${JSON.stringify(PI_ANTHROPIC_FAST_MODE_MODELS)});
-const PI_SKILL_MENTION_PATTERN = new RegExp(${JSON.stringify(String.raw`(?<=^|\s|${SCRIPT_PUNCTUATION.source})\$((?:(?!${SCRIPT_PUNCTUATION.source})\S)+)`)}, "gu");
+const PI_SKILL_MENTION_PATTERN = new RegExp(${JSON.stringify(String.raw`(?<=^|\s|${SCRIPT_PUNCTUATION.source})[/$]((?:(?!${SCRIPT_PUNCTUATION.source})\S)+)`)}, "gu");
 const PI_SKILL_TRAILING_PUNCTUATION = new Set(${JSON.stringify([...SKILL_TRAILING_PUNCTUATION])});
 const PI_CURRENCY_NAME_PATTERN = /^[0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?$/;
+const PI_BUILTIN_SLASH_COMMANDS = new Set(${JSON.stringify([...BUILTIN_SLASH_COMMAND_NAMES])});
+const PI_FENCE_OPEN_RE = new RegExp(${JSON.stringify(String.raw`^ {0,3}(\`{3,}|~{3,})(.*)$`)});
+const PI_FENCE_CLOSE_RE = new RegExp(${JSON.stringify(String.raw`^ {0,3}(\`{3,}|~{3,})[ \t]*$`)});
+function piMarkdownCodeRanges(text: string): Array<readonly [number, number]> {
+  const fenced: Array<readonly [number, number]> = [];
+  let fence: { readonly char: string; readonly len: number; readonly start: number } | null = null;
+  let offset = 0;
+  while (offset <= text.length) {
+    let lineEnd = offset;
+    while (lineEnd < text.length && text[lineEnd] !== "\\n" && text[lineEnd] !== "\\r") lineEnd++;
+    const line = text.slice(offset, lineEnd);
+    if (fence !== null) {
+      const close = PI_FENCE_CLOSE_RE.exec(line);
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.len) {
+        fenced.push([fence.start, lineEnd]);
+        fence = null;
+      }
+    } else {
+      const open = PI_FENCE_OPEN_RE.exec(line);
+      if (open) {
+        const marker = open[1]!;
+        const info = open[2]!;
+        if (marker[0] !== "\\x60" || !info.includes("\\x60")) {
+          fence = { char: marker[0]!, len: marker.length, start: offset };
+        }
+      }
+    }
+    if (lineEnd >= text.length) break;
+    offset = text[lineEnd] === "\\r" && text[lineEnd + 1] === "\\n" ? lineEnd + 2 : lineEnd + 1;
+  }
+  if (fence !== null) {
+    fenced.push([fence.start, text.length]);
+  }
+  const ranges = [...fenced];
+  let fenceIndex = 0;
+  let pos = 0;
+  while (pos < text.length) {
+    while (fenceIndex < fenced.length && fenced[fenceIndex]![1] <= pos) fenceIndex++;
+    if (fenced[fenceIndex] !== undefined && pos >= fenced[fenceIndex]![0]) {
+      pos = fenced[fenceIndex]![1];
+      continue;
+    }
+    if (text[pos] === "\\\\") {
+      pos += 2;
+      continue;
+    }
+    if (text[pos] !== "\\x60") {
+      pos++;
+      continue;
+    }
+    let ticks = 1;
+    while (pos + ticks < text.length && text[pos + ticks] === "\\x60") ticks++;
+    let search = pos + ticks;
+    let close = -1;
+    while (search < text.length) {
+      const candidate = text.indexOf("\\x60", search);
+      if (candidate < 0) break;
+      let run = 1;
+      while (text[candidate + run] === "\\x60") run++;
+      if (run === ticks) {
+        const blockedByFence = fenced.some(([start, end]) => candidate >= start && candidate < end);
+        if (!blockedByFence && !/\\r?\\n[ \\t]*\\r?\\n/.test(text.slice(pos + ticks, candidate))) {
+          close = candidate;
+        }
+        break;
+      }
+      search = candidate + run;
+    }
+    if (close >= 0) {
+      ranges.push([pos, close + ticks]);
+      pos = close + ticks;
+    } else {
+      pos += ticks;
+    }
+  }
+  return ranges;
+}
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE_CHANGE_TOOLS = new Set(${JSON.stringify(PI_FILE_CHANGE_TOOLS)});
@@ -354,18 +432,32 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   // Keep skill chips in the request. Pi expands only one leading /skill:
   // command, so use its own frontmatter loader for every selected chip here.
   pi.on("input", async (event, ctx) => {
-    if (!event.text.includes("$")) return;
-    const commands = pi.getCommands().filter((command) => command.source === "skill");
+    if (!event.text.includes("$") && !event.text.includes("/")) return;
+    const allCommands = pi.getCommands();
+    const commands = allCommands.filter((command) => command.source === "skill");
+    const builtinCommands = new Set(PI_BUILTIN_SLASH_COMMANDS);
+    for (const candidate of allCommands) {
+      if (candidate.source !== "skill") builtinCommands.add(candidate.name.toLowerCase());
+    }
+    const leadingCommand = /^\\s*\\/([^\\s/]+)(?=\\s|$)/u.exec(event.text)?.[1];
+    if (leadingCommand !== undefined && builtinCommands.has(leadingCommand.toLowerCase())) return;
+    const codeRanges = piMarkdownCodeRanges(event.text);
     const nativeSkill = /^\\/skill:([^ ]+)(?: |$)/.exec(event.text)?.[1];
     const seen = new Set<string>(nativeSkill === undefined ? [] : [nativeSkill]);
     const blocks: string[] = [];
     for (const match of event.text.matchAll(PI_SKILL_MENTION_PATTERN)) {
-      // Trim prose punctuation in one pass; a regex boundary here rescans long punctuation runs.
       const token = match[1] ?? "";
       let end = token.length;
       while (end > 0 && PI_SKILL_TRAILING_PUNCTUATION.has(token.charAt(end - 1))) end--;
       const name = token.slice(0, end);
-      if (name === "" || seen.has(name) || PI_CURRENCY_NAME_PATTERN.test(name)) continue;
+      if (
+        name === "" ||
+        seen.has(name) ||
+        PI_CURRENCY_NAME_PATTERN.test(name) ||
+        codeRanges.some(([start, rangeEnd]) => match.index < rangeEnd && match.index + 1 + name.length > start)
+      ) {
+        continue;
+      }
       const command = commands.find((candidate) => candidate.name === "skill:" + name);
       if (command === undefined) continue;
       seen.add(name);

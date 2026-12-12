@@ -103,7 +103,7 @@ export function enrichedSkillLinkRegex(skills?: ReadonlyArray<SelectableMarkdown
   names.sort((a, b) => b.length - a.length);
   const alternatives = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   return new RegExp(
-    `(?<![A-Za-z0-9_-])(?<!\\p{Sc})\\p{Sc}(?:${alternatives.join("|")})(?![A-Za-z0-9_-])`,
+    `(?<![A-Za-z0-9_-])(?<!\\p{Sc})\\p{Sc}(?:${alternatives.join("|")})(?![A-Za-z0-9_-])|(?<!\\S)/(?:${alternatives.join("|")})(?=\\s|$)`,
     "u",
   );
 }
@@ -112,7 +112,7 @@ export function enrichedSkillReference(
   url: string,
   skills?: ReadonlyArray<SelectableMarkdownSkill>,
 ) {
-  const match = /^\p{Sc}(.+)$/u.exec(url);
+  const match = /^[/\p{Sc}](.+)$/u.exec(url);
   return match ? skills?.find((skill) => skill.name === match[1]) : undefined;
 }
 

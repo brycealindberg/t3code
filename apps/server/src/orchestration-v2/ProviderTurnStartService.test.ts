@@ -23,6 +23,7 @@ import {
   ProjectId,
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
+  type ServerProvider,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
@@ -55,6 +56,8 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { layerNoTaskFolders, layerRealGit } from "./ProviderTurnStartService.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import type { SlashCommandCatalog } from "@t3tools/shared/composerTrigger";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
@@ -211,6 +214,7 @@ function startWithMissingWorktree(
           listLocalBranchNames,
         }),
         Layer.mock(ProjectService.ProjectService)({
+          getShell: () => Effect.succeedNone,
           getById: () =>
             Effect.succeedSome({ workspaceRoot: "/tmp/provider-turn-start-project" } as never),
         }),
@@ -252,6 +256,7 @@ function startWithMissingWorktree(
           getThread: () => Effect.succeed(projection.thread),
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
         Layer.mock(ProviderAuthService.ProviderAuthService)({
           tryHandlePromptCommand: () => Effect.succeed(false),
         }),
@@ -526,6 +531,7 @@ it.each([
 
 function makeLocalCommandHarness(input: {
   readonly text: string;
+  readonly catalog?: SlashCommandCatalog;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
@@ -1306,7 +1312,7 @@ function makeLocalCommandHarness(input: {
   );
   const tryHandlePromptCommand = vi.fn(() =>
     input.logoutFailure === undefined
-      ? Effect.succeed(true)
+      ? Effect.succeed(/^\/logout\s*$/i.test(input.text.trim()))
       : Effect.fail(
           new ProviderSetupError({
             instanceId: oldInstanceId,
@@ -1474,6 +1480,8 @@ function makeLocalCommandHarness(input: {
             })
           : Layer.succeed(GitWorkflow.GitWorkflowService, input.gitWorkflow),
         Layer.mock(ProjectService.ProjectService)({
+          getShell: () =>
+            Effect.succeedSome({ workspaceRoot: "/tmp/native-account-command" } as never),
           getById: () =>
             Effect.succeedSome({
               workspaceRoot: input.workspaceRoot ?? "/tmp/native-account-project",
@@ -1509,6 +1517,38 @@ function makeLocalCommandHarness(input: {
                     interruptTurn,
                   } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime),
             ),
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed(
+            input.catalog === undefined
+              ? []
+              : [
+                  {
+                    instanceId: newInstanceId,
+                    driver: providerThread.driver,
+                    enabled: true,
+                    installed: true,
+                    version: "1.0.0",
+                    status: "ready",
+                    auth: { status: "authenticated" },
+                    checkedAt: "2026-09-04T12:00:00Z",
+                    models: [],
+                    skills: [],
+                    slashCommands: [],
+                    workspaceSnapshots: [
+                      {
+                        cwd: input.worktreePath ?? "/tmp/native-account-command",
+                        checkedAt: "2026-09-04T12:00:00Z",
+                        ...input.catalog,
+                        skills: input.catalog.skills.map((skill) => ({
+                          ...skill,
+                          path: `/skills/${skill.name}/SKILL.md`,
+                        })),
+                      },
+                    ],
+                  } satisfies ServerProvider,
+                ],
+          ),
         }),
         Layer.mock(ProviderAuthService.ProviderAuthService)({ tryHandlePromptCommand }),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({
@@ -2312,6 +2352,67 @@ effectIt.effect.each([
           toProviderThreadId: "new-provider-thread",
           delivery: { nativeThreadId: "side-chat-native", status: "inline" },
         },
+      ]);
+    }),
+);
+
+effectIt.effect.each([
+  { text: "/review", builtin: false, context: "SIDE_CHAT_CONTEXT" },
+  { text: "/review", builtin: true, context: "" },
+  { text: "/unknown", builtin: false, context: "" },
+  { text: "Use /review", builtin: true, context: "SIDE_CHAT_CONTEXT" },
+])("preserves side chat context for skill prompts: %j", ({ text, builtin, context }) =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text,
+      catalog: {
+        skills: [{ name: "review", enabled: true }],
+        slashCommands: [{ name: "review", builtin }],
+      },
+      sideChat: { contextRun: "current" },
+    });
+    yield* harness.start;
+    expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([
+      withInlineContext(context, text),
+    ]);
+    expect(harness.projection().contextHandoffs[0]?.delivery?.status).toBe(
+      context === "" ? undefined : "inline",
+    );
+  }),
+);
+
+effectIt.effect.each([false, true])(
+  "classifies deferred historical commands with their original provider catalog: switched=%j",
+  (switchedProvider) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        catalog: { skills: [{ name: "review", enabled: true }], slashCommands: [] },
+        sideChat: { contextRun: "delivered" },
+      });
+      const projection = harness.projection();
+      const source = projection.runs[0]!;
+      const instanceId = switchedProvider ? harness.oldInstanceId : harness.newInstanceId;
+      harness.setProjection({
+        ...projection,
+        runs: projection.runs.map((run) =>
+          run.id === source.id
+            ? {
+                ...run,
+                providerInstanceId: instanceId,
+                modelSelection: { ...run.modelSelection, instanceId },
+              }
+            : run,
+        ),
+        messages: [
+          { ...projection.messages[0]!, id: source.userMessageId, text: "/review" },
+          ...projection.messages,
+        ],
+        contextHandoffs: projection.contextHandoffs.map(({ delivery: _, ...handoff }) => handoff),
+      });
+      yield* harness.start;
+      expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([
+        withInlineContext(switchedProvider ? "SIDE_CHAT_CONTEXT" : "", "Continue"),
       ]);
     }),
 );

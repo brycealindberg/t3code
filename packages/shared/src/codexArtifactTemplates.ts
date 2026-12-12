@@ -107,7 +107,7 @@ const USE_PROMPT_BY_KIND: Record<CodexArtifactTemplateKind, (skill: string) => s
 };
 
 export function codexArtifactTemplateUsePrompt(template: CodexArtifactTemplate): string {
-  return USE_PROMPT_BY_KIND[template.artifactKind](`$${template.skillName}`);
+  return USE_PROMPT_BY_KIND[template.artifactKind](`/${template.skillName}`);
 }
 
 export function codexArtifactTemplatePresentationLabel(kind: CodexArtifactTemplateKind): string {
@@ -119,12 +119,16 @@ export function appendCodexArtifactTemplateUsePrompt(
   template: CodexArtifactTemplate,
 ): string {
   const prompt = codexArtifactTemplateUsePrompt(template);
+  const legacyPrompt = USE_PROMPT_BY_KIND[template.artifactKind](`$${template.skillName}`);
   const trimmedDraft = draft.trimEnd();
-  const promptStart = trimmedDraft.length - prompt.length;
-  const alreadyEndsWithPrompt =
-    promptStart >= 0 &&
-    trimmedDraft.slice(promptStart) === prompt &&
-    (promptStart === 0 || /\s/.test(trimmedDraft[promptStart - 1] ?? ""));
+  const alreadyEndsWithPrompt = [prompt, legacyPrompt].some((candidate) => {
+    const promptStart = trimmedDraft.length - candidate.length;
+    return (
+      promptStart >= 0 &&
+      trimmedDraft.slice(promptStart) === candidate &&
+      (promptStart === 0 || /\s/.test(trimmedDraft[promptStart - 1] ?? ""))
+    );
+  });
 
   if (alreadyEndsWithPrompt) {
     return draft;

@@ -57,6 +57,7 @@ const schema = getSchemaByResolvedExtensions(
     ComposerCodeExtension,
     stubAtom("composer-mention", { path: { default: "" }, source: { default: "" } }),
     stubAtom("composer-skill", {
+      source: { default: "" },
       skillName: { default: "" },
       skillLabel: { default: "" },
       skillDescription: { default: null },
@@ -127,6 +128,7 @@ const plainSchema = getSchemaByResolvedExtensions(
     }),
     stubAtom("composer-mention", { path: { default: "" }, source: { default: "" } }),
     stubAtom("composer-skill", {
+      source: { default: "" },
       skillName: { default: "" },
       skillLabel: { default: "" },
       skillDescription: { default: null },
@@ -188,12 +190,57 @@ describe("literal editor answers", () => {
 });
 
 describe("composer rich text document model", () => {
-  it.each(["€"])("canonicalizes %s skill aliases while preserving amounts", (prefix) => {
-    const value = `Use ${prefix}my-skill for ${prefix}20 please`;
-    const expected = `Use $my-skill for ${prefix}20 please`;
-    expect(roundTrip(value).value).toBe(expected);
-    expect(roundTripPlain(value).value).toBe(expected);
+  it("keeps slash skill syntax when reopening or copying a draft", () => {
+    const value = "Use /review then /pdf:pdf please";
+    expect(roundTrip(value).value).toBe(value);
+    expect(roundTripPlain(value).value).toBe(value);
+    const doc = ProseMirrorNode.fromJSON(
+      schema,
+      buildDocJson(value, (name) => ({ label: name, description: null })),
+    );
+    expect(doc.firstChild?.child(1).type.name).toBe("composer-skill");
   });
+
+  it("keeps leading colliding built-in slash commands un-chipified while chipping inline or $skill forms", () => {
+    const skillLabelFor = (name: string) => ({ label: name, description: null });
+    const slashCommands = [{ name: "cost", builtin: true }];
+    for (const [value, expectedSkillCount] of [
+      ["/goal please", 0],
+      ["  \n/goal please", 0],
+      ["/cost", 0],
+      ["Use /goal please", 1],
+      ["$goal please", 1],
+      ["/goal then /goal please", 1],
+    ] as const) {
+      const doc = ProseMirrorNode.fromJSON(
+        schema,
+        buildDocJson(value, skillLabelFor, { slashCommands }),
+      );
+      const skillRuns = serializeEditorDoc(doc).runs.filter(
+        (run) => run.kind === "token" && run.nodeName === "composer-skill",
+      );
+      expect(skillRuns).toHaveLength(expectedSkillCount);
+      expect(serializeEditorDoc(doc).value).toBe(value);
+      expect(skillChipReplacements(doc, skillLabelFor, undefined, slashCommands)).toEqual([]);
+    }
+    const staleInlineOnly = ProseMirrorNode.fromJSON(
+      schema,
+      buildDocJson("/cost please", skillLabelFor),
+    );
+    expect(
+      skillChipReplacements(staleInlineOnly, skillLabelFor, undefined, slashCommands),
+    ).toHaveLength(1);
+  });
+
+  it.each(["€", "£", "¥", "₹", "₩", "₿", "𑿝"])(
+    "canonicalizes %s skill aliases while preserving amounts",
+    (prefix) => {
+      const value = `Use ${prefix}my-skill for ${prefix}20 please`;
+      const expected = `Use $my-skill for ${prefix}20 please`;
+      expect(roundTrip(value).value).toBe(expected);
+      expect(roundTripPlain(value).value).toBe(expected);
+    },
+  );
 
   it.each([
     "plain text",
@@ -414,8 +461,22 @@ describe("composer rich text document model", () => {
     expect(roundTrip(stored).value).toBe(stored);
   });
 
-  it("keeps a chip's source in a fence as literal text", () => {
-    const value = "```\nsee @b.md and $babysit now model:codex/gpt-6.1 ok\n```\nafter";
+  it("closes an unclosed fence that has a block after it", () => {
+    const doc = ProseMirrorNode.fromJSON(schema, {
+      type: "doc",
+      content: [
+        { type: "codeBlock", attrs: { close: "" }, content: [{ type: "text", text: "code" }] },
+        { type: "paragraph", content: [{ type: "text", text: "after" }] },
+      ],
+    });
+    expect(serializeEditorDoc(doc).value).toBe("```\ncode\n```\nafter");
+    expect(roundTrip("```\ncode").value).toBe("```\ncode");
+  });
+
+  it.each([
+    "```\nsee @b.md and $babysit now model:codex/gpt-6.1 ok\n```\nafter",
+    "Before `see @b.md and $babysit then /review now model:codex/gpt-6.1 ok` after",
+  ])("keeps a chip's source in code as literal text: %s", (value) => {
     const known = () => ({ label: "Babysit", description: null });
     const anyModel = () => true;
     const doc = ProseMirrorNode.fromJSON(

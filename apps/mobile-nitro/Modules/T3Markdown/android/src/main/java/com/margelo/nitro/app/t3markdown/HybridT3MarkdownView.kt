@@ -365,6 +365,7 @@ private constructor(
       val parsed = try {
         val arr = JSONArray(json)
         val map = HashMap<String, LinkVariant>(arr.length())
+        val patterns = ArrayList<Pair<Pattern, LinkVariant>>()
         var textPattern: Pattern? = null
         for (i in 0 until arr.length()) {
           val obj = arr.optJSONObject(i) ?: continue
@@ -373,11 +374,16 @@ private constructor(
             if (textPattern == null) textPattern = compilePattern(pattern)
             continue
           }
+          val entryPattern = obj.optString("pattern")
           val url = obj.optString("url")
+          val variant = if (entryPattern.isNotEmpty() || url.isNotEmpty()) parseLinkVariant(obj) else continue
+          if (entryPattern.isNotEmpty()) {
+            compilePattern(entryPattern)?.let { patterns.add(it to variant) }
+          }
           // The first entry for a link wins, as the first matching variant does on iOS.
-          if (url.isNotEmpty() && !map.containsKey(url)) map[url] = parseLinkVariant(obj)
+          if (url.isNotEmpty() && !map.containsKey(url)) map[url] = variant
         }
-        DocumentLinks(map, textPattern)
+        DocumentLinks(map, patterns, textPattern)
       } catch (_: Throwable) {
         DocumentLinks.NONE
       }
@@ -477,6 +483,7 @@ private constructor(
           openLinkLabel = labels?.optString("openLink").orEmpty().ifEmpty { "Open link" },
           copyLinkLabel = labels?.optString("copyLink").orEmpty().ifEmpty { "Copy link" },
           linkVariants = linkVariants,
+          inlineCodeLinkPattern = obj.optString("inlineCodeLinkPattern").takeIf { it.isNotEmpty() }?.let(::compilePattern),
           taskCheckedColor = parseCssColor(obj.optString("taskListCheckedColor")) ?: linkColor,
           taskBorderColor = parseCssColor(obj.optString("taskListBorderColor")) ?: bulletColor,
           taskCheckmarkColor = parseCssColor(obj.optString("taskListCheckmarkColor")) ?: Color.WHITE,
@@ -728,6 +735,9 @@ private constructor(
       /** The document's own variant for `url`, else the first of the style's that matches it. */
       fun variantFor(url: String): LinkVariant? {
         links.byUrl[url]?.let { return it }
+        for ((pattern, variant) in links.byPattern) {
+          if (pattern.matcher(url).find()) return variant
+        }
         for ((pattern, variant) in style.linkVariants) {
           if (pattern.matcher(url).find()) return variant
         }
@@ -1601,7 +1611,12 @@ private constructor(
           unresolved -> appendText(sb, input, match.range.first, match.range.last + 1, context)
           escaped != null -> sb.append(escaped)
           codeText != null -> {
-            val variant = context.links.byUrl[codeText]
+            val variant =
+              if (style.inlineCodeLinkPattern?.matcher(codeText)?.find() == true) {
+                context.links.byUrl[codeText]
+              } else {
+                null
+              }
             if (variant?.pill != null) {
               appendLink(sb, codeText, codeText, context, variant)
             } else {
@@ -1894,9 +1909,13 @@ internal class LinkVariant(
 )
 
 /** One document's `linksJson`: its links' variants by URL, and the plain text it links (mentions). */
-internal class DocumentLinks(val byUrl: Map<String, LinkVariant>, val textPattern: Pattern?) {
+internal class DocumentLinks(
+  val byUrl: Map<String, LinkVariant>,
+  val byPattern: List<Pair<Pattern, LinkVariant>>,
+  val textPattern: Pattern?,
+) {
   companion object {
-    val NONE = DocumentLinks(emptyMap(), null)
+    val NONE = DocumentLinks(emptyMap(), emptyList(), null)
   }
 }
 
@@ -1933,6 +1952,7 @@ internal data class MarkdownStyle(
   val openLinkLabel: String = "Open link",
   val copyLinkLabel: String = "Copy link",
   val linkVariants: List<Pair<Pattern, LinkVariant>> = emptyList(),
+  val inlineCodeLinkPattern: Pattern? = null,
   val taskCheckedColor: Int = 0xFF2563EB.toInt(),
   val taskBorderColor: Int = 0xFF52525B.toInt(),
   val taskCheckmarkColor: Int = Color.WHITE,
