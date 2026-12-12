@@ -1682,18 +1682,26 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       };
     });
 
-  it.effect.each(["/workspace", "/canonical/workspace"])(
-    "dispatches slash skills from the native catalog for cwd %s",
-    (catalogCwd) =>
+  it.effect.each([
+    { catalogCwd: "/workspace", after: "nothing", history: "" },
+    { catalogCwd: "/canonical/workspace", after: "nothing", history: "" },
+    {
+      catalogCwd: "/workspace",
+      after: "handoff history",
+      history: "Earlier turn: try /review\n```ts\nconst cut = 1;\n\nUser message:\n",
+    },
+  ])(
+    "dispatches slash skills from the native catalog for cwd $catalogCwd after $after",
+    ({ catalogCwd, history }) =>
       Effect.gen(function* () {
         const nativeThreadId = "slash-skills-thread";
         const nativeTurnId = "slash-skills-turn";
-        const prompt = "/review /disabled /missing /review/file /usr/local";
+        const prompt = `${history}/review /disabled /missing /review/file /usr/local`;
         const entries = codexReplayPreamble({
           nativeThreadId,
           nativeTurnId,
           prompt,
-          sentPrompt: "$review /disabled /missing /review/file /usr/local",
+          sentPrompt: `${history}$review /disabled /missing /review/file /usr/local`,
         });
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
@@ -1769,15 +1777,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ],
           }),
         );
-        yield* harness.runtime.startTurn(
-          makeCodexTestTurnInput({
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
             threadId: harness.threadId,
             providerThread: harness.providerThread,
             now: yield* DateTime.now,
             attemptId: RunAttemptId.make("slash-skills-attempt"),
             text: prompt,
           }),
-        );
+          ...(history === "" ? {} : { inlineContextLength: history.length }),
+        });
         yield* harness.awaitTerminal(1);
         assert.equal(harness.terminalEvents()[0]?.status, "completed");
       }).pipe(

@@ -4371,12 +4371,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             | ProviderAdapter.ProviderAdapterV2TurnInput
             | ProviderAdapter.ProviderAdapterV2SteerInput,
             "message"
-          >,
+          > & { readonly inlineContextLength?: number },
           cwd = input.runtimePolicy.cwd ?? serverConfig.cwd,
         ) {
           const inputItems: Array<CodexSchema.V2TurnStartParams__UserInput> = [];
           const skillNames = new Set<string>();
-          if (slashSkillNames(turnInput.message.text).size > 0) {
+          const requestStart = turnInput.inlineContextLength ?? 0;
+          if (slashSkillNames(turnInput.message.text, requestStart).size > 0) {
             const response = yield* client
               .request("skills/list", { cwds: [cwd] })
               .pipe(withAppServerDeadline("skills/list"));
@@ -4388,7 +4389,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
           }
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: codexSkillMentionText(turnInput.message.text, skillNames),
+            text: codexSkillMentionText(turnInput.message.text, skillNames, requestStart),
             attachments: turnInput.message.attachments,
             resolveExtractedTextPath: (path) =>
               DocumentText.resolveExtractedTextPath(path).pipe(
@@ -8764,7 +8765,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               command.type === "set"
                 ? toCodexInput(
                     {
-                      ...turnInput,
                       message: {
                         ...turnInput.message,
                         text: `This thread's goal is already set. Do not call create_goal. Start working on it now: ${command.objective}`,

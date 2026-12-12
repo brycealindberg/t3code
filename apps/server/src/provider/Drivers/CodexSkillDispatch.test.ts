@@ -40,6 +40,19 @@ describe("Codex skill dispatch", () => {
     }
   });
 
+  it("keeps inline handoff history out of the request", () => {
+    const history = "Earlier turn: try /review\n```ts\nconst cut = 1;\n\nUser message:\n";
+    const prompt = `${history}Use /implement now`;
+    expect(slashSkillNames(prompt, history.length)).toEqual(new Set(["implement"]));
+    expect(codexSkillMentionText(prompt, new Set(["review", "implement"]), history.length)).toBe(
+      `${history}Use $implement now`,
+    );
+    const leading = `${history}/compact then /implement`;
+    expect(codexSkillMentionText(leading, new Set(["compact", "implement"]), history.length)).toBe(
+      `${history}/compact then $implement`,
+    );
+  });
+
   it("ignores skill mentions inside fenced code blocks and inline code spans", () => {
     const fenced = "```\n/review\n€review\n$review\n```";
     const unterminatedFence = "Explain this example:\n```\n/review";
