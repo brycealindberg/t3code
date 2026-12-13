@@ -251,7 +251,8 @@ const make = Effect.gen(function* () {
   const requireEnabled =
     links.disabled === undefined ? Effect.void : Effect.fail(linkedEnvironmentsOff);
 
-  // The read compacts here, so a peer that predates `compact` still answers it.
+  // A peer is asked for a full read, held to that shape and compacted here, so one that predates
+  // `compact` still answers it.
   const fullRead = (toolName: string, params: unknown) => {
     if (toolName !== "t3_thread_read") return params;
     const { compact: _compact, ...input } = params as OrchestratorMcpThreadReadInput;
@@ -271,7 +272,14 @@ const make = Effect.gen(function* () {
     const forwardTool = (
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
-      forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args);
+      forward(
+        scope,
+        tool.name,
+        tool.parametersSchema,
+        tool.name === "t3_thread_read" ? OrchestratorMcpThreadReadResult : tool.successSchema,
+        environmentId,
+        args,
+      );
     const params = fullRead(tool.name, toolParams);
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<

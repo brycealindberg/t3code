@@ -630,7 +630,8 @@ export type OrchestratorMcpThreadReadCompactResult =
 
 /**
  * What `t3_thread_read` answers, full or compact. MCP clients refuse a tool whose output schema
- * is not an object at the root, so the two share one struct instead of a union.
+ * is not an object at the root, so the two share one struct instead of a union. The full thread
+ * comes first in `thread`: a struct drops unknown keys, so the compact member would strip it.
  */
 export const OrchestratorMcpThreadReadOutput = Schema.Struct({
   thread: Schema.Union([OrchestratorMcpThreadDetail, OrchestratorMcpCompactThreadDetail]),

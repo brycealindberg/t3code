@@ -754,7 +754,7 @@ it.effect("runs any tool that takes a linked environment there", () =>
         thread: { threadId: boxThread, runtimeMode: "auto" },
         recentRuns: [{ runId: boxRun }],
       });
-      // The box is asked for a full read, which is compacted here.
+      // The box gets a full read, compacted here; a compact answer from it would not decode.
       const compactRead = yield* a.call("thread:laptop-full", "t3_thread_read", {
         environmentId: box.environmentId,
         threadId: boxThread,

@@ -264,9 +264,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadListInput,
   ) => Effect.Effect<OrchestratorMcpThreadListResult, OrchestratorMcpFailure>;
+  /** A full read; `t3_thread_read` compacts it with `compactThreadRead`. */
   readonly readThread: (
     scope: McpInvocationScope,
-    input: OrchestratorMcpThreadReadInput,
+    input: Omit<OrchestratorMcpThreadReadInput, "compact">,
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
   readonly sendToThread: (
     scope: McpInvocationScope,
