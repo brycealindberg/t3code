@@ -991,7 +991,7 @@ export const layer: Layer.Layer<
         },
       );
       if (
-        (isScopedCodexThread(run.threadId)
+        (isScopedCodexThread(threadId)
           ? providerMessage.text
           : expandAssistantCitationsForProvider(providerMessage.text)
         ).length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
@@ -1519,7 +1519,7 @@ export const layer: Layer.Layer<
       let resumeFellBack = false;
       const messageText = withMessageSenderNote(
         providerMessage,
-        isScopedCodexThread(run.threadId)
+        isScopedCodexThread(threadId)
           ? providerMessage.text
           : projectComposerContextForProvider({
               text: providerMessage.text,
