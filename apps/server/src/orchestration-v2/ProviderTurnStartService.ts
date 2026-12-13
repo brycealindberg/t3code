@@ -991,8 +991,10 @@ export const layer: Layer.Layer<
         },
       );
       if (
-        expandAssistantCitationsForProvider(providerMessage.text).length >
-        PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+        (isScopedCodexThread(run.threadId)
+          ? providerMessage.text
+          : expandAssistantCitationsForProvider(providerMessage.text)
+        ).length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
       ) {
         yield* settleRunBeforeStart({
           run,

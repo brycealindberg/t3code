@@ -7190,7 +7190,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       >,
       text: string,
     ) {
-      const length = expandAssistantCitationsForProvider(text).length;
+      const length = ScopedCodex.isScopedCodexThread(command.threadId)
+        ? text.length
+        : expandAssistantCitationsForProvider(text).length;
       if (length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
         return yield* new OrchestratorCommandRejectedError({
           commandId: command.commandId,
