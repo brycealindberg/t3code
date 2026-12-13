@@ -268,6 +268,30 @@ it("readThread preserves caller access errors and matches shell status and lates
       watching: true,
       watchStartedAt: "2026-08-04T11:30:00.000Z",
     });
+    // A compact read is the same page with only what an orchestrator acts on, and no runs.
+    const { thread: fullThread, recentRuns, ...page } = result;
+    expect(recentRuns).toHaveLength(2);
+    const compact = OrchestratorMcpService.compactThreadRead(result);
+    expect(compact).toStrictEqual({
+      ...page,
+      thread: {
+        threadId: parentThreadId,
+        title: "Parent",
+        link: fullThread.link,
+        status: "running",
+        latestRunId: activeRunId,
+        activeRunId,
+        pullRequests: listed,
+        openPullRequestCount: 7,
+        pendingRequestCount: 0,
+        settled: false,
+        snoozed: false,
+        blockedOnThreadWait: true,
+        pendingBackgroundTasks: fullThread.pendingBackgroundTasks,
+        updatedAt: fullThread.updatedAt,
+      },
+    });
+    expect(OrchestratorMcpService.compactThreadRead(compact)).toStrictEqual(compact);
     const laterPage = yield* service.readThread(makeScope(), {
       threadId: parentThreadId,
       afterPosition: 0,

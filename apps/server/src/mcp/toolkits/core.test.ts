@@ -9,6 +9,7 @@ import {
   CommandId,
   EnvironmentId,
   NodeId,
+  type OrchestratorMcpThreadReadOutput,
   OrchestratorMcpThreadReadResult,
   ProjectId,
   ProviderDriverKind,
@@ -54,6 +55,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../McpToolAccess.testkit.ts";
+import * as OrchestratorMcpService from "../OrchestratorMcpService.ts";
 import { dispatchFailure } from "../threadAccess.ts";
 import * as EnvironmentHandlers from "./environment/handlers.ts";
 import * as AttachmentHandlers from "./attachment/handlers.ts";
@@ -1084,6 +1086,20 @@ it.effect("discovers workflow stop targets and requires orchestration capability
     expect(read.isError).toBe(false);
     const result = yield* decodeThreadReadResult(read.structuredContent);
     expect(result.items[0]?.subagentId).toBe(subagentId);
+    const compact = yield* server
+      .callTool({
+        name: "t3_thread_read",
+        arguments: { threadId, view: "activity", compact: true },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(compact.structuredContent).toStrictEqual(
+      OrchestratorMcpService.compactThreadRead(
+        read.structuredContent as OrchestratorMcpThreadReadOutput,
+      ),
+    );
     const call = (invocation: McpInvocationContext.McpInvocationScope) =>
       server
         .callTool({

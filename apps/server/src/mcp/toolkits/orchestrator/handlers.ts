@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, type OrchestratorMcpThreadReadOutput } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -176,17 +176,23 @@ const handlers = {
       ),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(
-    McpToolAccess.readsHistory((input) =>
+    McpToolAccess.readsHistory(({ compact, ...input }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.readThread(scope, input);
+        const read: OrchestratorMcpThreadReadOutput = yield* service.readThread(scope, input);
+        return compact === true ? OrchestratorMcpService.compactThreadRead(read) : read;
       }),
     ),
-    (_input, _environmentId, read) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...read, thread: withoutGroup(read.thread) } : read,
-      ),
+    // PeerForwarding asks the linked environment for a full read, so it is compacted here.
+    ({ compact }, _environmentId, read) =>
+      compact === true
+        ? Effect.succeed(OrchestratorMcpService.compactThreadRead(read))
+        : Effect.map(groupsHidden, (hidden) =>
+            hidden && "group" in read.thread
+              ? { ...read, thread: withoutGroup(read.thread) }
+              : read,
+          ),
   ),
   t3_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],

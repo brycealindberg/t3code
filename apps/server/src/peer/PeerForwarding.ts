@@ -54,11 +54,11 @@ export class PeerForwarding extends Context.Service<
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
-    /** `t3_thread_read` there. */
+    /** `t3_thread_read` there, in full. */
     readonly readThread: (
       scope: Scope,
       environmentId: EnvironmentId,
-      input: OrchestratorMcpThreadReadInput,
+      input: Omit<OrchestratorMcpThreadReadInput, "compact">,
     ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
     /** `t3_thread_interrupt` there. */
     readonly interruptThread: (
@@ -251,6 +251,14 @@ const make = Effect.gen(function* () {
   const requireEnabled =
     links.disabled === undefined ? Effect.void : Effect.fail(linkedEnvironmentsOff);
 
+  // A peer is asked for a full read, held to that shape and compacted here, so one that predates
+  // `compact` still answers it.
+  const fullRead = (toolName: string, params: unknown) => {
+    if (toolName !== "t3_thread_read") return params;
+    const { compact: _compact, ...input } = params as OrchestratorMcpThreadReadInput;
+    return input;
+  };
+
   // Older peers page some cursorless reads forward; ask for the newest page, as a read here gets.
   const newestPage = (toolName: string, params: unknown) => {
     if (toolName !== "t3_thread_read") return undefined;
@@ -260,11 +268,19 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
-  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
+  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, toolParams) => {
     const forwardTool = (
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
-      forward(scope, tool.name, tool.parametersSchema, tool.successSchema, environmentId, args);
+      forward(
+        scope,
+        tool.name,
+        tool.parametersSchema,
+        tool.name === "t3_thread_read" ? OrchestratorMcpThreadReadResult : tool.successSchema,
+        environmentId,
+        args,
+      );
+    const params = fullRead(tool.name, toolParams);
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
       Tool.Success<typeof tool>,

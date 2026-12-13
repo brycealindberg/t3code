@@ -490,6 +490,7 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   maxCharsPerItem: Schema.optional(clampedPositiveInt(20_000)).annotate({
     description: "Max 20000.",
   }),
+  compact: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadReadInput = typeof OrchestratorMcpThreadReadInput.Type;
 
@@ -543,6 +544,31 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
 });
 export type OrchestratorMcpThreadDetail = typeof OrchestratorMcpThreadDetail.Type;
 
+/** `thread` in a compact read: what an orchestrator acts on, without the thread's setup. */
+export const OrchestratorMcpCompactThreadDetail = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  link: Schema.optional(Schema.String),
+  status: OrchestratorMcpThreadStatus,
+  latestRunId: Schema.NullOr(RunId),
+  activeRunId: Schema.optional(RunId),
+  linkedPullRequest: Schema.optional(ThreadLinkedPullRequest),
+  pullRequests: Schema.optional(Schema.Array(OrchestratorMcpThreadPullRequest)),
+  openPullRequestCount: Schema.optional(NonNegativeInt),
+  parentThreadId: Schema.optional(ThreadId),
+  relationshipToParent: Schema.optional(Schema.Literals(["fork", "subagent"])),
+  delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  pendingRequestCount: NonNegativeInt,
+  pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  settled: Schema.Boolean,
+  snoozed: Schema.Boolean,
+  snoozedUntil: Schema.optional(IsoDateTime),
+  blockedOnThreadWait: Schema.optional(Schema.Boolean),
+  pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
+  updatedAt: IsoDateTime,
+});
+export type OrchestratorMcpCompactThreadDetail = typeof OrchestratorMcpCompactThreadDetail.Type;
+
 export const OrchestratorMcpThreadRun = Schema.Struct({
   runId: RunId,
   ordinal: PositiveInt,
@@ -577,9 +603,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
-export const OrchestratorMcpThreadReadResult = Schema.Struct({
-  thread: OrchestratorMcpThreadDetail,
-  recentRuns: Schema.Array(OrchestratorMcpThreadRun),
+const OrchestratorMcpThreadReadPage = {
   items: Schema.Array(OrchestratorMcpThreadTimelineItem),
   nextPosition: Schema.NullOr(NonNegativeInt),
   hasMore: Schema.Boolean,
@@ -587,8 +611,34 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   earlierPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
   /** How to read the rest of cut-off items; present only when an item has `textTruncated`. */
   note: Schema.optional(Schema.String),
+};
+
+export const OrchestratorMcpThreadReadResult = Schema.Struct({
+  thread: OrchestratorMcpThreadDetail,
+  recentRuns: Schema.Array(OrchestratorMcpThreadRun),
+  ...OrchestratorMcpThreadReadPage,
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
+
+/** A read with `compact`: the same page, a compact thread and no runs. */
+export const OrchestratorMcpThreadReadCompactResult = Schema.Struct({
+  thread: OrchestratorMcpCompactThreadDetail,
+  ...OrchestratorMcpThreadReadPage,
+});
+export type OrchestratorMcpThreadReadCompactResult =
+  typeof OrchestratorMcpThreadReadCompactResult.Type;
+
+/**
+ * What `t3_thread_read` answers, full or compact. MCP clients refuse a tool whose output schema
+ * is not an object at the root, so the two share one struct instead of a union. The full thread
+ * comes first in `thread`: a struct drops unknown keys, so the compact member would strip it.
+ */
+export const OrchestratorMcpThreadReadOutput = Schema.Struct({
+  thread: Schema.Union([OrchestratorMcpThreadDetail, OrchestratorMcpCompactThreadDetail]),
+  recentRuns: Schema.optional(Schema.Array(OrchestratorMcpThreadRun)),
+  ...OrchestratorMcpThreadReadPage,
+});
+export type OrchestratorMcpThreadReadOutput = typeof OrchestratorMcpThreadReadOutput.Type;
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,

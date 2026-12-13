@@ -750,7 +750,26 @@ it.effect("runs any tool that takes a linked environment there", () =>
         threadId: boxThread,
       });
       expect(clientRead.isError).toBe(false);
+      expect(read.structuredContent).toMatchObject({
+        thread: { threadId: boxThread, runtimeMode: "auto" },
+        recentRuns: [{ runId: boxRun }],
+      });
+      // The box gets a full read, compacted here; a compact answer from it would not decode.
+      const compactRead = yield* a.call("thread:laptop-full", "t3_thread_read", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        compact: true,
+      });
+      expect(compactRead.isError).toBe(false);
+      expect(compactRead.structuredContent).toMatchObject({
+        thread: { threadId: boxThread, status: "running", latestRunId: null },
+        items: [],
+        hasMore: false,
+      });
+      expect(compactRead.structuredContent).not.toHaveProperty("recentRuns");
+      expect(compactRead.structuredContent).not.toHaveProperty("thread.runtimeMode");
       expect((yield* Ref.get(seen)).reads).toEqual([
+        { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
         { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
         { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
       ]);
