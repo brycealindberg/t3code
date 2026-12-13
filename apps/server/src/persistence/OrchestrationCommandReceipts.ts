@@ -1,4 +1,12 @@
-import { CommandId, IsoDateTime, NonNegativeInt, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  IsoDateTime,
+  MessageId,
+  NonNegativeInt,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
@@ -13,6 +21,15 @@ import {
   type OrchestrationCommandReceiptRepositoryError,
 } from "./Errors.ts";
 
+const Sha256Hex = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+export const ScopedDelivery = Schema.Struct({
+  bindingId: Sha256Hex,
+  textSha256: Sha256Hex,
+  messageId: MessageId,
+  runId: RunId,
+});
+export type ScopedDelivery = typeof ScopedDelivery.Type;
+
 export const OrchestrationCommandReceipt = Schema.Struct({
   commandId: CommandId,
   aggregateKind: Schema.Literals(["project", "thread"]),
@@ -22,8 +39,15 @@ export const OrchestrationCommandReceipt = Schema.Struct({
   resultSequence: NonNegativeInt,
   status: Schema.Literals(["accepted", "rejected"]),
   error: Schema.NullOr(Schema.String),
+  scopedDelivery: Schema.optional(ScopedDelivery),
 });
 export type OrchestrationCommandReceipt = typeof OrchestrationCommandReceipt.Type;
+
+const StoredCommandReceipt = OrchestrationCommandReceipt.mapFields((fields) => ({
+  ...fields,
+  scopedDelivery: Schema.NullOr(Schema.fromJsonString(ScopedDelivery)),
+}));
+const encodeScopedDelivery = Schema.encodeEffect(Schema.fromJsonString(ScopedDelivery));
 
 export const GetByCommandIdInput = Schema.Struct({
   commandId: CommandId,
@@ -54,7 +78,7 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
   const upsertReceiptRow = SqlSchema.void({
-    Request: OrchestrationCommandReceipt,
+    Request: StoredCommandReceipt,
     execute: (receipt) =>
       sql`
         INSERT INTO orchestration_command_receipts (
@@ -65,7 +89,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
           accepted_at,
           result_sequence,
           status,
-          error
+          error,
+          scoped_delivery_json
         )
         VALUES (
           ${receipt.commandId},
@@ -75,7 +100,8 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
           ${receipt.acceptedAt},
           ${receipt.resultSequence},
           ${receipt.status},
-          ${receipt.error}
+          ${receipt.error},
+          ${receipt.scopedDelivery}
         )
         ON CONFLICT (command_id)
         DO UPDATE SET
@@ -85,13 +111,14 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
           accepted_at = excluded.accepted_at,
           result_sequence = excluded.result_sequence,
           status = excluded.status,
-          error = excluded.error
+          error = excluded.error,
+          scoped_delivery_json = excluded.scoped_delivery_json
       `,
   });
 
   const findReceiptByCommandId = SqlSchema.findOneOption({
     Request: GetByCommandIdInput,
-    Result: OrchestrationCommandReceipt,
+    Result: StoredCommandReceipt,
     execute: ({ commandId }) =>
       sql`
         SELECT
@@ -102,55 +129,66 @@ const makeOrchestrationCommandReceiptRepository = Effect.gen(function* () {
           accepted_at AS "acceptedAt",
           result_sequence AS "resultSequence",
           status,
-          error
+          error,
+          scoped_delivery_json AS "scopedDelivery"
         FROM orchestration_command_receipts
         WHERE command_id = ${commandId}
       `,
   });
 
   const upsert: OrchestrationCommandReceiptRepository["Service"]["upsert"] = (receipt) =>
-    upsertReceiptRow(receipt).pipe(
+    upsertReceiptRow({ ...receipt, scopedDelivery: receipt.scopedDelivery ?? null }).pipe(
       Effect.mapError(toPersistenceSqlError("OrchestrationCommandReceiptRepository.upsert:query")),
     );
 
-  const insertIfAbsent: OrchestrationCommandReceiptRepository["Service"]["insertIfAbsent"] = (
-    receipt,
-  ) =>
-    sql<{ readonly command_id: string }>`
-      INSERT INTO orchestration_command_receipts (
-        command_id,
-        aggregate_kind,
-        aggregate_id,
-        command_type,
-        accepted_at,
-        result_sequence,
-        status,
-        error
-      )
-      VALUES (
-        ${receipt.commandId},
-        ${receipt.aggregateKind},
-        ${receipt.aggregateId},
-        ${receipt.commandType},
-        ${receipt.acceptedAt},
-        ${receipt.resultSequence},
-        ${receipt.status},
-        ${receipt.error}
-      )
-      ON CONFLICT(command_id) DO NOTHING
-      RETURNING command_id
-    `.pipe(
-      Effect.map((rows) => rows.length === 1),
-      Effect.mapError(
-        toPersistenceSqlError("OrchestrationCommandReceiptRepository.insertIfAbsent:query"),
-      ),
-    );
+  const insertIfAbsent = Effect.fn("OrchestrationCommandReceiptRepository.insertIfAbsent")(
+    function* (receipt: OrchestrationCommandReceipt) {
+      const scopedDelivery = receipt.scopedDelivery
+        ? yield* encodeScopedDelivery(receipt.scopedDelivery)
+        : null;
+      return yield* sql<{ readonly command_id: string }>`
+        INSERT INTO orchestration_command_receipts (
+          command_id,
+          aggregate_kind,
+          aggregate_id,
+          command_type,
+          accepted_at,
+          result_sequence,
+          status,
+          error,
+          scoped_delivery_json
+        )
+        VALUES (
+          ${receipt.commandId},
+          ${receipt.aggregateKind},
+          ${receipt.aggregateId},
+          ${receipt.commandType},
+          ${receipt.acceptedAt},
+          ${receipt.resultSequence},
+          ${receipt.status},
+          ${receipt.error},
+          ${scopedDelivery}
+        )
+        ON CONFLICT(command_id) DO NOTHING
+        RETURNING command_id
+      `;
+    },
+    Effect.map((rows) => rows.length === 1),
+    Effect.mapError(
+      toPersistenceSqlError("OrchestrationCommandReceiptRepository.insertIfAbsent:query"),
+    ),
+  );
 
   const getByCommandId: OrchestrationCommandReceiptRepository["Service"]["getByCommandId"] = (
     input,
   ) =>
     findReceiptByCommandId(input).pipe(
       NodeSqliteClient.readOnly,
+      Effect.map(
+        Option.map(({ scopedDelivery, ...receipt }) =>
+          scopedDelivery === null ? receipt : { ...receipt, scopedDelivery },
+        ),
+      ),
       Effect.mapError(
         toPersistenceSqlError("OrchestrationCommandReceiptRepository.getByCommandId:query"),
       ),

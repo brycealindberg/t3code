@@ -178,6 +178,7 @@ const EnvServerConfig = Config.all({
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
+  scopedCodexEnvironment: Config.Boolean("T3_CODEX_SCOPE_ONLY").pipe(Config.withDefault(false)),
   lan: Config.Boolean("T3CODE_LAN").pipe(Config.option, Config.map(Option.getOrUndefined)),
 });
 
@@ -346,8 +347,18 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     ? yield* normalizeServerCwdArgument(normalizedFlags.cwd.value)
     : process.cwd().trim();
   const cwd = path.resolve(yield* expandHomePath(rawCwd));
+  if (
+    env.scopedCodexEnvironment &&
+    (Option.isNone(explicitBaseDir) || devUrl !== undefined || mode !== "web")
+  ) {
+    return yield* new CliError.UserError({
+      cause: "Scoped Codex needs a dedicated web server with an explicit base directory.",
+      userMessage: "Scoped Codex needs a dedicated web server with an explicit base directory.",
+    });
+  }
   const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
     baseDirIsExplicit: Option.isSome(explicitBaseDir),
+    scopedCodexEnvironment: env.scopedCodexEnvironment,
   });
   // An interactive CLI must not start over a discovered server. Lifetime locking
   // and supervisor handoff are separate; this preflight cannot arbitrate two starts.
@@ -464,6 +475,18 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const host = Option.getOrElse(explicitHost, () =>
     privateNetworkOnly ? "0.0.0.0" : mode === "desktop" ? "127.0.0.1" : undefined,
   );
+  if (
+    env.scopedCodexEnvironment &&
+    ((host !== "127.0.0.1" && host !== "::1") ||
+      tailscaleServeEnabled ||
+      (Option.isNone(normalizedFlags.port) && env.port === undefined))
+  ) {
+    return yield* new CliError.UserError({
+      cause: "Scoped Codex needs a dedicated loopback address and port without Tailscale Serve.",
+      userMessage:
+        "Scoped Codex needs a dedicated loopback address and port without Tailscale Serve.",
+    });
+  }
   const port = yield* Option.match(
     resolveOptionPrecedence(
       normalizedFlags.port,
@@ -544,6 +567,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     port,
     cwd,
     baseDir,
+    ...(env.scopedCodexEnvironment ? { scopedCodexEnvironment: true } : {}),
     ...derivedPaths,
     serverTracePath,
     host,

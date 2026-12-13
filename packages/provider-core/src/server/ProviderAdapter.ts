@@ -74,6 +74,26 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  scopedCodex: Schema.optional(
+    Schema.Struct({
+      threadId: ThreadId,
+      binaryPath: Schema.String,
+      authFile: Schema.String,
+      authFingerprint: Schema.Redacted(Schema.String),
+      homePath: Schema.String,
+      model: Schema.String,
+      files: Schema.Array(
+        Schema.Struct({
+          path: Schema.String,
+          kind: Schema.Literals(["Directory", "File"]),
+          device: Schema.String,
+          inode: Schema.String,
+          version: Schema.String,
+        }),
+      ),
+      allowedRoots: Schema.Array(Schema.String),
+    }),
+  ),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 

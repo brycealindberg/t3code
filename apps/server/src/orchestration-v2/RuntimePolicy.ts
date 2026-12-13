@@ -18,6 +18,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as ScopedCodex from "./ScopedCodexPolicy.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
@@ -139,6 +140,7 @@ export const layerFromProjectStore: Layer.Layer<
   RuntimePolicyV2,
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
+    const scopedPolicy = yield* Effect.serviceOption(ScopedCodex.ScopedCodexPolicy);
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
@@ -147,6 +149,48 @@ export const layerFromProjectStore: Layer.Layer<
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
+        if (ScopedCodex.isScopedCodexThread(input.thread.id)) {
+          const refuse = (cause: unknown) =>
+            new RuntimePolicyResolveError({
+              projectId: input.thread.projectId,
+              providerInstanceId: input.modelSelection.instanceId,
+              cause,
+            });
+          if (
+            Option.isNone(scopedPolicy) ||
+            input.modelSelection.instanceId !== ScopedCodex.SCOPED_CODEX_INSTANCE ||
+            input.thread.runtimeMode !== ScopedCodex.SCOPED_CODEX_RUNTIME_MODE ||
+            input.thread.interactionMode !== "default" ||
+            input.thread.worktreePath !== null ||
+            input.thread.forkedFrom !== null
+          ) {
+            return yield* refuse("Scoped Codex is unavailable or the thread settings changed.");
+          }
+          const policy = scopedPolicy.value;
+          const saved = yield* policy.read(input.thread.id).pipe(Effect.mapError(refuse));
+          if (
+            saved === undefined ||
+            saved.threadId !== input.thread.id ||
+            saved.projectId !== input.thread.projectId
+          ) {
+            return yield* refuse(
+              "The scoped Codex binding is missing or belongs to another thread.",
+            );
+          }
+          const { runtime, binding } = yield* policy.propose(saved).pipe(Effect.mapError(refuse));
+          if (
+            saved.bindingId !== binding.bindingId ||
+            input.modelSelection.model !== runtime.model
+          ) {
+            return yield* refuse("The scoped Codex binding no longer matches this runtime.");
+          }
+          return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: ScopedCodex.SCOPED_CODEX_RUNTIME_MODE,
+            interactionMode: "default",
+            cwd: runtime.allowedRoots[0] ?? null,
+            scopedCodex: runtime,
+          });
+        }
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
         const supportedRuntimeModes =
           instance === undefined

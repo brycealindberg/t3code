@@ -110,6 +110,27 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("keeps ordinary command receipts when adding scoped delivery metadata", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 134 });
+      yield* sql`
+        INSERT INTO orchestration_command_receipts (
+          command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error
+        ) VALUES (
+          'ordinary-command', 'thread', 'ordinary-thread', 'message.dispatch',
+          '2026-01-01T00:00:00.000Z', 42, 'accepted', NULL
+        )
+      `;
+      const before = yield* sql`SELECT * FROM orchestration_command_receipts`;
+      yield* runMigrations();
+      assert.deepEqual(
+        yield* sql`SELECT * FROM orchestration_command_receipts`,
+        before.map((receipt) => ({ ...receipt, scoped_delivery_json: null })),
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("keeps the migrations that finished before a later one failed", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

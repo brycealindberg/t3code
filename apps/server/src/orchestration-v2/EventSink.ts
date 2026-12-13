@@ -228,6 +228,7 @@ export interface EventSinkV2Shape {
     readonly idleSnapshot?: { readonly sequence: number; readonly expiresAt?: string | undefined };
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
+    readonly scopedDelivery?: CommandReceiptStore.ScopedDeliveryInput;
     readonly cancelUnsettledEffects?: {
       readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
       readonly reason: string;
@@ -905,6 +906,24 @@ const layerBase: Layer.Layer<
               new Error(`Command ${input.commandId} produced no orchestration events.`),
             );
           }
+          const scopedDelivery = input.scopedDelivery;
+          const delivered =
+            scopedDelivery &&
+            storedEvents.find(
+              ({ event }) =>
+                event.type === "message.updated" &&
+                event.threadId === input.threadId &&
+                event.payload.id === scopedDelivery.messageId,
+            )?.event;
+          const deliveryRunId =
+            delivered?.type === "message.updated" ? delivered.payload.runId : null;
+          if (scopedDelivery && !deliveryRunId) {
+            return yield* new EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: storedEvents.length,
+              cause: "The scoped delivery has no committed run and message.",
+            });
+          }
           const outcomes = yield* applyStoredEvents(storedEvents);
           yield* effectOutbox.enqueue(input.effects);
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
@@ -915,6 +934,9 @@ const layerBase: Layer.Layer<
             resultSequence: sequence,
             status: "accepted",
             error: null,
+            ...(scopedDelivery && deliveryRunId
+              ? { scopedDelivery: { ...scopedDelivery, runId: deliveryRunId } }
+              : {}),
           };
           yield* commandReceipts.upsert(receipt);
           const cancelledEffectIds =

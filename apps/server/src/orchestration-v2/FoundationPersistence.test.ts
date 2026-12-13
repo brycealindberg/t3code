@@ -1572,6 +1572,67 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       }),
   );
 
+  it.effect("retains scoped acceptance after purging the deleted thread's transcript", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:codex-scope:00000000-0000-0000-0000-000000000001");
+      const thread = makeThread(threadId, now);
+      const commandId = CommandId.make("command:codex-scope:send:synthetic");
+      const runId = RunId.make("run:scoped-receipt");
+      const messageId = MessageId.make("message:scoped-receipt");
+      const scopedDelivery = { bindingId: "1".repeat(64), textSha256: "2".repeat(64), messageId };
+      yield* sink.write({ events: [threadCreatedEvent({ id: "scoped-create", thread, now })] });
+      const accepted = yield* sink.commitCommand({
+        commandId,
+        threadId,
+        commandType: "message.dispatch",
+        acceptedAt: now,
+        scopedDelivery,
+        effects: [],
+        events: [
+          {
+            id: EventId.make("event:scoped-receipt"),
+            type: "message.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: messageId,
+              threadId,
+              runId,
+              nodeId: null,
+              createdBy: "agent",
+              creationSource: "server",
+              role: "user",
+              text: "Synthetic text",
+              streaming: false,
+              attachments: [],
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+      assert.deepEqual(accepted.receipt.scopedDelivery, { ...scopedDelivery, runId });
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:scoped-delete"),
+            type: "thread.deleted",
+            threadId,
+            occurredAt: now,
+            payload: { ...thread, deletedAt: now },
+          },
+        ],
+      });
+      yield* maintenance.purgeDeletedThread(threadId);
+      assert.deepEqual(yield* sink.readByCommandId({ commandId }).pipe(Stream.runCollect), []);
+      assert.deepEqual(yield* receipts.getByCommandId(commandId), Option.some(accepted.receipt));
+    }),
+  );
+
   it.effect("keeps one durable effect across command retries and executes it after recovery", () =>
     Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;

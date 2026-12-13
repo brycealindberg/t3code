@@ -162,3 +162,60 @@ also serves the files that page loads (styles, scripts, images, media, fonts and
 the page's own folder and the folders below it. It serves no hidden file, and no file that a link
 in that folder points to outside it. Because `filesystem:read` is checked only at mint time, an
 issued URL remains valid until it expires even if the session or grant is revoked.
+
+## Dispatcher-scoped Codex sessions
+
+Start a separate headless server with `T3_CODEX_SCOPE_ONLY=true` and a fresh `t3 serve` base
+directory, numeric loopback address, and port. The scoped server stores state under
+`<base-dir>/codex-scope-v1/userdata`. An older build started with the same base directory opens
+`<base-dir>/userdata`, so its queue cannot read or execute scoped work. Register the approved
+projects against the scoped environment and provision a separate dispatcher key on each host.
+
+Set `T3_CODEX_SCOPE_KEY_FILE` and `T3_CODEX_SCOPE_POLICY_FILE` for that service. The key file holds
+32 random bytes encoded as 64 lowercase hex characters. Both files need absolute canonical paths
+and private permissions. The policy JSON specifies `binaryPath`, `authFile`, `model`, and `projects`,
+a map from registered project ID to an ordered array of exact canonical workspace roots. The first
+root is the working directory. Provision the pinned Codex binary and dedicated login outside the
+approved directories. Scoped sessions require a managed runtime ceiling of Auto or Full access
+when a ceiling is set, because scoped local commands and writes run without per-action approvals.
+
+The dispatcher connects directly to the configured numeric loopback address and uses one HTTP
+connection for preflight, prepare, and send. Send `POST /api/internal/codex-scope/preflight` with
+`environmentId`, `projectId`, `threadId`, and `allowedRoots`. Use a fresh `thread:codex-scope:<uuid>`
+for a new scope. The server verifies the project and canonical roots and returns those fields with
+`version: 1` and `prepareChallenge`. After verifying the response, send the original fields plus
+`prepareChallenge` to `POST /api/internal/codex-scope/prepare`. The server consumes the preflight
+challenge before reading back the named profile from an isolated Codex app-server. Prepare returns
+the binding fields with `version: 1` and `bindingId`, plus a separate send `challenge`.
+Both challenges contain 32 lowercase hex characters, are single-use on the same connection, and
+expire after 30 seconds of elapsed time. Persist only the binding fields. The original ordinary
+thread keeps its session, history, and pending work when the dispatcher creates a scoped thread.
+
+Sign each request and verify each successful response using HMAC-SHA256 with the decoded key.
+The signed UTF-8 bytes are `t3-codex-scope-v1\n<direction>\n<path>\n<nonce>\n<body SHA-256 hex>`.
+Send the 16-byte nonce as lowercase hex in `X-T3-Codex-Scope-Nonce` and the lowercase hex request
+signature in `X-T3-Codex-Scope-Auth`. Check the response's `X-T3-Codex-Scope-Proof` using the request
+nonce and raw response body, then compare the attested tuple to the requested tuple. Use direct HTTP
+with redirects and proxies disabled. If the socket changes, repeat preflight and prepare before
+sending text.
+
+Send `POST /api/internal/codex-scope/send` with `binding`, `challenge`, `requestId`, and `text`. The
+signed receipt has `accepted: true`, `requestId`, `threadId`, `runId`, and `messageId`. Recover a
+lost receipt through the signed `POST /api/internal/codex-scope/receipt` using `binding`, `requestId`,
+and `textSha256`, the lowercase SHA-256 of the original text's UTF-8 bytes. The read-only lookup
+returns the same receipt for an accepted send and `accepted: false`, `requestId`, and `threadId`
+when it finds no accepted send. A binding or digest conflict returns HTTP 409. The lookup reads
+the acceptance metadata committed with the original command. It survives transcript pruning and
+thread deletion and works without Codex startup. Retry delivery with the same request ID and text after
+receiving a signed miss and a fresh preflight and prepare attestation.
+
+Scoped runs use a dedicated local Codex home for the exact binding generation. The adapter verifies
+the source credential and staged copy against the attested bytes before reuse. A failed prepare
+can leave a home behind. A later prepare with a rotated credential uses a different home. The
+permissions profile grants the minimum OS paths
+and the pinned Codex executable read access so the Linux sandbox can start. Its only writable paths
+are the approved roots. The adapter checks the identities of the roots, the executable, and the
+credential source before using the profile. A change to a bound identity requires a new scoped
+thread. The adapter admits only scoped local text turns and refuses approval, MCP, alternate
+execution, and native fork requests. T3 refuses provider changes, new scheduled sends, and thread
+moves or forks.
