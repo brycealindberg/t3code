@@ -102,6 +102,7 @@ import {
   sanitizePromptSuggestion,
   selectPromptSuggestionModel,
 } from "./PromptSuggestionGenerator.ts";
+import { isScopedCodexThread, SCOPED_CODEX_INSTANCE } from "./ScopedCodexPolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
@@ -365,6 +366,7 @@ interface LiveSessionEntry {
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
   readonly supportsMultipleProviderThreads: boolean;
+  readonly scopedThreadId?: ThreadId;
   readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly exposedRuntime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly eventSubscribers: Ref.Ref<
@@ -775,7 +777,7 @@ export const layerWithOptions = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
       ): Effect.Effect<PreparedMcpCredential> =>
-        options.configureMcp === false
+        options.configureMcp === false || isScopedCodexThread(threadId)
           ? mcpSessions
               .clear(threadId)
               .pipe(Effect.as<PreparedMcpCredential>({ mcpCredentialId: undefined, issued: false }))
@@ -2202,6 +2204,18 @@ export const layerWithOptions = (
           };
           // Lock attach through rollback so concurrent attaches cannot observe an attachment about to be undone.
           const attach = Effect.gen(function* () {
+            const existing = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
+            if (
+              existing !== undefined &&
+              (isScopedCodexThread(input.threadId)
+                ? existing.scopedThreadId !== input.threadId
+                : existing.scopedThreadId !== undefined)
+            ) {
+              return yield* new ProviderSessionActivityError({
+                providerSessionId: input.providerSessionId,
+                cause: "The Codex session belongs to a different scope.",
+              });
+            }
             const attached = yield* attachThread(input).pipe(
               // Record without interruption so cleanup undoes only this call's attachment.
               Effect.tap((runtime) => Effect.sync(() => (attachedTo = runtime))),
@@ -3265,7 +3279,11 @@ export const layerWithOptions = (
       const generatePromptSuggestionForCompletedTurn = Effect.fn(
         "ProviderSessionManager.generatePromptSuggestion",
       )(function* (runInfo: { readonly threadId: ThreadId; readonly runId: RunId }) {
-        if (Option.isNone(textGeneration) || Option.isNone(serverSettings)) {
+        if (
+          Option.isNone(textGeneration) ||
+          Option.isNone(serverSettings) ||
+          isScopedCodexThread(runInfo.threadId)
+        ) {
           return;
         }
         if (!(yield* promptSuggestionsEnabled)) {
@@ -3661,6 +3679,19 @@ export const layerWithOptions = (
           sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
+              const scoped = input.runtimePolicy.scopedCodex;
+              if (
+                isScopedCodexThread(input.threadId) !== (scoped !== undefined) ||
+                (scoped !== undefined &&
+                  (scoped.threadId !== input.threadId ||
+                    input.modelSelection.instanceId !== SCOPED_CODEX_INSTANCE))
+              ) {
+                return yield* new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause: "The Codex session requires its original dispatcher scope.",
+                });
+              }
               const cwd = input.runtimePolicy.cwd;
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
@@ -3713,7 +3744,12 @@ export const layerWithOptions = (
               }
 
               const adapter = yield* lookupAdapter(target);
-              yield* checkDriver(target, adapter.driver);
+              yield* checkDriver(
+                scoped === undefined
+                  ? target
+                  : { ...target, expectedDriver: ProviderDriverKind.make("codex") },
+                adapter.driver,
+              );
               if (input.requiredDriver !== undefined && adapter.driver !== input.requiredDriver) {
                 return yield* new ProviderSessionOpenError({
                   instanceId: input.modelSelection.instanceId,
@@ -3751,7 +3787,8 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
-                    promptSuggestions: promptSuggestionsEnabled,
+                    promptSuggestions:
+                      scoped === undefined ? promptSuggestionsEnabled : Effect.succeed(false),
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),
@@ -3808,7 +3845,9 @@ export const layerWithOptions = (
                   mcpCredentialId === undefined
                     ? new Map()
                     : new Map([[input.threadId, mcpCredentialId]]),
+                ...(scoped === undefined ? {} : { scopedThreadId: scoped.threadId }),
                 supportsMultipleProviderThreads:
+                  scoped === undefined &&
                   runtime.providerSession.capabilities.sessions
                     .supportsMultipleProviderThreadsPerSession,
                 runtime,

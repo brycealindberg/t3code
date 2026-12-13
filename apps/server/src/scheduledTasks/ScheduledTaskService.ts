@@ -51,6 +51,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import { isScopedCodexThread } from "../orchestration-v2/ScopedCodexPolicy.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -1661,6 +1662,11 @@ export const layer = Layer.effect(
 
     const requireDestinationThread = Effect.fn("ScheduledTaskService.requireDestinationThread")(
       function* (threadId: ThreadId, projectId: ProjectId, taskId: ScheduledTaskId) {
+        if (isScopedCodexThread(threadId)) {
+          return yield* taskError("Scheduled tasks cannot target a dispatcher-scoped thread.", {
+            taskId,
+          });
+        }
         const thread = yield* threadManagement
           .getThreadShell(threadId)
           .pipe(
@@ -1686,6 +1692,12 @@ export const layer = Layer.effect(
     const upsert: ScheduledTaskService["Service"]["upsert"] = Effect.fn(
       "ScheduledTaskService.upsert",
     )(function* (input) {
+      if (input.threadId != null && isScopedCodexThread(input.threadId)) {
+        return yield* taskError(
+          "Scheduled tasks cannot target a dispatcher-scoped thread.",
+          input.id === undefined ? {} : { taskId: input.id },
+        );
+      }
       // A webhook task the policy blocks can still be edited while it is off.
       if (input.enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
         return yield* taskError(

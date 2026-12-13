@@ -161,7 +161,11 @@ import {
   resolveMessageDispatch,
   resolveMessageDispatchIntent,
 } from "./CommandPolicy.ts";
-import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
+import {
+  CommandReceiptStoreV2,
+  ScopedDeliveryContext,
+  type CommandReceiptV2,
+} from "./CommandReceiptStore.ts";
 import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
@@ -232,6 +236,7 @@ import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import * as ScopedCodex from "./ScopedCodexPolicy.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
   endOrphanedNativeSubagent,
@@ -823,6 +828,48 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.fork":
     case "thread.merge_back":
       return command.targetThreadId;
+  }
+}
+
+function safeScopedCommand(command: DispatchCommand, dispatcher: boolean): boolean {
+  switch (command.type) {
+    case "thread.create":
+      return (
+        dispatcher &&
+        command.initialMessage === undefined &&
+        command.importedNativeThread === undefined &&
+        command.worktreePath === null &&
+        command.modelSelection.instanceId === ScopedCodex.SCOPED_CODEX_INSTANCE
+      );
+    case "message.dispatch":
+      return (
+        dispatcher &&
+        command.attachments.length === 0 &&
+        command.modelSelection === undefined &&
+        (command.dispatchMode.type === "start_immediately" ||
+          command.dispatchMode.type === "queue_after_active")
+      );
+    case "thread.archive":
+    case "thread.unarchive":
+    case "thread.delete":
+    case "thread.stop":
+    case "thread.interrupt.unresponsive":
+    case "thread.background-work.settle":
+    case "thread.settle":
+    case "thread.auto-settle":
+    case "thread.unsettle":
+    case "thread.visit":
+    case "thread.mark-unread":
+    case "thread.snooze":
+    case "thread.unsnooze":
+    case "provider-session.detach":
+    case "run.interrupt":
+    case "queue.resume":
+    case "queued-run.start":
+    case "queued-run.cancel":
+      return true;
+    default:
+      return false;
   }
 }
 
@@ -2122,7 +2169,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   }) =>
     input.adapter.getCapabilities().pipe(
       Effect.flatMap((capabilities) =>
-        capabilities.sessions.supportsMultipleProviderThreadsPerSession
+        capabilities.sessions.supportsMultipleProviderThreadsPerSession &&
+        !ScopedCodex.isScopedCodexThread(input.threadId)
           ? Effect.succeed(
               idAllocator.derive.providerSession({
                 providerInstanceId: input.providerInstanceId,
@@ -7142,7 +7190,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       >,
       text: string,
     ) {
-      const length = expandAssistantCitationsForProvider(text).length;
+      const length = ScopedCodex.isScopedCodexThread(command.threadId)
+        ? text.length
+        : expandAssistantCitationsForProvider(text).length;
       if (length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
         return yield* new OrchestratorCommandRejectedError({
           commandId: command.commandId,
@@ -18717,6 +18767,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       "orchestration_v2.thread_id": commandThreadId(command),
     });
 
+    const threadId = commandThreadId(command);
+    const scopedSource =
+      (command.type === "thread.fork" || command.type === "thread.merge_back") &&
+      ScopedCodex.isScopedCodexThread(command.sourceThreadId);
+    if (
+      scopedSource ||
+      (ScopedCodex.isScopedCodexThread(threadId) &&
+        !safeScopedCommand(command, yield* ScopedCodex.ScopedCodexAuthority))
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This action is unavailable on a dispatcher-scoped Codex thread.",
+      });
+    }
+
     const existingReceipt = yield* commandReceipts.getByCommandId(command.commandId).pipe(
       Effect.mapError(
         (cause) =>
@@ -18981,6 +19047,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
+    const scopedDelivery = yield* ScopedDeliveryContext;
     const committed = yield* eventSink
       .commitCommand({
         commandId: command.commandId,
@@ -19002,6 +19069,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 }).pipe(mapDispatchError(command)),
               ],
         effects: plan.effects,
+        ...(command.type === "message.dispatch" && scopedDelivery?.commandId === command.commandId
+          ? {
+              scopedDelivery: {
+                bindingId: scopedDelivery.bindingId,
+                textSha256: scopedDelivery.textSha256,
+                messageId: scopedDelivery.messageId,
+              },
+            }
+          : {}),
         ...(plan.cancelUnsettledEffects === undefined
           ? {}
           : { cancelUnsettledEffects: plan.cancelUnsettledEffects }),

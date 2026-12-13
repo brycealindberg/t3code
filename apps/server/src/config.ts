@@ -60,6 +60,7 @@ export interface ServerDerivedPaths {
 }
 
 export interface DeriveServerPathsOptions {
+  readonly scopedCodexEnvironment?: boolean;
   readonly baseDirIsExplicit?: boolean;
 }
 
@@ -92,6 +93,7 @@ export class ServerConfig extends Context.Service<
     readonly privateNetworkOnly?: boolean | undefined;
     readonly cwd: string;
     readonly baseDir: string;
+    readonly scopedCodexEnvironment?: boolean;
     readonly staticDir: string | undefined;
     readonly devUrl: URL | undefined;
     readonly devAuthToken?: Redacted.Redacted<string> | undefined;
@@ -150,15 +152,16 @@ export const deriveServerPaths = Effect.fn(function* (
   options: DeriveServerPathsOptions = {},
 ): Effect.fn.Return<ServerDerivedPaths, never, Path.Path> {
   const { join } = yield* Path.Path;
+  const storageDir = options.scopedCodexEnvironment ? join(baseDir, "codex-scope-v1") : baseDir;
   const stateDir = join(
-    baseDir,
+    storageDir,
     devUrl !== undefined && !options.baseDirIsExplicit ? "dev" : "userdata",
   );
   const dbPath = join(stateDir, "statev2.sqlite");
   const attachmentsDir = join(stateDir, "attachments");
   const logsDir = join(stateDir, "logs");
   const providerLogsDir = join(logsDir, "provider");
-  const providerStatusCacheDir = join(baseDir, "caches");
+  const providerStatusCacheDir = join(storageDir, "caches");
   return {
     stateDir,
     dbPath,
@@ -166,8 +169,8 @@ export const deriveServerPaths = Effect.fn(function* (
     settingsPath: join(stateDir, "settings.json"),
     environmentThemesDir: join(stateDir, "themes"),
     providerStatusCacheDir,
-    worktreesDir: join(baseDir, "worktrees"),
-    workflowsDir: join(baseDir, "workflows"),
+    worktreesDir: join(storageDir, "worktrees"),
+    workflowsDir: join(storageDir, "workflows"),
     worktreeCheckoutCacheDir: join(providerStatusCacheDir, "worktree-checkouts"),
     attachmentsDir,
     browserArtifactsDir: join(stateDir, "browser-artifacts"),

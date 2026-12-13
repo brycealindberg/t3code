@@ -48,8 +48,14 @@ export const CommandReceiptV2 = Schema.Struct({
   resultSequence: NonNegativeInt,
   status: CommandReceiptV2Status,
   error: Schema.NullOr(Schema.String),
+  scopedDelivery: Schema.optional(OrchestrationCommandReceipts.ScopedDelivery),
 });
 export type CommandReceiptV2 = typeof CommandReceiptV2.Type;
+
+export type ScopedDeliveryInput = Omit<OrchestrationCommandReceipts.ScopedDelivery, "runId">;
+export const ScopedDeliveryContext = Context.Reference<
+  (ScopedDeliveryInput & { readonly commandId: CommandId }) | undefined
+>("t3/orchestration-v2/ScopedDelivery", { defaultValue: () => undefined });
 
 export const ProjectCommandReceiptV2 = Schema.Struct({
   commandId: CommandId,
@@ -108,6 +114,7 @@ function fromApplicationReceipt(receipt: OrchestrationCommandReceipts.Orchestrat
     resultSequence: receipt.resultSequence,
     status: receipt.status,
     error: receipt.error,
+    ...(receipt.scopedDelivery === undefined ? {} : { scopedDelivery: receipt.scopedDelivery }),
   });
 }
 
@@ -124,6 +131,7 @@ function toApplicationReceipt(
     resultSequence: receipt.resultSequence,
     status: receipt.status,
     error: receipt.error,
+    ...("scopedDelivery" in receipt ? { scopedDelivery: receipt.scopedDelivery } : {}),
   };
 }
 

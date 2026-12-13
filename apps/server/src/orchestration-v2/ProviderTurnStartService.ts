@@ -93,6 +93,7 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import { isScopedCodexThread } from "./ScopedCodexPolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -990,8 +991,10 @@ export const layer: Layer.Layer<
         },
       );
       if (
-        expandAssistantCitationsForProvider(providerMessage.text).length >
-        PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+        (isScopedCodexThread(threadId)
+          ? providerMessage.text
+          : expandAssistantCitationsForProvider(providerMessage.text)
+        ).length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
       ) {
         yield* settleRunBeforeStart({
           run,
@@ -1516,10 +1519,12 @@ export const layer: Layer.Layer<
       let resumeFellBack = false;
       const messageText = withMessageSenderNote(
         providerMessage,
-        projectComposerContextForProvider({
-          text: providerMessage.text,
-          records: providerMessage.context?.records ?? [],
-        }),
+        isScopedCodexThread(threadId)
+          ? providerMessage.text
+          : projectComposerContextForProvider({
+              text: providerMessage.text,
+              records: providerMessage.context?.records ?? [],
+            }),
       );
       const slashCommand = isSlashCommandMessage(
         providerMessage,

@@ -185,6 +185,8 @@ import {
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ScopedCodexAppServer from "./ScopedCodexAppServer.ts";
+import { isScopedCodexThread } from "../ScopedCodexPolicy.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { buildWorkspaceInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
@@ -1714,6 +1716,7 @@ export interface CodexAppServerClientFactoryShape {
     readonly providerSessionId: OrchestrationV2ProviderSession["id"];
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly settings: CodexSettings;
+    readonly initialNativeThreadId?: string;
     readonly environment: NodeJS.ProcessEnv;
   }) => Effect.Effect<
     CodexClient.CodexAppServerClient["Service"],
@@ -2097,16 +2100,38 @@ export const layerAppServerClientFactory: Layer.Layer<
   | ChildProcessSpawner.ChildProcessSpawner
   | PortScanner.PortDiscovery
   | ProviderEventLoggers.ProviderEventLoggers
+  | Digest.Digest
+  | FileSystem.FileSystem
+  | Path.Path
 > = Layer.effect(
   CodexAppServerClientFactory,
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const scopedServices = yield* Effect.context<
+      ChildProcessSpawner.ChildProcessSpawner | Digest.Digest | FileSystem.FileSystem | Path.Path
+    >();
     const { native: nativeEventLogger } = yield* ProviderEventLoggers.ProviderEventLoggers;
     const agentScope = yield* AgentScope;
     const portDiscovery = yield* PortScanner.PortDiscovery;
 
     return CodexAppServerClientFactory.of({
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
+        if (input.runtimePolicy.scopedCodex !== undefined) {
+          return yield* ScopedCodexAppServer.open(
+            input.runtimePolicy.scopedCodex,
+            input.initialNativeThreadId,
+          ).pipe(
+            Effect.provide(scopedServices),
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterOpenSessionError({
+                  driver: CODEX_PROVIDER,
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                }),
+            ),
+          );
+        }
         const scope = yield* Scope.Scope;
         const environment = {
           ...codexAppServerEnvironment(input.environment),
@@ -2295,8 +2320,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     openSession: Effect.fn("CodexAdapterV2.openSession")(
       function* (input) {
         const scope = yield* Scope.Scope;
+        const scoped = input.runtimePolicy.scopedCodex;
+        if (
+          isScopedCodexThread(input.threadId) !== (scoped !== undefined) ||
+          (scoped !== undefined && scoped.threadId !== input.threadId)
+        ) {
+          return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
+            driver: CODEX_PROVIDER,
+            providerSessionId: input.providerSessionId,
+            cause: "Missing or mismatched Codex scope binding.",
+          });
+        }
         const resolvedRuntime =
-          adapterOptions.resolveRuntime === undefined
+          scoped !== undefined || adapterOptions.resolveRuntime === undefined
             ? undefined
             : yield* adapterOptions.resolveRuntime.pipe(
                 Effect.mapError(
@@ -2315,6 +2351,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           runtimePolicy: input.runtimePolicy,
           settings: resolvedRuntime?.config ?? adapterOptions.settings,
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
+          ...(input.initialNativeThreadId === undefined
+            ? {}
+            : { initialNativeThreadId: input.initialNativeThreadId }),
         });
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
@@ -2433,7 +2472,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
         );
         // A failed open is discarded, so the next turn spawns the updated binary.
-        if (adapterOptions.compatibility !== undefined) yield* ensureInitialized;
+        if (scoped !== undefined || adapterOptions.compatibility !== undefined)
+          yield* ensureInitialized;
         // Failing the event stream makes the session manager release this app-server.
         // Queue.fail lets readers take items already buffered before they see the failure.
         // Buffered events drain before the session manager drops this runtime; refuse work meanwhile.
@@ -4377,7 +4417,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const inputItems: Array<CodexSchema.V2TurnStartParams__UserInput> = [];
           const skillNames = new Set<string>();
           const requestStart = turnInput.inlineContextLength ?? 0;
-          if (slashSkillNames(turnInput.message.text, requestStart).size > 0) {
+          const expandSkills = input.runtimePolicy.scopedCodex === undefined;
+          if (expandSkills && slashSkillNames(turnInput.message.text, requestStart).size > 0) {
             const response = yield* client
               .request("skills/list", { cwds: [cwd] })
               .pipe(withAppServerDeadline("skills/list"));
@@ -4389,7 +4430,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
           }
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: codexSkillMentionText(turnInput.message.text, skillNames, requestStart),
+            text: expandSkills
+              ? codexSkillMentionText(turnInput.message.text, skillNames, requestStart)
+              : turnInput.message.text,
             attachments: turnInput.message.attachments,
             resolveExtractedTextPath: (path) =>
               DocumentText.resolveExtractedTextPath(path).pipe(
