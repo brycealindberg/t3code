@@ -1239,7 +1239,12 @@ export function compactThreadRead({
       ...(thread.linkedPullRequest == null ? {} : { linkedPullRequest: thread.linkedPullRequest }),
       ...(thread.pullRequests === undefined || thread.pullRequests.length === 0
         ? {}
-        : { pullRequests: thread.pullRequests }),
+        : {
+            pullRequests: thread.pullRequests,
+            ...(thread.openPullRequestCount === undefined
+              ? {}
+              : { openPullRequestCount: thread.openPullRequestCount }),
+          }),
       ...(thread.parentThreadId == null ? {} : { parentThreadId: thread.parentThreadId }),
       ...(thread.relationshipToParent == null
         ? {}

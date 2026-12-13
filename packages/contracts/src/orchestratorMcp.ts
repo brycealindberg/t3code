@@ -544,7 +544,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
 });
 export type OrchestratorMcpThreadDetail = typeof OrchestratorMcpThreadDetail.Type;
 
-/** `thread` in a compact read: what an orchestrator acts on. Optional fields appear only when set. */
+/** `thread` in a compact read: what an orchestrator acts on, without the thread's setup. */
 export const OrchestratorMcpCompactThreadDetail = Schema.Struct({
   threadId: ThreadId,
   title: Schema.String,
@@ -554,6 +554,7 @@ export const OrchestratorMcpCompactThreadDetail = Schema.Struct({
   activeRunId: Schema.optional(RunId),
   linkedPullRequest: Schema.optional(ThreadLinkedPullRequest),
   pullRequests: Schema.optional(Schema.Array(OrchestratorMcpThreadPullRequest)),
+  openPullRequestCount: Schema.optional(NonNegativeInt),
   parentThreadId: Schema.optional(ThreadId),
   relationshipToParent: Schema.optional(Schema.Literals(["fork", "subagent"])),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
