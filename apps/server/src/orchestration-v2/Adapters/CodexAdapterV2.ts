@@ -4417,10 +4417,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const inputItems: Array<CodexSchema.V2TurnStartParams__UserInput> = [];
           const skillNames = new Set<string>();
           const requestStart = turnInput.inlineContextLength ?? 0;
-          if (
-            input.runtimePolicy.scopedCodex === undefined &&
-            slashSkillNames(turnInput.message.text, requestStart).size > 0
-          ) {
+          const expandSkills = input.runtimePolicy.scopedCodex === undefined;
+          if (expandSkills && slashSkillNames(turnInput.message.text, requestStart).size > 0) {
             const response = yield* client
               .request("skills/list", { cwds: [cwd] })
               .pipe(withAppServerDeadline("skills/list"));
@@ -4432,7 +4430,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
           }
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: codexSkillMentionText(turnInput.message.text, skillNames, requestStart),
+            text: expandSkills
+              ? codexSkillMentionText(turnInput.message.text, skillNames, requestStart)
+              : turnInput.message.text,
             attachments: turnInput.message.attachments,
             resolveExtractedTextPath: (path) =>
               DocumentText.resolveExtractedTextPath(path).pipe(
