@@ -48,7 +48,9 @@ import {
   type OrchestratorMcpThreadListInput,
   type OrchestratorMcpThreadListItem,
   type OrchestratorMcpThreadListResult,
+  type OrchestratorMcpThreadReadCompactResult,
   type OrchestratorMcpThreadReadInput,
+  type OrchestratorMcpThreadReadOutput,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
@@ -1217,6 +1219,48 @@ function threadDetail(
     ...threadBackgroundWork(shell),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
     updatedAt: DateTime.formatIso(projection.thread.updatedAt),
+  };
+}
+
+/** The same page without runs or the thread's setup fields; a compact read comes back unchanged. */
+export function compactThreadRead({
+  thread,
+  recentRuns: _recentRuns,
+  ...page
+}: OrchestratorMcpThreadReadOutput): OrchestratorMcpThreadReadCompactResult {
+  return {
+    thread: {
+      threadId: thread.threadId,
+      title: thread.title,
+      ...(thread.link === undefined ? {} : { link: thread.link }),
+      status: thread.status,
+      latestRunId: thread.latestRunId,
+      ...(thread.activeRunId == null ? {} : { activeRunId: thread.activeRunId }),
+      ...(thread.linkedPullRequest == null ? {} : { linkedPullRequest: thread.linkedPullRequest }),
+      ...(thread.pullRequests === undefined || thread.pullRequests.length === 0
+        ? {}
+        : { pullRequests: thread.pullRequests }),
+      ...(thread.parentThreadId == null ? {} : { parentThreadId: thread.parentThreadId }),
+      ...(thread.relationshipToParent == null
+        ? {}
+        : { relationshipToParent: thread.relationshipToParent }),
+      ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
+      pendingRequestCount: thread.pendingRequestCount,
+      ...(thread.pendingQuestionRequestIds === undefined
+        ? {}
+        : { pendingQuestionRequestIds: thread.pendingQuestionRequestIds }),
+      settled: thread.settled,
+      snoozed: thread.snoozed,
+      ...(thread.snoozedUntil == null ? {} : { snoozedUntil: thread.snoozedUntil }),
+      ...(thread.blockedOnThreadWait === undefined
+        ? {}
+        : { blockedOnThreadWait: thread.blockedOnThreadWait }),
+      ...(thread.pendingBackgroundTasks === undefined
+        ? {}
+        : { pendingBackgroundTasks: thread.pendingBackgroundTasks }),
+      updatedAt: thread.updatedAt,
+    },
+    ...page,
   };
 }
 
