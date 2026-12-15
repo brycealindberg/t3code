@@ -6931,6 +6931,106 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
+  it.effect.each(["before", "after"] as const)(
+    "reconciles an ambiguous PR batch failure %s commit without losing or repeating news",
+    (stage) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, key } = yield* createWatchedThread(`batch-${stage}`);
+        yield* Effect.addFinalizer(() =>
+          orchestrator
+            .dispatch({
+              type: "thread.archive",
+              commandId: CommandId.make(`${threadId}-cleanup`),
+              threadId,
+            })
+            .pipe(Effect.orDie),
+        );
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`${threadId}-watch-second`),
+          threadId,
+          ...key,
+          number: 8,
+          watching: true,
+          link: { url: "https://github.com/pingdotgg/t3code/pull/8", source: "agent" },
+        });
+        let failed = false;
+        let batches = 0;
+        let singles = 0;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const host = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadsWithPullRequests: () => projections.getThreadsWithPullRequests(threadId),
+            getMessagesById: projections.getMessagesById,
+          }),
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            dispatch: (command) => {
+              if (
+                command.type !== "thread.pull-request-watch.sync" ||
+                command.threadId !== threadId ||
+                !command.wake
+              )
+                return orchestrator.dispatch(command);
+              if (!command.others?.length) {
+                singles++;
+                return orchestrator.dispatch(command);
+              }
+              batches++;
+              const lost = Effect.die(new Error("lost acknowledgement"));
+              return stage === "after"
+                ? orchestrator.dispatch(command).pipe(Effect.andThen(lost))
+                : lost;
+            },
+          }),
+          Layer.mock(PullRequestService.PullRequestService)({
+            detail: (input) =>
+              Effect.sync(() => ({
+                ...watchedPullRequestDetail({
+                  projectId: ProjectId.make(`${threadId}-project`),
+                  number: input.number,
+                  at: "2026-10-02T12:00:00.000Z",
+                }),
+                headSha: `head${input.number}`,
+                checks: [
+                  {
+                    name: "test",
+                    status: failed ? ("failure" as const) : ("pending" as const),
+                    description: null,
+                    url: null,
+                    required: true,
+                  },
+                ],
+              })),
+            activity: () =>
+              Effect.succeed({
+                comments: [],
+                commentCount: 0,
+                commentsTruncated: false,
+                reviewThreads: [],
+                commits: [],
+              }),
+          }),
+        );
+        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        yield* reactor.sweep;
+        failed = true;
+        yield* reactor.sweep;
+        assert.equal(batches, 1);
+        assert.equal(singles, stage === "after" ? 0 : 2);
+        const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+        const notices = messages.flatMap(({ notification }) => {
+          const source = notification?.source;
+          return source?.kind === "monitor" && source.pullRequest
+            ? [source.pullRequest, ...(source.otherPullRequests ?? [])].map((stamp) => stamp.number)
+            : [];
+        });
+        assert.deepEqual(notices.toSorted(), [7, 8]);
+      }),
+  );
+
   const limitWatchedThread = Effect.fnUntraced(function* (
     name: string,
     failure: {
@@ -7193,6 +7293,135 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         "#7: new comments; #7: checks failed; #7: checks passed; #7: new comments later",
       );
     }),
+  );
+
+  it.effect("keeps scheduled and background work distinct behind an armed quota reset", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, limited } = yield* limitWatchedThread("limit-automatic-work", {
+        class: "usage_limit",
+        resetMinutes: 60,
+      });
+      const now = yield* DateTime.now;
+      yield* orchestrator.autoArmLimitRecovery({
+        commandId: CommandId.make("limit-automatic-work-arm"),
+        threadId,
+        limitRecovery: {
+          runId: limited.id,
+          resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 60 })),
+          autoResume: true,
+          snooze: false,
+        },
+      });
+      for (const kind of ["scheduled", "command", "subagent"] as const) {
+        const command = {
+          type: "message.dispatch" as const,
+          commandId: CommandId.make(
+            kind === "scheduled" ? "scheduled-task:heartbeat:100:scheduled" : `${threadId}-${kind}`,
+          ),
+          threadId,
+          messageId: MessageId.make(`${threadId}-${kind}`),
+          text: kind,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" as const },
+          ...(kind === "scheduled"
+            ? {
+                scheduledTaskId: ScheduledTaskId.make("heartbeat"),
+                explicitQueue: true as const,
+                createdBy: "user" as const,
+                creationSource: "web" as const,
+              }
+            : {
+                notification: { source: { kind }, outcome: "completed" as const, summary: kind },
+                createdBy: "agent" as const,
+                creationSource: "server" as const,
+              }),
+        };
+        yield* orchestrator.dispatch(command);
+        yield* orchestrator.dispatch(command);
+      }
+      const waiting = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        waiting.runs.map((r) => r.status),
+        ["failed", "queued", "queued", "queued"],
+      );
+      assert.equal(waiting.thread.limitRecovery?.runId, limited.id);
+      yield* TestClock.adjust("61 minutes");
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const [due] = yield* projections.getLimitRecoveryCandidates({
+        now: yield* DateTime.now,
+        autoResume: true,
+        snooze: false,
+      });
+      const resume = limitRecoveryCommand(due!, true, DateTime.toEpochMillis(yield* DateTime.now));
+      assert(resume?.type === "message.dispatch");
+      yield* orchestrator.dispatch(resume);
+      const resumed = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        resumed.runs.find((r) => r.status === "starting")?.usageLimitContinuationOfRunId,
+        limited.id,
+      );
+      assert.equal(resumed.runs.filter((r) => r.status === "queued").length, 3);
+    }),
+  );
+
+  it.effect.each(["manual", "provider", "unarmed", "undated", "other model"] as const)(
+    "leaves a %s delivery on its normal path after a limit",
+    (kind) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { threadId, limited } = yield* limitWatchedThread(`limit-pass-${kind}`, {
+          class: "usage_limit",
+          ...(kind === "undated" ? {} : { resetMinutes: 60 }),
+        });
+        if (kind !== "undated" && kind !== "unarmed") {
+          yield* orchestrator.autoArmLimitRecovery({
+            commandId: CommandId.make(`${threadId}-arm`),
+            threadId,
+            limitRecovery: {
+              runId: limited.id,
+              resetAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 60 })),
+              autoResume: true,
+              snooze: false,
+            },
+          });
+        }
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(
+            `scheduled-task:${threadId}:100:${kind === "manual" ? "manual" : "scheduled"}`,
+          ),
+          threadId,
+          messageId: MessageId.make(`${threadId}-delivery`),
+          text: "deliver",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          ...(kind === "other model"
+            ? { modelSelection: { ...modelSelection, model: "other-model" } }
+            : {}),
+          ...(kind === "provider"
+            ? {
+                createdBy: "agent" as const,
+                creationSource: "provider" as const,
+                notification: {
+                  source: { kind: "command" as const },
+                  outcome: "completed" as const,
+                  summary: "done",
+                },
+              }
+            : {
+                scheduledTaskId: ScheduledTaskId.make("heartbeat"),
+                explicitQueue: true as const,
+                createdBy: "user" as const,
+                creationSource: "mcp" as const,
+              }),
+        });
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          runs.map((r) => r.status),
+          ["failed", "starting"],
+        );
+      }),
   );
 
   it.effect("a wake queued before an undated limit does not hold back a new report", () =>

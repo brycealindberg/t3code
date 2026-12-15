@@ -839,7 +839,12 @@ export const layer = Layer.effect(
           ),
         );
 
-    const markRunning = (id: ScheduledTaskId, startedAtIso: string, webhookDeliveryId?: string) =>
+    const markRunning = (
+      id: ScheduledTaskId,
+      startedAtIso: string,
+      webhookDeliveryId?: string,
+      due?: ScheduledTask,
+    ) =>
       sql<{ task_id: string }>`
         UPDATE scheduled_tasks
         SET updated_at = ${startedAtIso},
@@ -850,13 +855,22 @@ export const layer = Layer.effect(
             pending_outcome_thread_id = NULL,
             pending_outcome_message_id = NULL
         WHERE task_id = ${id}
+          ${
+            due === undefined
+              ? sql``
+              : sql`AND enabled = 1 AND last_run_status <> 'running'
+            AND created_at = ${due.createdAt} AND updated_at = ${due.updatedAt}
+            AND next_run_at = ${due.nextRunAt}`
+          }
         RETURNING task_id
       `.pipe(
         Effect.mapError((cause) =>
           taskError("Could not mark schedule task as running.", { taskId: id, cause }),
         ),
         Effect.flatMap((rows) =>
-          rows.length > 0 ? Effect.void : taskError("Schedule task not found.", { taskId: id }),
+          rows.length > 0 || due !== undefined
+            ? Effect.succeed(rows.length > 0)
+            : taskError("Schedule task not found.", { taskId: id }),
         ),
       );
 
@@ -1201,8 +1215,15 @@ export const layer = Layer.effect(
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
 
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-        else
+        if (webhook === undefined) {
+          const claimed = yield* markRunning(
+            active.id,
+            startedAtIso,
+            undefined,
+            trigger === "scheduled" ? active : undefined,
+          );
+          if (!claimed) return { task: active, threadId: null, dispatchFailed: false };
+        } else
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -1539,8 +1560,8 @@ export const layer = Layer.effect(
                 DateTime.toEpochMillis(startedAt.value) < DateTime.toEpochMillis(slot)
                   ? iso(slot)
                   : nextRunAfterRun(task, now);
-              // A one-time run, or a still-due fixed-time slot inside its grace period, commits
-              // its dispatch with an accepted receipt; without one, run it again.
+              // A crash can leave the accepted message without its command receipt.
+              // Retry a due slot only when neither proves that exact delivery.
               const retryAt =
                 next === null && task.enabled && task.schedule.type === "once"
                   ? DateTime.make(task.schedule.runAt)
@@ -1551,17 +1572,25 @@ export const layer = Layer.effect(
                       DateTime.toEpochMillis(scheduledNext.value) <= DateTime.toEpochMillis(slot)
                     ? Option.some(slot)
                     : Option.none();
+              const keys = Option.isSome(startedAt)
+                ? ["scheduled", "manual"].map((trigger) =>
+                    directRunFireKey(task.id, startedAt.value, trigger),
+                  )
+                : [];
               const retry =
                 Option.isSome(retryAt) &&
-                Option.isSome(startedAt) &&
+                keys.length > 0 &&
                 (yield* sql`
                   SELECT 1 FROM orchestration_command_receipts
-                  WHERE status = 'accepted' AND command_id IN ${sql.in(
-                    ["scheduled", "manual"].map(
-                      (trigger) =>
-                        `scheduled-task:${directRunFireKey(task.id, startedAt.value, trigger)}`,
-                    ),
-                  )}
+                  WHERE status = 'accepted' AND command_id IN ${sql.in(keys.map((key) => `scheduled-task:${key}`))}
+                  UNION ALL
+                  SELECT 1 FROM orchestration_v2_projection_messages
+                  WHERE message_id IN ${sql.in(keys.map((key) => `scheduled-task-message:${key}`))}
+                    AND role = 'user' AND run_id IS NOT NULL
+                    AND (${task.threadId} IS NULL OR thread_id = ${task.threadId})
+                    AND CASE WHEN json_valid(payload_json)
+                      THEN json_extract(payload_json, '$.scheduledTaskId') END = ${task.id}
+                  LIMIT 1
                 `.pipe(
                   NodeSqliteClient.readOnly,
                   Effect.map((rows) => rows.length === 0),

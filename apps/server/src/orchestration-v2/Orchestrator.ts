@@ -1354,19 +1354,20 @@ function usageLimitDefersWake(
   >,
   selection: ModelSelection,
   now: DateTime.Utc,
-  wakeWaiting: boolean,
+  delivery: "watch" | "waiting-watch" | "automatic",
 ): OrchestrationV2Run | null {
   const limited = providerUsageLimitedRun(projection, selection.instanceId);
   if (limited === null || limited.modelSelection.model !== selection.model) return null;
   const reset = Date.parse(latestRootProviderFailure(limited, projection.turnItems)?.resetAt ?? "");
   if (!Number.isFinite(reset)) return null;
   const recovery = projection.thread.limitRecovery;
-  return reset > DateTime.toEpochMillis(now) ||
-    (wakeWaiting &&
-      recovery?.autoResume === true &&
-      recovery.runId === limited.id &&
-      Date.parse(recovery.resetAt) === reset &&
-      latestExecutedRun(projection.runs)?.id === limited.id)
+  const armed =
+    recovery?.autoResume === true &&
+    recovery.runId === limited.id &&
+    Date.parse(recovery.resetAt) === reset &&
+    latestExecutedRun(projection.runs)?.id === limited.id;
+  if (delivery === "automatic" && !armed) return null;
+  return reset > DateTime.toEpochMillis(now) || (delivery === "waiting-watch" && armed)
     ? limited
     : null;
 }
@@ -9068,10 +9069,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.requiredModelSelection === undefined
         ? undefined
         : queuedRunsInDeliveryOrder(projection).at(-1);
-    const pullRequestWake =
+    const canDeferWake =
       activeRun === undefined &&
       worktreeMissingRun === undefined &&
-      dispatchMode.type === "queue_after_active" &&
+      dispatchMode.type === "queue_after_active";
+    const pullRequestWake =
+      canDeferWake &&
       command.creationSource === "server" &&
       monitorPullRequestStamps(notification?.source).length > 0;
     const lastQueuedNotice = pullRequestWake
@@ -9092,14 +9095,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       monitorPullRequestStamps(lastQueuedNotice.message.notification?.source).length > 0
         ? { run: lastQueuedNotice.run, message: lastQueuedNotice.message }
         : undefined;
-    const wakeLimitedRun = pullRequestWake
-      ? usageLimitDefersWake(
-          projection,
-          modelSelection,
-          yield* DateTime.now,
-          waitingWake !== undefined,
-        )
-      : null;
+    // Only defer automatic work behind an existing recovery. Manual sends,
+    // webhooks and provider notifications draining buffered output stay immediate.
+    const automaticDelivery =
+      canDeferWake &&
+      projection.thread.limitRecovery?.autoResume === true &&
+      ((command.scheduledTaskId !== undefined && command.commandId.endsWith(":scheduled")) ||
+        (command.creationSource === "server" &&
+          (noticeKind === "command" ||
+            noticeKind === "subagent" ||
+            delegatedCompletion !== undefined)));
+    const wakeLimitedRun =
+      pullRequestWake || automaticDelivery
+        ? usageLimitDefersWake(
+            projection,
+            modelSelection,
+            yield* DateTime.now,
+            !pullRequestWake ? "automatic" : waitingWake === undefined ? "watch" : "waiting-watch",
+          )
+        : null;
     const foldedWake =
       wakeLimitedRun === null || waitingWake === undefined
         ? undefined

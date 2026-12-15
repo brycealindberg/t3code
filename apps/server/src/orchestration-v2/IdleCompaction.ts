@@ -92,17 +92,30 @@ export function idleCompactionWindow(
     providerThread?.driver !== "claudeAgent" ||
     providerThread.id !== latestRun.providerThreadId ||
     providerThread.providerInstanceId !== thread.providerInstanceId ||
-    latestRun.providerInstanceId !== thread.providerInstanceId
+    latestRun.providerInstanceId !== thread.providerInstanceId ||
+    latestRun.modelSelection.model !== thread.modelSelection.model
   )
     return null;
-  const usages = providerTurns
+  const latest = providerTurns
     .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage !== undefined)
-    .map((turn) => turn.tokenUsage!)
-    .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
-  if ((usages[0]?.usedTokens ?? 0) < MIN_CONTEXT_TOKENS) return null;
+    .toSorted(
+      (left, right) =>
+        Date.parse(right.tokenUsage!.updatedAt) - Date.parse(left.tokenUsage!.updatedAt),
+    )[0];
+  const usage = latest?.tokenUsage;
+  if (
+    usage === undefined ||
+    usage.usedTokens < MIN_CONTEXT_TOKENS ||
+    latest?.runAttemptId !== latestRun.activeAttemptId ||
+    !(
+      Date.parse(usage.updatedAt) >=
+      DateTime.toEpochMillis(latestRun.startedAt ?? latestRun.requestedAt)
+    )
+  )
+    return null;
   // A request served fully from cache creates no cache entry and reports no
   // TTL, but it still refreshes the cache. Treat it as unknown and skip.
-  const expiresAt = usages[0]?.promptCacheExpiresAt;
+  const expiresAt = usage.promptCacheExpiresAt;
   const endMs = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
   if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
   return { runId: latestRun.id, startMs: endMs - LEAD_MS, endMs };
