@@ -1104,3 +1104,102 @@ it.effect("checks a task's destination thread only when the destination changes"
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect("does not deliver a recurring tick paused during its queue check", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const now = "2026-09-09T12:00:00.000Z";
+    yield* TestClock.setTime(Date.parse(now));
+    yield* insertRow(sql, { id: "paused-tick", next: now, enabled: 1, status: "never" }, now);
+    yield* sql`UPDATE scheduled_tasks SET thread_id = 'thread:paused', thread_mode = 'continue'
+      WHERE task_id = 'paused-tick'`;
+    let sends = 0;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* Layer.build(
+          ScheduledTaskService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                ManagedPolicy.layerTest(),
+                NodeCrypto.layer,
+                Scheduler.layer,
+                Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+                Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                  namedProjectsRoot: "/projects",
+                }),
+                Layer.mock(SecretRequests.SecretRequests)({}),
+                Layer.mock(ThreadManagementService.ThreadManagementService)({
+                  getThreadRecords: () =>
+                    sql`UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL
+            WHERE task_id = 'paused-tick'`.pipe(Effect.as({ runs: [] } as never), Effect.orDie),
+                  sendToThread: () => {
+                    sends++;
+                    return Effect.die("unexpected dispatch");
+                  },
+                }),
+              ),
+            ),
+          ),
+        );
+        yield* TestClock.adjust("6 seconds");
+        const [row] =
+          yield* sql`SELECT enabled, run_count FROM scheduled_tasks WHERE task_id = 'paused-tick'`;
+        assert.equal(row?.enabled, 0);
+        assert.equal(sends, 0);
+        assert.equal(row?.run_count, 0);
+      }),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each(["matching", "other thread", "other task", "malformed"] as const)(
+  "checks durable scheduled delivery after losing a receipt on restart (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const start = "2026-09-09T12:00:01.000Z";
+      const key = `scheduled-task-message:once-interrupted:${Date.parse(start)}:scheduled`;
+      yield* sql`INSERT INTO orchestration_v2_projection_messages
+      (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+      VALUES (${key}, ${scenario === "other thread" ? "thread:other" : "thread:once"}, 'run:once', 'user', 0, ${start}, ${start},
+        ${scenario === "malformed" ? "{" : JSON.stringify({ scheduledTaskId: scenario === "other task" ? "other" : "once-interrupted" })})`;
+      yield* insertRow(
+        sql,
+        {
+          id: "once-interrupted",
+          next: start,
+          enabled: 1,
+          status: "running",
+          scheduleJson: JSON.stringify({ type: "once", runAt: start }),
+        },
+        start,
+      );
+      yield* sql`UPDATE scheduled_tasks SET last_run_at = ${start}, thread_id = 'thread:once', thread_mode = 'continue' WHERE task_id = 'once-interrupted'`;
+      yield* TestClock.setTime(Date.parse(start) + 60_000);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Layer.build(
+            ScheduledTaskService.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  ManagedPolicy.layerTest(),
+                  NodeCrypto.layer,
+                  Scheduler.layer,
+                  Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+                  Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                    namedProjectsRoot: "/projects",
+                  }),
+                  Layer.mock(SecretRequests.SecretRequests)({}),
+                  Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+                ),
+              ),
+            ),
+          );
+          const [row] =
+            yield* sql`SELECT next_run_at, run_count FROM scheduled_tasks WHERE task_id = 'once-interrupted'`;
+          assert.equal(row?.next_run_at, scenario === "matching" ? null : start);
+          assert.equal(row?.run_count, scenario === "matching" ? 1 : 0);
+        }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

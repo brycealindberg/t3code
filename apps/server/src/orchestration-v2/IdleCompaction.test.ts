@@ -11,6 +11,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RunAttemptId,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -154,6 +155,21 @@ function records(
 }
 
 describe("idleCompactionWindow", () => {
+  it("does not spend a previous attempt's cache window on a new model or turn", () => {
+    const data = records({ cacheExpiresInMs: 60 * MINUTE_MS });
+    const run = data.runs[0]!;
+    data.runs = [{ ...run, modelSelection: { ...modelSelection, model: "claude-sonnet-5-5" } }];
+    expect(idleCompactionWindow(data, NOW_MS)).toBeNull();
+    data.runs = [{ ...run, activeAttemptId: RunAttemptId.make("attempt-2") }];
+    expect(idleCompactionWindow(data, NOW_MS)).toBeNull();
+    data.providerTurns = [
+      { ...data.providerTurns[0]!, runAttemptId: RunAttemptId.make("attempt-2") },
+    ];
+    expect(idleCompactionWindow(data, NOW_MS)?.runId).toBe(runId);
+    data.runs = [{ ...data.runs[0]!, startedAt: at(1), completedAt: at(2) }];
+    expect(idleCompactionWindow(data, NOW_MS + 2)).toBeNull();
+  });
+
   it("skips small contexts, unknown expiry, other providers, switched threads, compactions, and side chats", () => {
     const cache = { cacheExpiresInMs: 60 * MINUTE_MS };
     expect(idleCompactionWindow(records({ ...cache, usedTokens: 199_999 }), NOW_MS)).toBeNull();

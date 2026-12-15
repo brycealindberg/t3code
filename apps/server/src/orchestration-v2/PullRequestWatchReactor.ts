@@ -496,10 +496,12 @@ export const make = Effect.gen(function* () {
   ) {
     const [first, ...rest] = items;
     const uuid = yield* random.uuidV4();
-    yield* engine.dispatch({
+    const threadId = first.target.thread.id;
+    const messageId = MessageId.make(`message:pr-watch:${uuid}`);
+    const dispatch = engine.dispatch({
       type: "thread.pull-request-watch.sync",
-      commandId: CommandId.make(`server:pr-watch:${first.target.thread.id}:${uuid}`),
-      threadId: first.target.thread.id,
+      commandId: CommandId.make(`server:pr-watch:${threadId}:${uuid}`),
+      threadId,
       ...identityOf(first.target.link),
       startedAt: first.target.watch.startedAt,
       watch: first.next,
@@ -521,9 +523,23 @@ export const make = Effect.gen(function* () {
           outcome: wake.notification.outcome,
           summary: wake.notification.summary,
         })),
-        messageId: MessageId.make(`message:pr-watch:${uuid}`),
+        messageId,
       },
     });
+    // The batch can commit before dispatch reports a failure. Only retry as
+    // individual watches when we cannot confirm delivery of this exact batch.
+    const delivered = yield* dispatch.pipe(
+      Effect.as(true),
+      Effect.catchCauseIf(
+        (cause) => !Cause.hasInterruptsOnly(cause),
+        () =>
+          projections.getMessagesById(threadId, [messageId]).pipe(
+            Effect.map((messages) => messages.has(messageId)),
+            Effect.orElseSucceed(() => false),
+          ),
+      ),
+    );
+    if (!delivered) return yield* Effect.forEach(items, sendOne, { discard: true });
     yield* Effect.forEach(
       items,
       (item) =>
@@ -542,17 +558,7 @@ export const make = Effect.gen(function* () {
     held = [];
     return Effect.forEach(
       byThread.values(),
-      ([first, ...rest]) =>
-        rest.length === 0
-          ? sendOne(first!)
-          : // A watch that ended or moved during the pass fails the whole command; each then
-            // goes on its own, as the orchestrator decides for it alone.
-            sendTogether([first!, ...rest]).pipe(
-              Effect.catchCauseIf(
-                (cause) => !Cause.hasInterruptsOnly(cause),
-                () => Effect.forEach([first!, ...rest], sendOne, { discard: true }),
-              ),
-            ),
+      ([first, ...rest]) => (rest.length === 0 ? sendOne(first!) : sendTogether([first!, ...rest])),
       { discard: true },
     );
   });
