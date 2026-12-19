@@ -9,6 +9,8 @@ name: PR Limits
 
 on:
   pull_request_target:
+    # Fork only. Keep upstream write-capable automation off every base branch.
+    branches-ignore: ["**"]
     types: [opened, reopened]
   schedule:
     - cron: "23 5 * * *"

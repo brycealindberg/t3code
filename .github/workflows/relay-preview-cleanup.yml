@@ -10,6 +10,8 @@ name: Clean up relay preview
 # reviewer approval and why a PR cannot edit its own teardown to reach secrets.
 on:
   pull_request_target:
+    # Fork only. Keep upstream write-capable automation off every base branch.
+    branches-ignore: ["**"]
     types: [unlabeled, closed]
   schedule:
     - cron: "17 7 * * *"
