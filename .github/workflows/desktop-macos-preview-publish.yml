@@ -22,6 +22,8 @@ on:
   # before it is consumed cancels the preview. pull_request_target gives this a
   # write token for fork PRs; it never checks out PR code.
   pull_request_target:
+    # Fork only. Keep upstream write-capable automation off every base branch.
+    branches-ignore: ["**"]
     types: [closed, unlabeled]
 
 permissions:

@@ -2,6 +2,8 @@ name: PR Size
 
 on:
   pull_request_target:
+    # Fork only. Keep upstream write-capable automation off every base branch.
+    branches-ignore: ["**"]
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
 
 permissions:
