@@ -18,6 +18,8 @@ run-name: "${{ github.event.label.name == '🚀 Mobile Continuous Deployment' &&
 
 on:
   pull_request_target:
+    # Fork only. Keep upstream write-capable automation off every base branch.
+    branches-ignore: ["**"]
     types: [labeled]
 
 permissions:
